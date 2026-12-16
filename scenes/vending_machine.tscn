@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/machine/vending_machine.gd" id="1_machine"]
+
+[node name="VendingMachine" type="Node3D"]
+script = ExtResource("1_machine")

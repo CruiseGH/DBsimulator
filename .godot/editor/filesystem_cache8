@@ -1,10 +1,11 @@
 ea4bc82a6ad023ab7ee23ee620429895
-::res://::1797419822
+::res://::1797424407
 AGENTS.md::TextFile::-1::1797379814::0::1::::<><>::
 debug.log::TextFile::-1::1797387132::0::1::::<><>::
-::res://scenes/::1797389174
-main.tscn::PackedScene::8671499563255535090::1797389174::0::1::::<><>::res://scripts/main.gd<>res://scripts/camera/station_camera.gd
-::res://scripts/::1797385655
+::res://scenes/::1797424100
+main.tscn::PackedScene::8671499563255535090::1797424100::0::1::::<><>::res://scripts/main.gd<>res://scripts/camera/station_camera.gd<>res://scenes/vending_machine.tscn
+vending_machine.tscn::PackedScene::-1::1797422056::0::1::::<><>::res://scripts/machine/vending_machine.gd
+::res://scripts/::1797422056
 main.gd::GDScript::-1::1797386375::0::1::::<>Node3D<>::
 ::res://scripts/autoload/::1797380057
 event_bus.gd::GDScript::-1::1797385607::0::1::::<>Node<>::
@@ -18,6 +19,8 @@ prize_tier.gd::GDScript::-1::1797380057::0::1::::PrizeTier<>Resource<>::
 test_deal_pool.gd::GDScript::-1::1797382704::0::1::::<>SceneTree<>::
 ticket_data.gd::GDScript::-1::1797380870::0::1::::TicketData<>RefCounted<>::
 ticket_theme.gd::GDScript::-1::1797380902::0::1::::TicketThemeData<>Resource<>::
+::res://scripts/machine/::1797422056
+vending_machine.gd::GDScript::-1::1797423502::0::1::::<>Node3D<>::
 ::res://scripts/scene/::1797385724
 procedural_mesh_helper.gd::GDScript::-1::1797386366::0::1::::<>RefCounted<>::
 procedural_textures.gd::GDScript::-1::1797385724::0::1::::<>RefCounted<>::
