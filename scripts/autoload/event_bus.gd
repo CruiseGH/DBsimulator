@@ -7,7 +7,7 @@ signal ticket_window_opened(ticket: TicketData, window_index: int, window_payout
 signal ticket_finished(ticket: TicketData)
 signal winning_tickets_cashed(total_amount: int, ticket_count: int)
 signal deal_updated(column_index: int, remaining_tickets: int, remaining_jackpots: int)
-## machine, table, cashout
+## table, machine, cashout
 signal station_changed(station_name: String)
 ## normal, win, jackpot, meme
 signal toast_requested(message: String, style: String)

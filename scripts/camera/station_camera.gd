@@ -27,9 +27,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	match key.keycode:
 		KEY_1, KEY_KP_1:
-			EventBus.station_changed.emit("machine")
-		KEY_2, KEY_KP_2:
 			EventBus.station_changed.emit("table")
+		KEY_2, KEY_KP_2:
+			EventBus.station_changed.emit("machine")
 		KEY_3, KEY_KP_3:
 			EventBus.station_changed.emit("cashout")
 		_:
