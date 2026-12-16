@@ -13,17 +13,16 @@ static func create_karrots() -> TicketThemeData:
 	theme.theme_id = "karrots"
 	theme.display_name = "蔬菜兄弟"
 	theme.price = 1
-	theme.total_tickets = 400
+	theme.total_tickets = 12000
 	theme.window_count = 1
 	theme.primary_color = Color("#f47b20")
 	theme.accent_color = Color("#6eae3e")
-	theme.symbols = ["carrot", "corn", "pea", "tomato", "pepper"]
+	theme.symbols = ["pickle", "onion", "tomato", "garlic"]
 	theme.prize_tiers = [
-		_tier(100, 1, "carrot", true),
-		_tier(25, 2, "corn"),
-		_tier(5, 6, "pea"),
-		_tier(2, 25, "tomato"),
-		_tier(1, 100, "pepper"),
+		_tier(500, 6, "pickle", true, "$500 酸黄瓜"),
+		_tier(500, 6, "onion", true, "$500 洋葱"),
+		_tier(100, 10, "tomato"),
+		_tier(25, 75, "garlic"),
 	]
 	return theme
 
@@ -65,9 +64,15 @@ static func create_royal_five() -> TicketThemeData:
 	]
 	return theme
 
-static func _tier(payout: int, count: int, symbol: String, jackpot: bool = false) -> PrizeTier:
+static func _tier(
+	payout: int,
+	count: int,
+	symbol: String,
+	jackpot: bool = false,
+	name_override: String = ""
+) -> PrizeTier:
 	var tier: PrizeTier = PrizeTier.new()
-	tier.tier_name = "$%d" % payout
+	tier.tier_name = name_override if not name_override.is_empty() else "$%d" % payout
 	tier.payout = payout
 	tier.ticket_count = count
 	tier.symbol_id = symbol

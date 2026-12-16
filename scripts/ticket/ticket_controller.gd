@@ -1,10 +1,12 @@
 extends Node3D
 class_name TicketController
 
+const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
+const PaperSound = preload("res://scripts/ticket/paper_sound.gd")
 const TICKET_SCENE: PackedScene = preload("res://scenes/ticket_3d.tscn")
 
-const CLOSEUP_DISTANCE: float = 0.244
-const CLOSEUP_VERTICAL_OFFSET: float = 0.011
+const CLOSEUP_DISTANCE: float = 0.204
+const CLOSEUP_VERTICAL_OFFSET: float = 0.010
 const AUTO_SETTLE_DELAY: float = 0.35
 const CHAIN_SETTLE_DELAY: float = 0.15
 const CHAIN_RIP_INTERVAL: float = 0.075
@@ -14,10 +16,11 @@ const DISCARD_FLIGHT_TIME: float = 0.22
 const MAX_DECK_VISUALS: int = 24
 const MAX_RESTING_TICKETS: int = 10
 
-const DECK_POS: Vector3 = Vector3(-0.31, 0.002, 0.08)
-const WIN_PILE_POS: Vector3 = Vector3(0.30, 0.002, -0.07)
-const TRASH_PILE_POS: Vector3 = Vector3(0.32, 0.002, 0.15)
-const TABLE_WAIT_POS: Vector3 = Vector3(0.0, 0.004, 0.04)
+const HALF_CARD: float = Ticket3D.TICKET_THICKNESS * 0.5
+const DECK_POS: Vector3 = Vector3(-0.31, 0.0, 0.08)
+const WIN_PILE_POS: Vector3 = Vector3(0.30, 0.0, -0.07)
+const TRASH_PILE_POS: Vector3 = Vector3(0.32, 0.0, 0.15)
+const TABLE_WAIT_POS: Vector3 = Vector3(0.0, HALF_CARD, 0.04)
 
 var _themes_by_id: Dictionary = {}
 var _deck_materials: Dictionary = {}
@@ -33,14 +36,22 @@ var _chain_rip_cooldown: float = 0.0
 var _chain_locked_until_space_release: bool = false
 
 var _closeup_transform: Transform3D = Transform3D.IDENTITY
+var _contact_plane: PlaneMesh
+var _win_contact: MeshInstance3D
+var _trash_contact: MeshInstance3D
+var _deck_contact: MeshInstance3D
 var _deck_root: Node3D
 var _deck_cards: Array[MeshInstance3D] = []
 var _deck_label: Label3D
-var _win_pile_count: int = 0
-var _trash_pile_count: int = 0
+var _deck_print: MeshInstance3D
+var _deck_print_mat: StandardMaterial3D
 var _resting_tickets: Array[Ticket3D] = []
 var _inspect_light: OmniLight3D
 var _sound_players: Dictionary = {}
+var _rips: Array[AudioStreamPlayer] = []
+var _fibers: Array[AudioStreamPlayer] = []
+var _rip_index: int = 0
+var _fiber_index: int = 0
 
 # Compact table HUD
 var _hud_layer: CanvasLayer
@@ -174,7 +185,6 @@ func _on_tickets_dispensed(_tickets: Array) -> void:
 
 
 func _on_winning_tickets_cashed(_total_amount: int, _ticket_count: int) -> void:
-	_win_pile_count = 0
 	var kept: Array[Ticket3D] = []
 	for t: Ticket3D in _resting_tickets:
 		if not is_instance_valid(t):
@@ -184,6 +194,7 @@ func _on_winning_tickets_cashed(_total_amount: int, _ticket_count: int) -> void:
 		else:
 			kept.append(t)
 	_resting_tickets = kept
+	_win_contact.visible = false
 
 
 func _draw_next_ticket(fast: bool) -> void:
@@ -199,6 +210,7 @@ func _draw_next_ticket(fast: bool) -> void:
 	ticket.name = "ActiveTicket_%d" % data.ticket_uid
 	add_child(ticket)
 	ticket.setup(data, theme)
+	ticket.set_flatness(1.0)
 	ticket.set_interactive(false)
 	ticket.window_opened.connect(_on_ticket_window_opened)
 	ticket.all_windows_opened.connect(_on_ticket_all_opened)
@@ -210,7 +222,7 @@ func _draw_next_ticket(fast: bool) -> void:
 	_auto_settle_countdown = -1.0
 
 	var remaining_after: int = GameState.unopened_tickets.size()
-	var start_y: float = DECK_POS.y + float(mini(remaining_after, MAX_DECK_VISUALS)) * 0.0023 + 0.002
+	var start_y: float = DECK_POS.y + float(mini(remaining_after, MAX_DECK_VISUALS)) * Ticket3D.TICKET_THICKNESS + HALF_CARD
 	var start_pos: Vector3 = Vector3(DECK_POS.x, start_y, DECK_POS.z)
 	var start_basis: Basis = Basis.from_euler(Vector3(-PI * 0.5, randf_range(-0.08, 0.08), 0.0))
 	ticket.transform = Transform3D(start_basis, start_pos)
@@ -230,6 +242,7 @@ func _draw_next_ticket(fast: bool) -> void:
 		func(t: float) -> void:
 			if not is_instance_valid(ticket):
 				return
+			ticket.set_flatness(1.0 - t)
 			var arc: float = sin(PI * t) * 0.055
 			var pos: Vector3 = start_pos.lerp(target_pos, t) + Vector3.UP * arc
 			var q: Quaternion = start_quat.slerp(target_quat, t)
@@ -263,6 +276,7 @@ func _lift_waiting_ticket() -> void:
 		func(t: float) -> void:
 			if not is_instance_valid(ticket):
 				return
+			ticket.set_flatness(1.0 - t)
 			ticket.transform = Transform3D(Basis(start_quat.slerp(target_quat, t)), start_pos.lerp(target_pos, t)),
 		0.0,
 		1.0,
@@ -292,6 +306,7 @@ func _park_active_ticket() -> void:
 		func(t: float) -> void:
 			if not is_instance_valid(ticket):
 				return
+			ticket.set_flatness(t)
 			ticket.transform = Transform3D(Basis(start_quat.slerp(target_quat, t)), start_pos.lerp(TABLE_WAIT_POS, t)),
 		0.0,
 		1.0,
@@ -350,15 +365,23 @@ func _settle_active_ticket(fast: bool) -> void:
 
 	var is_winner: bool = data.total_payout > 0
 	var dest_base: Vector3 = WIN_PILE_POS if is_winner else TRASH_PILE_POS
-	var pile_idx: int = _win_pile_count if is_winner else _trash_pile_count
-	if is_winner:
-		_win_pile_count += 1
-	else:
-		_trash_pile_count += 1
-
-	var jitter: Vector3 = Vector3(randf_range(-0.015, 0.015), float(mini(pile_idx, 12)) * 0.0024, randf_range(-0.015, 0.015))
+	ticket.prepare_for_pile()
+	# The bottom of each visible pile always sits on the felt at y = 0.
+	while _resting_tickets.size() >= MAX_RESTING_TICKETS:
+		var oldest: Ticket3D = _resting_tickets.pop_front()
+		oldest.queue_free()
+	var wins: int = 0
+	var losses: int = 0
+	for card: Ticket3D in _resting_tickets:
+		var won: bool = card.ticket_data.total_payout > 0
+		card.position.y = _layer_center(wins if won else losses)
+		if won:
+			wins += 1
+		else:
+			losses += 1
+	var jitter: Vector3 = Vector3(randf_range(-0.008, 0.008), _layer_center(wins if is_winner else losses), randf_range(-0.008, 0.008))
 	var target_pos: Vector3 = dest_base + jitter
-	var target_yaw: float = randf_range(-0.10, 0.10) if is_winner else randf_range(-0.42, 0.42)
+	var target_yaw: float = randf_range(-0.08, 0.08) if is_winner else randf_range(-0.24, 0.24)
 	var target_quat: Quaternion = Basis.from_euler(Vector3(-PI * 0.5, target_yaw, 0.0)).get_rotation_quaternion()
 
 	var start_pos: Vector3 = ticket.position
@@ -370,6 +393,7 @@ func _settle_active_ticket(fast: bool) -> void:
 		func(t: float) -> void:
 			if not is_instance_valid(ticket):
 				return
+			ticket.set_flatness(t)
 			var lift: float = sin(PI * t) * 0.045
 			ticket.transform = Transform3D(
 				Basis(start_quat.slerp(target_quat, t)),
@@ -381,15 +405,21 @@ func _settle_active_ticket(fast: bool) -> void:
 	)
 
 	_resting_tickets.append(ticket)
-	while _resting_tickets.size() > MAX_RESTING_TICKETS:
-		var oldest: Ticket3D = _resting_tickets.pop_front()
-		if is_instance_valid(oldest):
-			oldest.queue_free()
-
+	_win_contact.visible = wins > 0
+	_trash_contact.visible = losses > 0
+	toss.tween_callback(func() -> void:
+		if is_instance_valid(ticket) and _resting_tickets.has(ticket):
+			var contact: MeshInstance3D = _win_contact if is_winner else _trash_contact
+			contact.visible = true
+	)
 	if _at_table and not GameState.unopened_tickets.is_empty():
 		_draw_next_ticket(fast)
 	else:
 		_refresh_hud()
+
+
+func _layer_center(index: int) -> float:
+	return HALF_CARD + float(index) * Ticket3D.TICKET_THICKNESS
 
 
 func _compute_closeup_transform() -> void:
@@ -411,7 +441,37 @@ func _compute_closeup_transform() -> void:
 	_closeup_transform = Transform3D(marker_local.basis.orthonormalized(), origin)
 
 
+func _pile_contact(pos: Vector3) -> MeshInstance3D:
+	var contact: MeshInstance3D = MeshInstance3D.new()
+	contact.name = "PileContact"
+	contact.mesh = _contact_plane
+	contact.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	contact.position = pos + Vector3.UP * 0.00006
+	contact.visible = false
+	add_child(contact)
+	return contact
+
+
 func _build_table_props() -> void:
+	# Soft contact at the footprint even when a distant light's shadow bias
+	# is greater than the thickness of a single ticket.
+	var img: Image = Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	for y: int in range(64):
+		for x: int in range(64):
+			var edge: Vector2 = (Vector2(x, y) - Vector2(31.5, 31.5)).abs() - Vector2(20, 22)
+			var opacity: float = 1.0 - smoothstep(0.0, 10.0, edge.max(Vector2.ZERO).length())
+			img.set_pixel(x, y, Color(0.025, 0.018, 0.04, opacity * 0.58))
+	_contact_plane = PlaneMesh.new()
+	_contact_plane.size = Vector2(Ticket3D.TICKET_WIDTH + 0.036, Ticket3D.TICKET_HEIGHT + 0.04)
+	var contact_mat: StandardMaterial3D = StandardMaterial3D.new()
+	contact_mat.albedo_texture = ImageTexture.create_from_image(img)
+	contact_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	contact_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_contact_plane.material = contact_mat
+	_win_contact = _pile_contact(WIN_PILE_POS)
+	_trash_contact = _pile_contact(TRASH_PILE_POS)
+	_deck_contact = _pile_contact(DECK_POS)
+
 	_deck_root = Node3D.new()
 	_deck_root.name = "UnopenedDeck"
 	_deck_root.position = DECK_POS
@@ -447,9 +507,42 @@ func _build_table_props() -> void:
 	add_child(_inspect_light)
 
 
+func _make_deck_print() -> void:
+	# Bake only the outside of an unopened ticket. This plate has no prize data.
+	_deck_print_mat = StandardMaterial3D.new()
+	_deck_print_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_deck_print_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	var plane: PlaneMesh = PlaneMesh.new()
+	plane.size = Vector2(Ticket3D.TICKET_WIDTH, Ticket3D.TICKET_HEIGHT)
+	plane.material = _deck_print_mat
+	_deck_print = MeshInstance3D.new()
+	_deck_print.mesh = plane
+	_deck_print.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_deck_root.add_child(_deck_print)
+
+	var viewport: SubViewport = SubViewport.new()
+	viewport.size = Ticket3D.FACE_TEX_SIZE * Ticket3D.KARROTS_BAKE_SCALE
+	viewport.disable_3d = true
+	viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var plate: Control = KarrotsPrint.new(KarrotsPrint.Plate.DECK, null, null)
+	plate.size = Vector2(viewport.size)
+	viewport.add_child(plate)
+	add_child(viewport)
+	_deck_print_mat.albedo_texture = viewport.get_texture()
+	await RenderingServer.frame_post_draw
+	if is_instance_valid(viewport):
+		var img: Image = viewport.get_texture().get_image()
+		if img != null and not img.is_empty():
+			img.generate_mipmaps()
+			_deck_print_mat.albedo_texture = ImageTexture.create_from_image(img)
+		viewport.queue_free()
+
+
 func _rebuild_deck_visuals() -> void:
 	var count: int = GameState.unopened_tickets.size()
 	var visible_cards: int = mini(count, MAX_DECK_VISUALS)
+	_deck_contact.visible = visible_cards > 0
 
 	while _deck_cards.size() < visible_cards:
 		var card: MeshInstance3D = MeshInstance3D.new()
@@ -468,9 +561,18 @@ func _rebuild_deck_visuals() -> void:
 		var card: MeshInstance3D = _deck_cards[i]
 		var jitter_x: float = sin(float(i) * 2.1) * 0.0025
 		var jitter_z: float = cos(float(i) * 1.7) * 0.0025
-		card.position = Vector3(jitter_x, float(i) * 0.0023 + 0.001, jitter_z)
+		card.position = Vector3(jitter_x, float(i) * Ticket3D.TICKET_THICKNESS + HALF_CARD, jitter_z)
 		card.rotation = Vector3(0.0, sin(float(i) * 1.3) * 0.06, 0.0)
 		card.material_override = _get_deck_material(data.theme_id)
+
+	var show_print: bool = count > 0 and GameState.unopened_tickets[0].theme_id == "karrots"
+	if show_print and _deck_print == null:
+		_make_deck_print()
+	if _deck_print != null:
+		_deck_print.visible = show_print
+		if show_print:
+			_deck_print.transform = _deck_cards.back().transform
+			_deck_print.position.y += HALF_CARD + 0.00008
 
 	_deck_label.text = "待撕 %d 张" % count if count > 0 else "已撕空"
 
@@ -544,6 +646,7 @@ func _refresh_hud() -> void:
 		return
 	var remaining: int = GameState.unopened_tickets.size()
 	if _active_ticket == null:
+		_hint_label.text = ""
 		_status_label.text = "待撕 %d 张  ·  按 2 去售票机购票 / 按 3 兑奖" % remaining
 		_quick_tear_btn.text = "快撕 (Space)"
 		_quick_tear_btn.disabled = remaining == 0
@@ -552,6 +655,8 @@ func _refresh_hud() -> void:
 
 	var data: TicketData = _active_ticket.ticket_data
 	var theme: TicketThemeData = _active_ticket.theme_data
+	var grip: String = "按住右侧向左撕" if data.theme_id == "karrots" else "按住左侧向右撕"
+	_hint_label.text = grip + "  ·  Space / 双击快撕  ·  按住 Shift+Space 高速连撕  ·  右键翻看赔率表"
 	var title: String = theme.display_name if theme != null else data.theme_id
 	if _big_win_pause:
 		_status_label.text = "★ 大奖 $%d！  ·  待撕 %d 张" % [data.total_payout, remaining]
@@ -571,7 +676,8 @@ func _init_themes() -> void:
 	for theme: TicketThemeData in DefaultThemes.create_all():
 		_themes_by_id[theme.theme_id] = theme
 		var mat: StandardMaterial3D = StandardMaterial3D.new()
-		mat.albedo_color = theme.primary_color.lerp(Color("#d8ccb2"), 0.22).darkened(0.08)
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.albedo_color = Color("#eeeae0") if theme.theme_id == "karrots" else theme.primary_color.lerp(Color("#d8ccb2"), 0.22).darkened(0.08)
 		mat.roughness = 0.90
 		_deck_materials[theme.theme_id] = mat
 
@@ -601,15 +707,26 @@ func _add_camera_trauma(amount: float) -> void:
 
 
 func _build_sounds() -> void:
-	for kind: StringName in [&"paper_rip", &"ticket_flip", &"ticket_deal", &"win_small", &"win_big"]:
+	for i: int in range(PaperSound.VARIANT_COUNT):
+		_rips.append(_player(PaperSound.make_clip(i, false)))
+		_fibers.append(_player(PaperSound.make_clip(i, true)))
+	for kind: StringName in [&"ticket_flip", &"ticket_deal", &"win_small", &"win_big"]:
 		_sound_players[kind] = _make_sound(kind)
 
 
 func _on_sfx_requested(id: String, pitch: float) -> void:
 	var key: StringName = StringName(id)
-	if not _sound_players.has(key):
+	var player: AudioStreamPlayer
+	if key == &"paper_rip":
+		player = _rips[_rip_index]
+		_rip_index = (_rip_index + 1) % _rips.size()
+	elif key == &"paper_fiber":
+		player = _fibers[_fiber_index]
+		_fiber_index = (_fiber_index + 1) % _fibers.size()
+	elif _sound_players.has(key):
+		player = _sound_players[key] as AudioStreamPlayer
+	else:
 		return
-	var player: AudioStreamPlayer = _sound_players[key] as AudioStreamPlayer
 	player.pitch_scale = pitch
 	player.play()
 
@@ -620,8 +737,6 @@ func _make_sound(kind: StringName) -> AudioStreamPlayer:
 	wav.mix_rate = 22050
 	var length: float = 0.15
 	match kind:
-		&"paper_rip":
-			length = 0.145
 		&"ticket_flip":
 			length = 0.11
 		&"ticket_deal":
@@ -646,12 +761,6 @@ func _make_sound(kind: StringName) -> AudioStreamPlayer:
 		var bp: float = (n - prev_n2) * 0.5
 		var sample: float = 0.0
 		match kind:
-			&"paper_rip":
-				# Crisp perforated cardstock tear: rapid fiber bursts + snappy tail release.
-				var env: float = sin(PI * u) * (0.62 + 0.38 * absf(sin(TAU * 42.0 * t)))
-				var crackle: float = 1.35 if absf(n) > 0.72 else 0.72
-				var snap: float = exp(-140.0 * absf(t - length * 0.82)) * 0.45 * hp
-				sample = env * crackle * (0.48 * hp + 0.30 * bp) + snap
 			&"ticket_flip":
 				var env: float = sin(PI * u)
 				sample = env * (0.34 * bp + 0.14 * sin(TAU * (310.0 + 180.0 * u) * t))
@@ -673,6 +782,12 @@ func _make_sound(kind: StringName) -> AudioStreamPlayer:
 		data.encode_s16(i * 2, clampi(roundi(24000.0 * sample), -32767, 32767))
 
 	wav.data = data
+	var player: AudioStreamPlayer = _player(wav)
+	player.volume_db = -12.0 if kind == &"win_big" or kind == &"win_small" else -8.0
+	return player
+
+
+func _player(wav: AudioStreamWAV) -> AudioStreamPlayer:
 	var player: AudioStreamPlayer = AudioStreamPlayer.new()
 	player.stream = wav
 	player.max_polyphony = 6

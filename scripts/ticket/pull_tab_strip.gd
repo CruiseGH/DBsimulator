@@ -1,6 +1,7 @@
 extends Node3D
 class_name PullTabStrip
 
+signal progress_changed(progress: float)
 signal strip_opened(window_index: int)
 signal drag_started(window_index: int)
 signal drag_ended(window_index: int)
@@ -10,11 +11,13 @@ const AUTO_COMPLETE_DRAG_THRESHOLD: float = 0.72
 const RELEASE_COMPLETE_THRESHOLD: float = 0.55
 const QUICK_TEAR_DURATION: float = 0.14
 const SNAP_BACK_DURATION: float = 0.14
-const SUBDIVIDE_X: int = 24
-const SUBDIVIDE_Y: int = 2
+const SUBDIVIDE_X: int = 95
+const SUBDIVIDE_Y: int = 15
 
 static var _fallback_texture: ImageTexture
 
+var right_grip: bool = false
+var _torn_teeth: int = 0
 var window_index: int = 0
 var strip_size: Vector2 = Vector2(0.068, 0.017)
 var is_opened: bool = false
@@ -25,6 +28,7 @@ var peel_progress: float = 0.0:
 		peel_progress = clampf(value, 0.0, 1.0)
 		if _shader_material != null:
 			_shader_material.set_shader_parameter("peel_progress", peel_progress)
+			progress_changed.emit(peel_progress)
 
 var interactive: bool = true:
 	set(value):
@@ -57,10 +61,13 @@ var _hover_lift: float = 0.0:
 func _ready() -> void:
 	if _mesh_instance == null:
 		_build_strip(null)
+		_update_geometry(null)
 
 
-func setup(index: int, size: Vector2, front_texture: Texture2D = null) -> void:
+func setup(index: int, size: Vector2, front_texture: Texture2D = null, from_right: bool = false) -> void:
 	window_index = index
+	right_grip = from_right
+	_torn_teeth = 0
 	strip_size = size
 	is_opened = false
 	is_dragging = false
@@ -70,8 +77,7 @@ func setup(index: int, size: Vector2, front_texture: Texture2D = null) -> void:
 	_kill_hover_tween()
 	if _mesh_instance == null:
 		_build_strip(front_texture)
-	else:
-		_update_geometry(front_texture)
+	_update_geometry(front_texture)
 	peel_progress = 0.0
 	_hover_lift = 0.0
 	_sync_pickable()
@@ -93,6 +99,7 @@ func quick_tear() -> void:
 		is_dragging = false
 		drag_ended.emit(window_index)
 	_set_hovered(false)
+	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 	_completing = true
 	_sync_pickable()
 	_emit_rip_sfx()
@@ -101,7 +108,7 @@ func quick_tear() -> void:
 	_hover_lift = 0.0
 	var remaining: float = maxf(0.05, 1.0 - peel_progress)
 	var duration: float = clampf(QUICK_TEAR_DURATION * remaining, 0.06, QUICK_TEAR_DURATION)
-	_peel_tween = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_peel_tween = create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	_peel_tween.tween_property(self, "peel_progress", 1.0, duration)
 	_peel_tween.tween_callback(_finish_open)
 
@@ -117,8 +124,6 @@ func _build_strip(front_texture: Texture2D) -> void:
 	_shader_material.shader = PEEL_SHADER
 	_shader_material.set_shader_parameter("peel_progress", 0.0)
 	_shader_material.set_shader_parameter("hover_lift", 0.0)
-	_shader_material.set_shader_parameter("strip_width", strip_size.x)
-	_shader_material.set_shader_parameter("curl_radius", clampf(strip_size.x * 0.115, 0.0055, 0.0095))
 	_shader_material.set_shader_parameter(
 		"front_texture",
 		front_texture if front_texture != null else _get_fallback_texture()
@@ -129,13 +134,6 @@ func _build_strip(front_texture: Texture2D) -> void:
 	_mesh_instance.mesh = plane
 	_mesh_instance.material_override = _shader_material
 	_mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	# Expand AABB so the curled flap never frustum-culls when folded past the right edge.
-	var half_w: float = strip_size.x * 0.5
-	var half_h: float = strip_size.y * 0.5
-	_mesh_instance.custom_aabb = AABB(
-		Vector3(-half_w - 0.01, -half_h - 0.005, -0.005),
-		Vector3(strip_size.x * 2.4, strip_size.y + 0.01, 0.04)
-	)
 	add_child(_mesh_instance)
 
 	_area = Area3D.new()
@@ -163,15 +161,23 @@ func _update_geometry(front_texture: Texture2D) -> void:
 		box.size = Vector3(strip_size.x, strip_size.y, 0.008)
 	if _shader_material != null:
 		_shader_material.set_shader_parameter("strip_width", strip_size.x)
+		_shader_material.set_shader_parameter("strip_height", strip_size.y)
+		_shader_material.set_shader_parameter("center_y", position.y)
+		_shader_material.set_shader_parameter("right_grip", right_grip)
 		_shader_material.set_shader_parameter("curl_radius", clampf(strip_size.x * 0.115, 0.0055, 0.0095))
 		if front_texture != null:
 			_shader_material.set_shader_parameter("front_texture", front_texture)
 	var half_w: float = strip_size.x * 0.5
 	var half_h: float = strip_size.y * 0.5
 	_mesh_instance.custom_aabb = AABB(
-		Vector3(-half_w - 0.01, -half_h - 0.005, -0.005),
-		Vector3(strip_size.x * 2.4, strip_size.y + 0.01, 0.04)
+		Vector3(-3.0 * half_w, -half_h - 0.005, -0.005),
+		Vector3(strip_size.x * 3.0, strip_size.y + 0.01, 0.09)
 	)
+
+
+func set_paper_shape(bow: float, flatten: float) -> void:
+	_shader_material.set_shader_parameter("bow", bow)
+	_shader_material.set_shader_parameter("flatten", flatten)
 
 
 func _on_mouse_entered() -> void:
@@ -254,10 +260,15 @@ func _update_drag_from_screen(screen_pos: Vector2) -> void:
 	if hit == null:
 		return
 	var local_hit: Vector3 = to_local(hit as Vector3)
-	var delta_x: float = local_hit.x - _drag_start_local_x
+	var delta_x: float = (local_hit.x - _drag_start_local_x) * (-1.0 if right_grip else 1.0)
 	var travel_span: float = maxf(strip_size.x * 0.80, 0.01)
 	var next_progress: float = clampf(_drag_start_progress + delta_x / travel_span, 0.0, 1.0)
 	peel_progress = next_progress
+	# Only fresh perforations crackle. A stationary pointer or reverse drag is silent.
+	var teeth: int = floori(peel_progress * 15.0)
+	if teeth > _torn_teeth and peel_progress < AUTO_COMPLETE_DRAG_THRESHOLD:
+		_torn_teeth = teeth
+		EventBus.sfx_requested.emit("paper_fiber", randf_range(0.97, 1.03))
 	if peel_progress >= AUTO_COMPLETE_DRAG_THRESHOLD:
 		_complete_from_drag()
 
@@ -298,12 +309,13 @@ func _complete_from_drag() -> void:
 	_kill_peel_tween()
 	var remaining: float = maxf(0.05, 1.0 - peel_progress)
 	var duration: float = clampf(remaining * 0.22, 0.06, 0.14)
-	_peel_tween = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_peel_tween = create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	_peel_tween.tween_property(self, "peel_progress", 1.0, duration)
 	_peel_tween.tween_callback(_finish_open)
 
 
 func _snap_back() -> void:
+	_torn_teeth = 0
 	_kill_peel_tween()
 	if peel_progress <= 0.001:
 		peel_progress = 0.0
@@ -324,7 +336,7 @@ func _emit_rip_sfx() -> void:
 	if _rip_sfx_played:
 		return
 	_rip_sfx_played = true
-	EventBus.sfx_requested.emit("paper_rip", randf_range(0.9, 1.15))
+	EventBus.sfx_requested.emit("paper_rip", 1.0)
 
 
 func _sync_pickable() -> void:

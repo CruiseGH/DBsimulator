@@ -1,84 +1,66 @@
 shader_type spatial;
-render_mode cull_disabled, diffuse_lambert, specular_schlick_ggx;
+render_mode cull_disabled, specular_disabled;
 
 uniform float peel_progress : hint_range(0.0, 1.0) = 0.0;
 uniform float hover_lift : hint_range(0.0, 1.0) = 0.0;
 uniform float strip_width = 0.068;
+uniform float strip_height = 0.017;
 uniform float curl_radius = 0.0075;
+uniform float bow = 0.0;
+uniform float center_y = 0.0;
+uniform bool right_grip = false;
+uniform float flatten = 0.0;
 uniform sampler2D front_texture : source_color, filter_linear_mipmap_anisotropic;
-uniform vec4 back_color : source_color = vec4(0.80, 0.74, 0.62, 1.0);
-uniform vec4 edge_color : source_color = vec4(0.58, 0.52, 0.42, 1.0);
-
-varying float v_crease;
-varying float v_bend_highlight;
-
-float paper_hash(vec2 p) {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-}
+varying float fold;
+varying float lifted;
 
 void vertex() {
-	float w = max(strip_width, 0.001);
-	float x_from_left = VERTEX.x + w * 0.5;
-	float p = clamp(peel_progress, 0.0, 1.0);
-	float effective_p = max(p, clamp(hover_lift, 0.0, 1.0) * 0.065);
-
-	v_crease = 0.0;
-	v_bend_highlight = 0.0;
-
-	if (effective_p > 0.0005) {
-		float hinge_x = effective_p * w;
-		float s = hinge_x - x_from_left;
-		if (s > 0.0) {
-			// Tighten the curl radius near full peel so the fold sits crisply at the right hinge.
-			float r = mix(curl_radius, curl_radius * 0.36, smoothstep(0.72, 1.0, p));
-			r = max(r, 0.0018);
-
-			// Curl angle transitions from ~164 deg mid-peel to ~174 deg folded back.
-			float max_angle = mix(2.86, 3.04, smoothstep(0.65, 1.0, p));
-			float theta = min(s / r, max_angle);
-			float rem = max(0.0, s - r * max_angle);
-
-			float cx = hinge_x - r * sin(theta);
-			float cz = r * (1.0 - cos(theta));
-
-			float tx = -cos(max_angle);
-			float tz = sin(max_angle);
-
-			float tail_x = cx + tx * rem;
-			float tail_z = cz + tz * rem;
-
-			VERTEX.x = tail_x - w * 0.5;
-			VERTEX.z += tail_z;
-
-			NORMAL = normalize(vec3(sin(theta), 0.0, cos(theta)));
-			v_crease = exp(-s / (r * 0.85));
-			v_bend_highlight = sin(clamp(theta, 0.0, 3.14159));
-		} else {
-			v_crease = exp(s / 0.0045) * smoothstep(0.0, 0.08, effective_p) * 0.42;
-		}
+	float dir = right_grip ? -1.0 : 1.0;
+	float w = strip_width;
+	float y = (VERTEX.y + center_y) / 0.065;
+	float p = peel_progress;
+	// The tear advances slightly sooner at the pinched corner, then squares up.
+	float skew = right_grip ? 0.105 * (UV.y - 0.42) * sin(3.141593 * p) : 0.0;
+	float travel = max(p + skew, hover_lift * 0.062);
+	float hinge = (travel - 0.5) * w;
+	float s = hinge - dir * VERTEX.x;
+	float r = curl_radius * mix(1.0, 0.34, smoothstep(0.60,1.0,p));
+	float turn = mix(2.45, 2.98, smoothstep(0.52, 1.0, p));
+	float theta = clamp(s/r, 0.0, turn);
+	float tail = max(0.0, s - r * turn);
+	if (s > 0.0) {
+		VERTEX.x = dir * (hinge - r * sin(theta) - cos(turn) * tail);
+		float rise = r * (1.0 - cos(theta)) + sin(turn) * tail;
+		// An overhanging flap droops by at most one thickness, clear of the felt.
+		float overhang = smoothstep(0.014, 0.052, tail);
+		float settled = 0.000055 * (1.0 - cos(theta)) - 0.00137 * overhang;
+		VERTEX.z += mix(rise, settled, flatten);
 	}
+	VERTEX.z += bow * y * y;
+	NORMAL = normalize(vec3(dir * sin(theta), -2.0 * bow * y * cos(theta) / 0.065, cos(theta)));
+	fold = sin(theta);
+	lifted = smoothstep(0.0, 0.003, s);
 }
 
 void fragment() {
-	float grain = (paper_hash(floor(UV * vec2(180.0, 64.0))) - 0.5) * 0.065;
-	float border_y = smoothstep(0.0, 0.09, UV.y) * smoothstep(0.0, 0.09, 1.0 - UV.y);
-
-	if (FRONT_FACING) {
-		vec4 tex = texture(front_texture, UV);
-		vec3 col = tex.rgb + vec3(grain * 0.45);
-		col *= (1.0 - v_crease * 0.22);
-		ALBEDO = clamp(col, 0.0, 1.0);
-		ROUGHNESS = 0.86;
-		SPECULAR = 0.14;
-	} else {
-		// Uncoated kraft cardstock underside revealed as the strip folds back.
-		float stripe = sin(UV.x * 130.0) * 0.018;
-		vec3 col = mix(edge_color.rgb, back_color.rgb, border_y);
-		col += vec3(grain + stripe);
-		// Deepen shadow near the hinge crease and add soft highlight along the rolled ridge.
-		col *= (1.0 - v_crease * 0.34 + v_bend_highlight * 0.14);
-		ALBEDO = clamp(col, 0.0, 1.0);
-		ROUGHNESS = 0.92;
-		SPECULAR = 0.10;
+	vec2 mm = UV * vec2(strip_width, strip_height) * 1000.0;
+	float grain = fract(52.982 * fract(dot(floor(mm * 6.0), vec2(.06711, .00584)))) - .5;
+	float side = right_grip ? 1.0 - UV.x : UV.x;
+	float dx = side * strip_width * 1000.0;
+	float dy = min(UV.y, 1.0 - UV.y) * strip_height * 1000.0;
+	// Die-cut outer corners and short, exposed fibers on the perforations.
+	float radius = right_grip ? 3.2 : 1.1;
+	float edge = radius - length(max(vec2(0.0), radius - vec2(dx,dy)));
+	if (edge < 0.02 + grain * 0.23 * lifted) discard;
+	vec3 paper = texture(front_texture, UV).rgb;
+	if (!FRONT_FACING) {
+		paper = vec3(0.30, 0.318, 0.35) * (0.82 + 0.21 * side);
+		paper += 0.014 * sin(UV.x * 7.0) + 0.03 * grain;
 	}
+	paper *= 0.987 - 0.055 * UV.y + 0.04 * grain + 0.024 * sin(5.0*UV.x);
+	paper *= 1.0 - 0.41 * fold - 0.18 * flatten;
+	paper = mix(vec3(0.82,0.80,0.74), paper, smoothstep(0.0,0.24,edge));
+	ALBEDO = paper * 0.23;
+	EMISSION = paper * 0.846;
+	ROUGHNESS = 0.93;
 }

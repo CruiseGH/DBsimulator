@@ -5,19 +5,27 @@ signal window_opened(window_index: int, window_payout: int, is_near_miss: bool)
 signal all_windows_opened(data: TicketData)
 signal flip_changed(showing_front: bool)
 
-const TICKET_WIDTH: float = 0.080
+const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
+const PAPER_SHADER: Shader = preload("res://assets/shaders/ticket_paper.gdshader")
+const TICKET_WIDTH: float = 0.090
 const TICKET_HEIGHT: float = 0.130
-const TICKET_THICKNESS: float = 0.002
+const TICKET_THICKNESS: float = 0.0014
+const BOW: float = 0.0028
+const LIP: float = 0.00018
 
 const FACE_TEX_SIZE: Vector2i = Vector2i(512, 832)
+const KARROTS_BAKE_SCALE: int = 2
 const STRIP_TEX_SIZE: Vector2i = Vector2i(512, 128)
 const FLIP_DURATION: float = 0.28
 
 const SYMBOL_LABELS: Dictionary = {
+	"pickle": "酸黄瓜",
+	"onion": "洋葱",
+	"tomato": "番茄",
+	"garlic": "大蒜",
 	"carrot": "胡萝卜",
 	"corn": "玉米",
 	"pea": "豌豆",
-	"tomato": "番茄",
 	"pepper": "辣椒",
 	"gold": "金块",
 	"pickaxe": "矿镐",
@@ -37,6 +45,8 @@ const THEME_SUBTITLES: Dictionary = {
 	"royal_five": "ROYAL FIVE",
 }
 
+static var _shared_face: PlaneMesh
+static var _shared_edge: ArrayMesh
 static var _front_cache: Dictionary = {}
 static var _strip_cache: Dictionary = {}
 static var _bold_font: SystemFont
@@ -51,10 +61,10 @@ var _card_pivot: Node3D
 var _body_mesh: MeshInstance3D
 var _back_face: MeshInstance3D
 var _front_face: MeshInstance3D
-var _win_frame: MeshInstance3D
-var _back_mat: StandardMaterial3D
-var _front_mat: StandardMaterial3D
-var _win_frame_mat: StandardMaterial3D
+var _back_mat: ShaderMaterial
+var _front_mat: ShaderMaterial
+var _edge_mat: ShaderMaterial
+var _karrots: bool = false
 var _strips_root: Node3D
 var _strips: Array[PullTabStrip] = []
 var _flip_tween: Tween
@@ -78,16 +88,19 @@ func setup(data: TicketData, theme: TicketThemeData) -> void:
 
 	ticket_data = data
 	theme_data = theme
+	_karrots = theme.theme_id == "karrots" and data.windows.size() == 1
+	_back_mat.set_shader_parameter("single_window", _karrots)
+	_back_mat.set_shader_parameter("shade_progress", 0.0)
 	is_showing_front = false
 	_all_emitted = false
 	_card_pivot.rotation = Vector3.ZERO
 	_card_pivot.position = Vector3.ZERO
 	_card_pivot.scale = Vector3.ONE
-	_win_frame.visible = false
 
 	_prepare_front_face()
 	_prepare_back_face()
 	_build_strips()
+	set_flatness(0.0)
 	set_interactive(_interactive)
 
 
@@ -155,11 +168,7 @@ func get_strip(index: int) -> PullTabStrip:
 func play_win_pulse(is_big_win: bool) -> void:
 	if _pulse_tween != null and _pulse_tween.is_valid():
 		_pulse_tween.kill()
-	_win_frame.visible = true
-	_win_frame_mat.albedo_color = Color("#ffcf40") if is_big_win else Color("#52d99a")
-	_win_frame_mat.emission = Color("#f5a61d") if is_big_win else Color("#2ec97d")
-	_win_frame_mat.emission_energy_multiplier = 0.78 if is_big_win else 0.48
-	var peak_scale: float = 1.09 if is_big_win else 1.045
+	var peak_scale: float = 1.042 if is_big_win else 1.018
 	_pulse_tween = create_tween().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	_pulse_tween.tween_property(_card_pivot, "scale", Vector3.ONE * peak_scale, 0.11)
 	_pulse_tween.tween_property(_card_pivot, "scale", Vector3.ONE, 0.22)
@@ -170,80 +179,111 @@ func _build_card_shell() -> void:
 	_card_pivot.name = "CardPivot"
 	add_child(_card_pivot)
 
-	var body_box: BoxMesh = BoxMesh.new()
-	body_box.size = Vector3(TICKET_WIDTH, TICKET_HEIGHT, TICKET_THICKNESS)
-	var edge_mat: StandardMaterial3D = StandardMaterial3D.new()
-	edge_mat.albedo_color = Color("#ebe2cf")
-	edge_mat.roughness = 0.88
+	# Open-sided print layers share their boundary with a separate laminated edge.
+	_edge_mat = _make_face_material()
+	_edge_mat.set_shader_parameter("is_edge", true)
 	_body_mesh = MeshInstance3D.new()
 	_body_mesh.name = "CardBody"
-	_body_mesh.mesh = body_box
-	_body_mesh.material_override = edge_mat
+	if _shared_edge == null:
+		_shared_edge = _paper_edge()
+	_body_mesh.mesh = _shared_edge
+	_body_mesh.material_override = _edge_mat
 	_card_pivot.add_child(_body_mesh)
 
-	var face_quad: QuadMesh = QuadMesh.new()
-	face_quad.size = Vector2(TICKET_WIDTH, TICKET_HEIGHT)
+	if _shared_face == null:
+		_shared_face = PlaneMesh.new()
+		_shared_face.orientation = PlaneMesh.FACE_Z
+		_shared_face.size = Vector2(TICKET_WIDTH, TICKET_HEIGHT)
+		_shared_face.subdivide_depth = 31
+		_shared_face.subdivide_width = 3
 
 	# Local +Z is the tear/reveal side (default facing camera).
 	_back_mat = _make_face_material()
 	_back_face = MeshInstance3D.new()
 	_back_face.name = "RevealFace"
-	_back_face.mesh = face_quad
+	_back_face.mesh = _shared_face
 	_back_face.material_override = _back_mat
-	_back_face.position = Vector3(0.0, 0.0, TICKET_THICKNESS * 0.5 + 0.00012)
+	_back_face.position = Vector3(0.0, 0.0, TICKET_THICKNESS * 0.5)
 	_card_pivot.add_child(_back_face)
 
 	# Local -Z is the front cover + paytable side (visible when flipped 180 deg).
 	_front_mat = _make_face_material()
 	_front_face = MeshInstance3D.new()
 	_front_face.name = "FrontFace"
-	_front_face.mesh = face_quad
+	_front_face.mesh = _shared_face
 	_front_face.material_override = _front_mat
-	_front_face.position = Vector3(0.0, 0.0, -TICKET_THICKNESS * 0.5 - 0.00012)
+	_front_face.position = Vector3(0.0, 0.0, -TICKET_THICKNESS * 0.5)
 	_front_face.rotation.y = PI
 	_card_pivot.add_child(_front_face)
-
-	# Subtle glowing rim shown when a winning row is uncovered.
-	var frame_box: BoxMesh = BoxMesh.new()
-	frame_box.size = Vector3(TICKET_WIDTH + 0.0026, TICKET_HEIGHT + 0.0026, TICKET_THICKNESS * 0.82)
-	_win_frame_mat = StandardMaterial3D.new()
-	_win_frame_mat.albedo_color = Color("#ffe066")
-	_win_frame_mat.emission_enabled = true
-	_win_frame_mat.emission = Color("#ffbf2b")
-	_win_frame_mat.emission_energy_multiplier = 1.2
-	_win_frame = MeshInstance3D.new()
-	_win_frame.name = "WinRim"
-	_win_frame.mesh = frame_box
-	_win_frame.material_override = _win_frame_mat
-	_win_frame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_win_frame.visible = false
-	_card_pivot.add_child(_win_frame)
 
 	_strips_root = Node3D.new()
 	_strips_root.name = "Strips"
 	_card_pivot.add_child(_strips_root)
 
 
-func _make_face_material() -> StandardMaterial3D:
-	var mat: StandardMaterial3D = StandardMaterial3D.new()
-	mat.albedo_color = Color.WHITE
-	mat.roughness = 0.84
-	mat.metallic = 0.0
-	mat.metallic_specular = 0.14
-	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	mat.emission_enabled = true
-	mat.emission = Color.WHITE
-	mat.emission_energy_multiplier = 0.06
+func _paper_edge() -> ArrayMesh:
+	var tool: SurfaceTool = SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hw: float = TICKET_WIDTH * 0.5
+	var hh: float = TICKET_HEIGHT * 0.5
+	var corners: Array[Vector2] = [Vector2(-hw,hh), Vector2(hw,hh), Vector2(hw,-hh), Vector2(-hw,-hh)]
+	var offset: int = 0
+	for i: int in range(4):
+		var a: Vector2 = corners[i]
+		var b: Vector2 = corners[(i+1)%4]
+		var steps: int = 32 if a.x == b.x else 1
+		var normal: Vector3 = Vector3(a.y - b.y, b.x - a.x, 0.0).normalized()
+		for j: int in range(steps + 1):
+			var point: Vector2 = a.lerp(b, float(j) / steps)
+			for side: float in [0.0, 1.0]:
+				tool.set_normal(normal)
+				tool.set_uv(Vector2(0.0, side))
+				tool.add_vertex(Vector3(point.x, point.y, (side - 0.5) * TICKET_THICKNESS))
+			if j > 0:
+				for k: int in [-2,0,-1,0,1,-1]:
+					tool.add_index(offset + k)
+			offset += 2
+	return tool.commit()
+
+
+func set_flatness(amount: float) -> void:
+	var bow: float = BOW * (1.0 - amount)
+	_edge_mat.set_shader_parameter("bow", bow)
+	_back_mat.set_shader_parameter("bow", bow)
+	_front_mat.set_shader_parameter("bow", -bow)
+	for strip: PullTabStrip in _strips:
+		strip.position.z = TICKET_THICKNESS * 0.5 + lerpf(LIP, 0.00004, amount)
+		strip.set_paper_shape(bow, amount)
+
+
+func prepare_for_pile() -> void:
+	if _pulse_tween != null:
+		_pulse_tween.kill()
+	if _flip_tween != null:
+		_flip_tween.kill()
+	_card_pivot.scale = Vector3.ONE
+	_card_pivot.position = Vector3.ZERO
+	_card_pivot.rotation.y = 0.0
+	is_showing_front = false
+
+
+func _make_face_material() -> ShaderMaterial:
+	var mat: ShaderMaterial = ShaderMaterial.new()
+	mat.shader = PAPER_SHADER
 	return mat
 
 
-func _apply_texture_to_face(mat: StandardMaterial3D, tex: Texture2D) -> void:
-	mat.albedo_texture = tex
-	mat.emission_texture = tex
+func _apply_texture_to_face(mat: ShaderMaterial, tex: Texture2D) -> void:
+	mat.set_shader_parameter("albedo_texture", tex)
 
 
 func _prepare_front_face() -> void:
 	if theme_data == null:
+		return
+	if _karrots:
+		# Each serial is unique. Never cache a texture by ticket UID.
+		var plate: Control = KarrotsPrint.new(KarrotsPrint.Plate.COVER, ticket_data, theme_data)
+		_bake_canvas_to_material(plate, FACE_TEX_SIZE * KARROTS_BAKE_SCALE, _front_mat, "", {})
 		return
 	var key: String = theme_data.theme_id
 	if _front_cache.has(key):
@@ -255,6 +295,10 @@ func _prepare_front_face() -> void:
 
 func _prepare_back_face() -> void:
 	if ticket_data == null or theme_data == null:
+		return
+	if _karrots:
+		var plate: Control = KarrotsPrint.new(KarrotsPrint.Plate.RESULT, ticket_data, theme_data)
+		_bake_canvas_to_material(plate, FACE_TEX_SIZE * KARROTS_BAKE_SCALE, _back_mat, "", {})
 		return
 	var canvas: _BackFaceCanvas = _BackFaceCanvas.new(ticket_data, theme_data, _bold_font, _regular_font)
 	_bake_canvas_to_material(canvas, FACE_TEX_SIZE, _back_mat, "", {})
@@ -273,11 +317,11 @@ func _build_strips() -> void:
 		strip_tex = _strip_cache[cache_key] as Texture2D
 
 	var rects: Array[Rect2] = get_window_rects(count)
-	var pad_x: float = 10.0
-	var pad_y: float = 5.0
+	var pad_x: float = 0.0 if _karrots else 10.0
+	var pad_y: float = 0.0 if _karrots else 5.0
 
 	for i: int in range(count):
-		var rect: Rect2 = rects[i]
+		var rect: Rect2 = KarrotsPrint.WINDOW if _karrots else rects[i]
 		var strip_rect: Rect2 = Rect2(
 			rect.position.x - pad_x,
 			rect.position.y - pad_y,
@@ -295,22 +339,31 @@ func _build_strips() -> void:
 		strip.position = Vector3(
 			local_pos.x,
 			local_pos.y,
-			TICKET_THICKNESS * 0.5 + 0.00050 + float(i) * 0.00003
+			TICKET_THICKNESS * 0.5 + LIP
 		)
+		strip.setup(i, local_size, strip_tex, _karrots)
 		_strips_root.add_child(strip)
-		strip.setup(i, local_size, strip_tex)
+		if _karrots:
+			strip.progress_changed.connect(_on_peel_progress)
 		strip.strip_opened.connect(_on_strip_opened)
 		_strips.append(strip)
 
 	if strip_tex == null:
-		var strip_canvas: _StripCoverCanvas = _StripCoverCanvas.new(theme_data, _bold_font)
-		_bake_strip_texture(strip_canvas, cache_key)
+		if _karrots:
+			var plate: Control = KarrotsPrint.new(KarrotsPrint.Plate.TAB, ticket_data, theme_data)
+			_bake_strip_texture(plate, cache_key)
+		else:
+			_bake_strip_texture(_StripCoverCanvas.new(theme_data, _bold_font), cache_key)
+
+
+func _on_peel_progress(progress: float) -> void:
+	_back_mat.set_shader_parameter("shade_progress", progress)
 
 
 func _bake_canvas_to_material(
 	canvas: Control,
 	tex_size: Vector2i,
-	target_mat: StandardMaterial3D,
+	target_mat: ShaderMaterial,
 	cache_key: String,
 	cache_dict: Dictionary
 ) -> void:
@@ -325,7 +378,8 @@ func _bake_canvas_to_material(
 
 
 func _bake_strip_texture(canvas: Control, cache_key: String) -> void:
-	var vp: SubViewport = _create_baker_viewport(canvas, STRIP_TEX_SIZE)
+	var target_size: Vector2i = KarrotsPrint.TAB_SIZE * KARROTS_BAKE_SCALE if _karrots else STRIP_TEX_SIZE
+	var vp: SubViewport = _create_baker_viewport(canvas, target_size)
 	var live_tex: ViewportTexture = vp.get_texture()
 	for strip: PullTabStrip in _strips:
 		if is_instance_valid(strip):
@@ -345,6 +399,7 @@ func _create_baker_viewport(canvas: Control, tex_size: Vector2i) -> SubViewport:
 	vp.transparent_bg = false
 	vp.disable_3d = true
 	vp.gui_disable_input = true
+	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
 	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	canvas.position = Vector2.ZERO
@@ -729,8 +784,8 @@ class _FrontFaceCanvas extends Control:
 	var _bold: Font
 	var _reg: Font
 
-	func _init(theme: TicketThemeData, bold_font: Font, regular_font: Font) -> void:
-		_theme = theme
+	func _init(print_theme: TicketThemeData, bold_font: Font, regular_font: Font) -> void:
+		_theme = print_theme
 		_bold = bold_font
 		_reg = regular_font
 
@@ -830,9 +885,9 @@ class _BackFaceCanvas extends Control:
 	var _bold: Font
 	var _reg: Font
 
-	func _init(data: TicketData, theme: TicketThemeData, bold_font: Font, regular_font: Font) -> void:
+	func _init(data: TicketData, print_theme: TicketThemeData, bold_font: Font, regular_font: Font) -> void:
 		_data = data
-		_theme = theme
+		_theme = print_theme
 		_bold = bold_font
 		_reg = regular_font
 
@@ -943,8 +998,8 @@ class _StripCoverCanvas extends Control:
 	var _theme: TicketThemeData
 	var _bold: Font
 
-	func _init(theme: TicketThemeData, bold_font: Font) -> void:
-		_theme = theme
+	func _init(print_theme: TicketThemeData, bold_font: Font) -> void:
+		_theme = print_theme
 		_bold = bold_font
 
 	func _draw() -> void:
