@@ -2,6 +2,8 @@ extends Node3D
 
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const BILL_VALUES: Array[int] = [10, 20, 50]
+const SELECT_PITCHES: Array[float] = [0.94, 1.0, 1.08]
+const BUTTON_PRESS_TIME: float = 0.045
 const FEED_INTERVAL: float = 0.06
 const FLIGHT_TIME: float = 0.32
 const STACK_LIMIT: int = 24
@@ -17,11 +19,17 @@ var _prints: Array[StandardMaterial3D] = []
 var _digits: MeshInstance3D
 var _status: Label3D
 var _wallet: Label3D
+var _chute_prompt: Label3D
+var _chute_pickup: Area3D
+var _chute_pickup_shape: CollisionShape3D
 var _selected: int = 0
 var _at_machine: bool = true
 var _dispensing: bool = false
+var _chute_hovered: bool = false
+var _chute_count: int = 0
 var _hovered: MeshInstance3D
 var _stack: Array[Node3D] = []
+var _sound_players: Dictionary = {}
 var _geo: Geometry = Geometry.new()
 var _font: SystemFont = SystemFont.new()
 var _ink: StandardMaterial3D = _material(Color("0b0c18"))
@@ -143,7 +151,7 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 	_stocks.append(stock)
 	_show_stock(index)
 	_button(column, "Select", Vector2(0, 1.104), Vector2(0.31, 0.104),
-			"COLUMN %d" % (index + 1), 0.043, _select.bind(index))
+			"COLUMN %d" % (index + 1), 0.043, _select.bind(index, true))
 
 
 func _build_controls() -> void:
@@ -186,6 +194,24 @@ func _build_chute() -> void:
 		for slope: int in [-1, 1]:
 			_box(chute, Vector3(side * 0.49 + slope * 0.02, 0.406, 0.062),
 					Vector3(0.052, 0.014, 0.01), _active).rotation.z = slope * 0.56
+	_chute_prompt = _label(chute, Vector3(0, 0.412, 0.066), "", 0.052, WARM)
+	_chute_prompt.name = "PickupHint"
+	_chute_prompt.visible = false
+	_chute_pickup = Area3D.new()
+	_chute_pickup.name = "ChuteTickets"
+	_chute_pickup.position = Vector3(0, 0.285, 0.205)
+	_chute_pickup.collision_mask = 0
+	_chute_pickup.input_ray_pickable = false
+	var pickup_box: BoxShape3D = BoxShape3D.new()
+	pickup_box.size = Vector3(0.32, 0.08, 0.24)
+	_chute_pickup_shape = CollisionShape3D.new()
+	_chute_pickup_shape.shape = pickup_box
+	_chute_pickup_shape.disabled = true
+	_chute_pickup.add_child(_chute_pickup_shape)
+	chute.add_child(_chute_pickup)
+	_chute_pickup.mouse_entered.connect(_hover_chute)
+	_chute_pickup.mouse_exited.connect(_leave_chute)
+	_chute_pickup.input_event.connect(_press_chute)
 
 
 func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption: String,
@@ -298,6 +324,7 @@ func _hover(cap: MeshInstance3D) -> void:
 	if not _at_machine or _dispensing:
 		return
 	_leave(_hovered)
+	_leave_chute()
 	_hovered = cap
 	(cap.material_override as StandardMaterial3D).emission_energy_multiplier = 1.26
 	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND)
@@ -307,11 +334,41 @@ func _leave(cap: MeshInstance3D) -> void:
 	if cap != null and cap == _hovered:
 		(cap.material_override as StandardMaterial3D).emission_energy_multiplier = 0.74
 		_hovered = null
+		if not _chute_hovered:
+			Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+
+
+func _hover_chute() -> void:
+	if not _at_machine or _dispensing or _stack.is_empty():
+		return
+	_leave(_hovered)
+	_chute_hovered = true
+	_paper.emission_energy_multiplier = 1.15
+	_chute_prompt.modulate = MINT
+	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND)
+
+
+func _leave_chute() -> void:
+	if not _chute_hovered:
+		return
+	_chute_hovered = false
+	_paper.emission_energy_multiplier = 0.52
+	_chute_prompt.modulate = WARM
+	if _hovered == null:
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 
 
+func _press_chute(_camera: Node, event: InputEvent, _point: Vector3, _normal: Vector3, _shape: int) -> void:
+	if not _at_machine or _dispensing or _stack.is_empty():
+		return
+	var mouse: InputEventMouseButton = event as InputEventMouseButton
+	if mouse == null or not mouse.pressed or mouse.button_index != MOUSE_BUTTON_LEFT:
+		return
+	_collect_chute_tickets()
+
+
 func _exit_tree() -> void:
-	if _hovered != null:
+	if _hovered != null or _chute_hovered:
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 
 
@@ -324,7 +381,7 @@ func _press(_camera: Node, event: InputEvent, _point: Vector3, _normal: Vector3,
 		return
 	if cap.name != &"BillSlotRim":
 		var push: Tween = cap.create_tween()
-		push.tween_property(cap, "position:z", 0.096, 0.045)
+		push.tween_property(cap, "position:z", 0.096, BUTTON_PRESS_TIME)
 		push.tween_property(cap, "position:z", 0.108, 0.09)
 	action.call()
 
@@ -333,12 +390,21 @@ func _change_station(station: String) -> void:
 	_at_machine = station == "machine"
 	if not _at_machine:
 		_leave(_hovered)
+		_leave_chute()
+	elif not _dispensing and not _stack.is_empty() and GameState.unopened_tickets.is_empty():
+		_clear_stack_immediately()
+		_chute_count = 0
+		_sync_chute_pickup()
+		_refresh_affordable()
 
 
-func _select(index: int) -> void:
+func _select(index: int, play_sfx: bool = false) -> void:
 	_selected = index
 	for i: int in range(_frames.size()):
 		_frames[i].material_override = _active if i == index else _steel
+	if play_sfx:
+		var pitch: float = SELECT_PITCHES[index] if index < SELECT_PITCHES.size() else 1.0
+		EventBus.sfx_requested.emit("column_select", pitch)
 	_refresh_affordable()
 
 
@@ -374,8 +440,15 @@ func _update_credit(credit: int) -> void:
 
 
 func _refresh_affordable() -> void:
+	if _dispensing:
+		return
 	var count: int = _affordable_count()
-	_status.text = "可购 %d 张" % count if count > 0 else "请投钞"
+	if count > 0:
+		_status.text = "可购 %d 张" % count
+	elif _chute_count > 0:
+		_status.text = "点击取票"
+	else:
+		_status.text = "请投钞"
 
 
 func _affordable_count() -> int:
@@ -412,6 +485,9 @@ func _buy(all_credit: bool) -> void:
 		return
 	_dispensing = true
 	_leave(_hovered)
+	_leave_chute()
+	_set_chute_pickable(false)
+	_chute_prompt.visible = false
 	var pool: DealPool = _pools[_selected]
 	var drawn: Array[TicketData] = pool.draw_tickets(affordable if all_credit else 1)
 	# 同一条时间线避免每张票等待下一帧造成累计误差，最后一张落定再整批结算。
@@ -422,18 +498,76 @@ func _buy(all_credit: bool) -> void:
 		feed.tween_callback(_eject.bind(i, drawn.size()))
 	feed.tween_interval(FLIGHT_TIME + 0.12)
 	await feed.finished
+	_dispensing = false
 	if GameState.add_dispensed_tickets(drawn):
+		_chute_count += drawn.size()
 		_show_stock(_selected)
 		EventBus.deal_updated.emit(_selected, pool.get_remaining_count(), pool.get_remaining_jackpot_count())
-		if _at_machine:
-			EventBus.station_changed.emit("table")
+		_sync_chute_pickup()
+		_refresh_affordable()
 	else:
 		_status.text = "出票失败"
-	# 镜头移开之后再清理，让玩家能看到最后一张票落下。
+		if _chute_count == 0:
+			_clear_stack_immediately()
+		_sync_chute_pickup()
+
+
+func _set_chute_pickable(enabled: bool) -> void:
+	_chute_pickup.input_ray_pickable = enabled
+	_chute_pickup_shape.disabled = not enabled
+
+
+func _sync_chute_pickup() -> void:
+	if _dispensing or _stack.is_empty():
+		_set_chute_pickable(false)
+		_chute_prompt.visible = false
+		return
+	var min_x: float = INF
+	var max_x: float = -INF
+	var min_y: float = INF
+	var max_y: float = -INF
+	var min_z: float = INF
+	var max_z: float = -INF
+	const HALF_EXTENTS: Vector3 = Vector3(0.145, 0.005, 0.114)
 	for ticket: Node3D in _stack:
-		ticket.create_tween().tween_callback(ticket.queue_free).set_delay(0.25)
+		var p: Vector3 = ticket.position
+		min_x = minf(min_x, p.x - HALF_EXTENTS.x)
+		max_x = maxf(max_x, p.x + HALF_EXTENTS.x)
+		min_y = minf(min_y, p.y - HALF_EXTENTS.y)
+		max_y = maxf(max_y, p.y + HALF_EXTENTS.y)
+		min_z = minf(min_z, p.z - HALF_EXTENTS.z)
+		max_z = maxf(max_z, p.z + HALF_EXTENTS.z)
+	_chute_pickup.position = Vector3((min_x + max_x) * 0.5, (min_y + max_y) * 0.5 + 0.02, (min_z + max_z) * 0.5)
+	(_chute_pickup_shape.shape as BoxShape3D).size = Vector3((max_x - min_x) + 0.04, maxf(0.07, (max_y - min_y) + 0.05), (max_z - min_z) + 0.04)
+	_chute_prompt.text = "点击取票 (%d张)" % _chute_count
+	_chute_prompt.modulate = MINT if _chute_hovered else WARM
+	_chute_prompt.visible = true
+	_set_chute_pickable(true)
+
+
+func _clear_stack_immediately() -> void:
+	for ticket: Node3D in _stack:
+		ticket.queue_free()
 	_stack.clear()
-	_dispensing = false
+
+
+func _collect_chute_tickets() -> void:
+	if not _at_machine or _dispensing or _stack.is_empty():
+		return
+	_leave_chute()
+	_set_chute_pickable(false)
+	_chute_prompt.visible = false
+	var collected: Array[Node3D] = _stack.duplicate()
+	_stack.clear()
+	_chute_count = 0
+	EventBus.sfx_requested.emit("ticket_pickup", 1.0)
+	for ticket: Node3D in collected:
+		var lift: Tween = ticket.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+		lift.tween_property(ticket, "position", ticket.position + Vector3(0.0, 0.14, 0.12), 0.22)
+		lift.parallel().tween_property(ticket, "rotation:x", -0.35, 0.22)
+		lift.tween_callback(ticket.queue_free)
+	_refresh_affordable()
+	EventBus.station_changed.emit("table")
 
 
 func _eject(index: int, count: int) -> void:
@@ -450,6 +584,7 @@ func _eject(index: int, count: int) -> void:
 			_box(ticket, Vector3(0.078, 0.002, (j - 1.5) * 0.029), Vector3(0.048, 0.001, 0.012), _ink, 0)
 	else:
 		ticket = _stack.pop_front()
+		(ticket.get_node("Artwork") as MeshInstance3D).material_override = _prints[_selected]
 		for old: Node3D in _stack:
 			old.position.y -= 0.004
 	var landing: Vector2 = Vector2(randf_range(-0.174, 0.174), randf_range(0.187, 0.223))
@@ -468,41 +603,68 @@ func _flight(t: float, sheet: Node3D, landing: Vector2, yaw: float) -> void:
 	sheet.rotation = Vector3(0.74 * sin(PI * t), yaw * progress, yaw * sin(TAU * t))
 
 
-# 直接合成进钞滚轮与出票棘轮的短音，复用音频缓冲区。
+# 直接合成进钞、选槽、出票与取票短音，复用音频缓冲区。
 func _build_sounds() -> void:
-	var roller: AudioStreamPlayer = _sound(true)
-	var clack: AudioStreamPlayer = _sound(false)
-	EventBus.sfx_requested.connect(func(id: String, pitch: float) -> void:
-		if id == "bill_insert":
-			roller.pitch_scale = pitch
-			roller.play()
-		elif id == "dispense_clack":
-			clack.pitch_scale = pitch
-			clack.play()
-	)
+	for kind: StringName in [&"bill_insert", &"dispense_clack", &"column_select", &"ticket_pickup"]:
+		_sound_players[kind] = _make_sound(kind)
+	EventBus.sfx_requested.connect(_on_sfx_requested)
 
 
-func _sound(is_bill: bool) -> AudioStreamPlayer:
+func _on_sfx_requested(id: String, pitch: float) -> void:
+	var key: StringName = StringName(id)
+	if not _sound_players.has(key):
+		return
+	var player: AudioStreamPlayer = _sound_players[key] as AudioStreamPlayer
+	player.pitch_scale = pitch
+	player.play()
+
+
+func _make_sound(kind: StringName) -> AudioStreamPlayer:
 	var wav: AudioStreamWAV = AudioStreamWAV.new()
 	wav.format = AudioStreamWAV.FORMAT_16_BITS
 	wav.mix_rate = 22050
 	var data: PackedByteArray = PackedByteArray()
-	var length: float = 0.36 if is_bill else 0.078
+	var length: float = 0.078
+	match kind:
+		&"bill_insert":
+			length = 0.36
+		&"column_select":
+			length = 0.11
+		&"ticket_pickup":
+			length = 0.14
 	data.resize(2 * roundi(wav.mix_rate * length))
 	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
 	rng.seed = 42
+	var prev_noise: float = 0.0
 	for i: int in range(data.size() >> 1):
 		var t: float = float(i) / wav.mix_rate
 		var noise: float = rng.randf_range(-1, 1)
-		var sample: float
-		if is_bill:
-			var buzz: float = sin(TAU * (215.0 + 180.0 * t) * t)
-			sample = sin(PI * t / length) * (0.16 * buzz + 0.34 * noise * absf(sin(95.0 * t)))
-		else:
-			sample = exp(-85.0 * t) * (0.5 * noise + 0.38 * sin(4200.0 * t))
-			if t > 0.023:
-				sample += exp(-105.0 * (t - 0.023)) * (0.28 * noise + 0.43 * sin(1610.0 * t))
-		data.encode_s16(i * 2, roundi(24000.0 * sample))
+		var sample: float = 0.0
+		match kind:
+			&"bill_insert":
+				var buzz: float = sin(TAU * (215.0 + 180.0 * t) * t)
+				sample = sin(PI * t / length) * (0.16 * buzz + 0.34 * noise * absf(sin(95.0 * t)))
+			&"dispense_clack":
+				sample = exp(-85.0 * t) * (0.5 * noise + 0.38 * sin(4200.0 * t))
+				if t > 0.023:
+					sample += exp(-105.0 * (t - 0.023)) * (0.28 * noise + 0.43 * sin(1610.0 * t))
+			&"column_select":
+				# 微动开关先咬合，键帽触底时再传出较轻的空腔声。
+				var snap: float = 0.21 * (noise - prev_noise) + 0.24 * sin(TAU * 2460.0 * t)
+				sample = exp(-375.0 * t) * snap
+				sample += 0.28 * exp(-170.0 * t) * sin(TAU * 765.0 * t)
+				var phase: float = 235.0 * t + 0.65 * (1.0 - exp(-260.0 * t))
+				sample += 0.44 * exp(-84.0 * t) * sin(TAU * phase)
+				if t > BUTTON_PRESS_TIME:
+					var dt: float = t - BUTTON_PRESS_TIME
+					sample += exp(-310.0 * dt) * (0.22 * noise + 0.16 * sin(TAU * 1530.0 * dt))
+					sample += 0.21 * exp(-105.0 * dt) * sin(TAU * 510.0 * dt)
+			&"ticket_pickup":
+				var hp: float = (noise - prev_noise) * 0.5
+				var env: float = sin(PI * t / length) * (0.68 + 0.32 * sin(TAU * 15.0 * t))
+				sample = env * (0.52 * hp + 0.18 * exp(-24.0 * t) * sin(TAU * (480.0 + 360.0 * t / length) * t))
+		prev_noise = noise
+		data.encode_s16(i * 2, clampi(roundi(24000.0 * sample), -32767, 32767))
 	wav.data = data
 	var player: AudioStreamPlayer = AudioStreamPlayer.new()
 	player.stream = wav
