@@ -1,0 +1,58 @@
+[gd_scene load_steps=5 format=3 uid="uid://dvsslirdmxc0a"]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
+[ext_resource type="Script" path="res://scripts/camera/station_camera.gd" id="2_camera"]
+
+[sub_resource type="Environment" id="Environment_room"]
+background_mode = 1
+background_color = Color(0.035, 0.033, 0.072, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.59, 0.62, 0.82, 1)
+ambient_light_energy = 0.34
+glow_enabled = true
+glow_intensity = 0.32
+glow_strength = 0.75
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_table"]
+size = Vector3(1.54, 0.08, 0.96)
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1_main")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_room")
+
+[node name="Room" type="Node3D" parent="."]
+
+[node name="VendingMachineRoot" type="Node3D" parent="."]
+
+[node name="TearTableRoot" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.57, 0.86, 0.65)
+
+[node name="TableBody" type="StaticBody3D" parent="TearTableRoot"]
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="TearTableRoot/TableBody"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.04, 0)
+shape = SubResource("BoxShape3D_table")
+
+[node name="CashoutTrayRoot" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.46, 0.9, 0.62)
+
+[node name="MachineMarker" type="Marker3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.988318, 0.152404, 0, -0.152404, 0.988318, 0, 1.58, 3.17)
+
+[node name="TableMarker" type="Marker3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.497571, 0.867423, 0, -0.867423, 0.497571, -1.57, 1.72, 1.16)
+
+[node name="CashoutMarker" type="Marker3D" parent="."]
+transform = Transform3D(0.982004, 0.0855316, -0.168381, 0, 0.891568, 0.452886, 0.188859, -0.444736, 0.875524, 1.26, 1.51, 1.66)
+
+[node name="StationCamera" type="Camera3D" parent="." node_paths=PackedStringArray("machine_marker", "table_marker", "cashout_marker")]
+current = true
+fov = 48.0
+near = 0.03
+far = 20.0
+script = ExtResource("2_camera")
+machine_marker = NodePath("../MachineMarker")
+table_marker = NodePath("../TableMarker")
+cashout_marker = NodePath("../CashoutMarker")
