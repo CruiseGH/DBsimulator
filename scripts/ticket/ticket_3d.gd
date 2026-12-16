@@ -1,0 +1,989 @@
+extends Node3D
+class_name Ticket3D
+
+signal window_opened(window_index: int, window_payout: int, is_near_miss: bool)
+signal all_windows_opened(data: TicketData)
+signal flip_changed(showing_front: bool)
+
+const TICKET_WIDTH: float = 0.080
+const TICKET_HEIGHT: float = 0.130
+const TICKET_THICKNESS: float = 0.002
+
+const FACE_TEX_SIZE: Vector2i = Vector2i(512, 832)
+const STRIP_TEX_SIZE: Vector2i = Vector2i(512, 128)
+const FLIP_DURATION: float = 0.28
+
+const SYMBOL_LABELS: Dictionary = {
+	"carrot": "胡萝卜",
+	"corn": "玉米",
+	"pea": "豌豆",
+	"tomato": "番茄",
+	"pepper": "辣椒",
+	"gold": "金块",
+	"pickaxe": "矿镐",
+	"gem": "宝石",
+	"mine_cart": "矿车",
+	"lantern": "矿灯",
+	"crown": "皇冠",
+	"diamond": "钻石",
+	"ruby": "红宝石",
+	"scepter": "权杖",
+	"star": "金星",
+}
+
+const THEME_SUBTITLES: Dictionary = {
+	"karrots": "KARROTS",
+	"gold_rush": "GOLD RUSH",
+	"royal_five": "ROYAL FIVE",
+}
+
+static var _front_cache: Dictionary = {}
+static var _strip_cache: Dictionary = {}
+static var _bold_font: SystemFont
+static var _regular_font: SystemFont
+
+var ticket_data: TicketData
+var theme_data: TicketThemeData
+var is_showing_front: bool = false
+
+var _interactive: bool = true
+var _card_pivot: Node3D
+var _body_mesh: MeshInstance3D
+var _back_face: MeshInstance3D
+var _front_face: MeshInstance3D
+var _win_frame: MeshInstance3D
+var _back_mat: StandardMaterial3D
+var _front_mat: StandardMaterial3D
+var _win_frame_mat: StandardMaterial3D
+var _strips_root: Node3D
+var _strips: Array[PullTabStrip] = []
+var _flip_tween: Tween
+var _pulse_tween: Tween
+var _active_bakers: Array[SubViewport] = []
+var _all_emitted: bool = false
+
+
+func _ready() -> void:
+	_ensure_fonts()
+	if _card_pivot == null:
+		_build_card_shell()
+
+
+func setup(data: TicketData, theme: TicketThemeData) -> void:
+	_ensure_fonts()
+	if _card_pivot == null:
+		_build_card_shell()
+	_clear_active_bakers()
+	_clear_strips()
+
+	ticket_data = data
+	theme_data = theme
+	is_showing_front = false
+	_all_emitted = false
+	_card_pivot.rotation = Vector3.ZERO
+	_card_pivot.position = Vector3.ZERO
+	_card_pivot.scale = Vector3.ONE
+	_win_frame.visible = false
+
+	_prepare_front_face()
+	_prepare_back_face()
+	_build_strips()
+	set_interactive(_interactive)
+
+
+func set_interactive(enabled: bool) -> void:
+	_interactive = enabled
+	var strip_enabled: bool = _interactive and not is_showing_front
+	for strip: PullTabStrip in _strips:
+		if is_instance_valid(strip):
+			strip.interactive = strip_enabled
+
+
+func toggle_flip() -> void:
+	set_showing_front(not is_showing_front, true)
+
+
+func set_showing_front(front: bool, animate: bool = true) -> void:
+	if is_showing_front == front and (_flip_tween == null or not _flip_tween.is_valid()):
+		return
+	is_showing_front = front
+	set_interactive(_interactive)
+	flip_changed.emit(is_showing_front)
+	if _flip_tween != null and _flip_tween.is_valid():
+		_flip_tween.kill()
+	var target_yaw: float = PI if is_showing_front else 0.0
+	if not animate:
+		_card_pivot.rotation.y = target_yaw
+		_card_pivot.position.z = 0.0
+		return
+	EventBus.sfx_requested.emit("ticket_flip", randf_range(0.95, 1.08))
+	_flip_tween = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	_flip_tween.tween_property(_card_pivot, "rotation:y", target_yaw, FLIP_DURATION)
+	_flip_tween.parallel().tween_property(_card_pivot, "position:z", 0.014, FLIP_DURATION * 0.5)
+	_flip_tween.chain().tween_property(_card_pivot, "position:z", 0.0, FLIP_DURATION * 0.5)
+
+
+func quick_tear_next() -> bool:
+	if is_showing_front:
+		set_showing_front(false, true)
+	for strip: PullTabStrip in _strips:
+		if is_instance_valid(strip) and strip.is_available_to_tear():
+			strip.quick_tear()
+			return true
+	return false
+
+
+func has_available_strip() -> bool:
+	for strip: PullTabStrip in _strips:
+		if is_instance_valid(strip) and strip.is_available_to_tear():
+			return true
+	return false
+
+
+func is_all_opened() -> bool:
+	if ticket_data == null:
+		return false
+	return ticket_data.is_fully_opened()
+
+
+func get_strip(index: int) -> PullTabStrip:
+	if index < 0 or index >= _strips.size():
+		return null
+	return _strips[index]
+
+
+func play_win_pulse(is_big_win: bool) -> void:
+	if _pulse_tween != null and _pulse_tween.is_valid():
+		_pulse_tween.kill()
+	_win_frame.visible = true
+	_win_frame_mat.albedo_color = Color("#ffcf40") if is_big_win else Color("#52d99a")
+	_win_frame_mat.emission = Color("#f5a61d") if is_big_win else Color("#2ec97d")
+	_win_frame_mat.emission_energy_multiplier = 0.78 if is_big_win else 0.48
+	var peak_scale: float = 1.09 if is_big_win else 1.045
+	_pulse_tween = create_tween().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_pulse_tween.tween_property(_card_pivot, "scale", Vector3.ONE * peak_scale, 0.11)
+	_pulse_tween.tween_property(_card_pivot, "scale", Vector3.ONE, 0.22)
+
+
+func _build_card_shell() -> void:
+	_card_pivot = Node3D.new()
+	_card_pivot.name = "CardPivot"
+	add_child(_card_pivot)
+
+	var body_box: BoxMesh = BoxMesh.new()
+	body_box.size = Vector3(TICKET_WIDTH, TICKET_HEIGHT, TICKET_THICKNESS)
+	var edge_mat: StandardMaterial3D = StandardMaterial3D.new()
+	edge_mat.albedo_color = Color("#ebe2cf")
+	edge_mat.roughness = 0.88
+	_body_mesh = MeshInstance3D.new()
+	_body_mesh.name = "CardBody"
+	_body_mesh.mesh = body_box
+	_body_mesh.material_override = edge_mat
+	_card_pivot.add_child(_body_mesh)
+
+	var face_quad: QuadMesh = QuadMesh.new()
+	face_quad.size = Vector2(TICKET_WIDTH, TICKET_HEIGHT)
+
+	# Local +Z is the tear/reveal side (default facing camera).
+	_back_mat = _make_face_material()
+	_back_face = MeshInstance3D.new()
+	_back_face.name = "RevealFace"
+	_back_face.mesh = face_quad
+	_back_face.material_override = _back_mat
+	_back_face.position = Vector3(0.0, 0.0, TICKET_THICKNESS * 0.5 + 0.00012)
+	_card_pivot.add_child(_back_face)
+
+	# Local -Z is the front cover + paytable side (visible when flipped 180 deg).
+	_front_mat = _make_face_material()
+	_front_face = MeshInstance3D.new()
+	_front_face.name = "FrontFace"
+	_front_face.mesh = face_quad
+	_front_face.material_override = _front_mat
+	_front_face.position = Vector3(0.0, 0.0, -TICKET_THICKNESS * 0.5 - 0.00012)
+	_front_face.rotation.y = PI
+	_card_pivot.add_child(_front_face)
+
+	# Subtle glowing rim shown when a winning row is uncovered.
+	var frame_box: BoxMesh = BoxMesh.new()
+	frame_box.size = Vector3(TICKET_WIDTH + 0.0026, TICKET_HEIGHT + 0.0026, TICKET_THICKNESS * 0.82)
+	_win_frame_mat = StandardMaterial3D.new()
+	_win_frame_mat.albedo_color = Color("#ffe066")
+	_win_frame_mat.emission_enabled = true
+	_win_frame_mat.emission = Color("#ffbf2b")
+	_win_frame_mat.emission_energy_multiplier = 1.2
+	_win_frame = MeshInstance3D.new()
+	_win_frame.name = "WinRim"
+	_win_frame.mesh = frame_box
+	_win_frame.material_override = _win_frame_mat
+	_win_frame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_win_frame.visible = false
+	_card_pivot.add_child(_win_frame)
+
+	_strips_root = Node3D.new()
+	_strips_root.name = "Strips"
+	_card_pivot.add_child(_strips_root)
+
+
+func _make_face_material() -> StandardMaterial3D:
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_color = Color.WHITE
+	mat.roughness = 0.84
+	mat.metallic = 0.0
+	mat.metallic_specular = 0.14
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	mat.emission_enabled = true
+	mat.emission = Color.WHITE
+	mat.emission_energy_multiplier = 0.06
+	return mat
+
+
+func _apply_texture_to_face(mat: StandardMaterial3D, tex: Texture2D) -> void:
+	mat.albedo_texture = tex
+	mat.emission_texture = tex
+
+
+func _prepare_front_face() -> void:
+	if theme_data == null:
+		return
+	var key: String = theme_data.theme_id
+	if _front_cache.has(key):
+		_apply_texture_to_face(_front_mat, _front_cache[key] as Texture2D)
+		return
+	var canvas: _FrontFaceCanvas = _FrontFaceCanvas.new(theme_data, _bold_font, _regular_font)
+	_bake_canvas_to_material(canvas, FACE_TEX_SIZE, _front_mat, key, _front_cache)
+
+
+func _prepare_back_face() -> void:
+	if ticket_data == null or theme_data == null:
+		return
+	var canvas: _BackFaceCanvas = _BackFaceCanvas.new(ticket_data, theme_data, _bold_font, _regular_font)
+	_bake_canvas_to_material(canvas, FACE_TEX_SIZE, _back_mat, "", {})
+
+
+func _build_strips() -> void:
+	if ticket_data == null or theme_data == null:
+		return
+	var count: int = ticket_data.windows.size()
+	if count <= 0:
+		return
+
+	var strip_tex: Texture2D = null
+	var cache_key: String = theme_data.theme_id
+	if _strip_cache.has(cache_key):
+		strip_tex = _strip_cache[cache_key] as Texture2D
+
+	var rects: Array[Rect2] = get_window_rects(count)
+	var pad_x: float = 10.0
+	var pad_y: float = 5.0
+
+	for i: int in range(count):
+		var rect: Rect2 = rects[i]
+		var strip_rect: Rect2 = Rect2(
+			rect.position.x - pad_x,
+			rect.position.y - pad_y,
+			rect.size.x + pad_x * 2.0,
+			rect.size.y + pad_y * 2.0
+		)
+		var local_pos: Vector2 = _px_center_to_local(strip_rect)
+		var local_size: Vector2 = Vector2(
+			(strip_rect.size.x / float(FACE_TEX_SIZE.x)) * TICKET_WIDTH,
+			(strip_rect.size.y / float(FACE_TEX_SIZE.y)) * TICKET_HEIGHT
+		)
+
+		var strip: PullTabStrip = PullTabStrip.new()
+		strip.name = "PullTabStrip_%d" % i
+		strip.position = Vector3(
+			local_pos.x,
+			local_pos.y,
+			TICKET_THICKNESS * 0.5 + 0.00050 + float(i) * 0.00003
+		)
+		_strips_root.add_child(strip)
+		strip.setup(i, local_size, strip_tex)
+		strip.strip_opened.connect(_on_strip_opened)
+		_strips.append(strip)
+
+	if strip_tex == null:
+		var strip_canvas: _StripCoverCanvas = _StripCoverCanvas.new(theme_data, _bold_font)
+		_bake_strip_texture(strip_canvas, cache_key)
+
+
+func _bake_canvas_to_material(
+	canvas: Control,
+	tex_size: Vector2i,
+	target_mat: StandardMaterial3D,
+	cache_key: String,
+	cache_dict: Dictionary
+) -> void:
+	var vp: SubViewport = _create_baker_viewport(canvas, tex_size)
+	_apply_texture_to_face(target_mat, vp.get_texture())
+	_finalize_viewport_bake(vp, func(baked: ImageTexture) -> void:
+		if not cache_key.is_empty():
+			cache_dict[cache_key] = baked
+		if is_instance_valid(self) and target_mat != null:
+			_apply_texture_to_face(target_mat, baked)
+	)
+
+
+func _bake_strip_texture(canvas: Control, cache_key: String) -> void:
+	var vp: SubViewport = _create_baker_viewport(canvas, STRIP_TEX_SIZE)
+	var live_tex: ViewportTexture = vp.get_texture()
+	for strip: PullTabStrip in _strips:
+		if is_instance_valid(strip):
+			strip.set_front_texture(live_tex)
+	_finalize_viewport_bake(vp, func(baked: ImageTexture) -> void:
+		_strip_cache[cache_key] = baked
+		if is_instance_valid(self):
+			for strip: PullTabStrip in _strips:
+				if is_instance_valid(strip):
+					strip.set_front_texture(baked)
+	)
+
+
+func _create_baker_viewport(canvas: Control, tex_size: Vector2i) -> SubViewport:
+	var vp: SubViewport = SubViewport.new()
+	vp.size = tex_size
+	vp.transparent_bg = false
+	vp.disable_3d = true
+	vp.gui_disable_input = true
+	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	canvas.position = Vector2.ZERO
+	canvas.size = Vector2(tex_size)
+	vp.add_child(canvas)
+	add_child(vp)
+	_active_bakers.append(vp)
+	return vp
+
+
+func _finalize_viewport_bake(vp: SubViewport, on_baked: Callable) -> void:
+	await RenderingServer.frame_post_draw
+	if not is_instance_valid(self) or not is_instance_valid(vp):
+		return
+	await RenderingServer.frame_post_draw
+	if not is_instance_valid(self) or not is_instance_valid(vp):
+		return
+	var tex: ViewportTexture = vp.get_texture()
+	if tex != null:
+		var img: Image = tex.get_image()
+		if img != null and not img.is_empty():
+			img.generate_mipmaps()
+			var baked: ImageTexture = ImageTexture.create_from_image(img)
+			on_baked.call(baked)
+	_active_bakers.erase(vp)
+	vp.queue_free()
+
+
+func _on_strip_opened(window_index: int) -> void:
+	if ticket_data == null or window_index < 0 or window_index >= ticket_data.windows.size():
+		return
+	var window: Dictionary = ticket_data.windows[window_index]
+	if bool(window.get("is_opened", false)):
+		return
+	window["is_opened"] = true
+	var payout: int = int(window.get("payout", 0))
+	var near_miss: bool = bool(window.get("is_near_miss", false))
+	if payout > 0:
+		play_win_pulse(payout >= ticket_data.price * 10)
+	window_opened.emit(window_index, payout, near_miss)
+	if not _all_emitted and ticket_data.is_fully_opened():
+		_all_emitted = true
+		all_windows_opened.emit(ticket_data)
+
+
+func _clear_strips() -> void:
+	for strip: PullTabStrip in _strips:
+		if is_instance_valid(strip):
+			strip.queue_free()
+	_strips.clear()
+
+
+func _clear_active_bakers() -> void:
+	for vp: SubViewport in _active_bakers:
+		if is_instance_valid(vp):
+			vp.queue_free()
+	_active_bakers.clear()
+
+
+func _px_center_to_local(rect: Rect2) -> Vector2:
+	var cx: float = rect.position.x + rect.size.x * 0.5
+	var cy: float = rect.position.y + rect.size.y * 0.5
+	return Vector2(
+		(cx / float(FACE_TEX_SIZE.x) - 0.5) * TICKET_WIDTH,
+		(0.5 - cy / float(FACE_TEX_SIZE.y)) * TICKET_HEIGHT
+	)
+
+
+static func get_window_rects(window_count: int) -> Array[Rect2]:
+	var rects: Array[Rect2] = []
+	var count: int = clampi(window_count, 1, 5)
+	var left: float = 42.0
+	var width: float = 428.0
+	var zone_top: float = 172.0
+	var zone_bottom: float = 736.0
+	var zone_height: float = zone_bottom - zone_top
+
+	var row_height: float = 196.0
+	var gap: float = 0.0
+	match count:
+		1:
+			row_height = 204.0
+			gap = 0.0
+		2:
+			row_height = 170.0
+			gap = 34.0
+		3:
+			row_height = 148.0
+			gap = 28.0
+		4:
+			row_height = 118.0
+			gap = 20.0
+		5:
+			row_height = 96.0
+			gap = 15.0
+
+	var total_h: float = float(count) * row_height + float(count - 1) * gap
+	var start_y: float = zone_top + (zone_height - total_h) * 0.5
+	for i: int in range(count):
+		var y: float = start_y + float(i) * (row_height + gap)
+		rects.append(Rect2(left, y, width, row_height))
+	return rects
+
+
+static func _ensure_fonts() -> void:
+	if _bold_font != null:
+		return
+	var names: PackedStringArray = PackedStringArray([
+		"Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", "Segoe UI", "Arial"
+	])
+	_bold_font = SystemFont.new()
+	_bold_font.font_names = names
+	_bold_font.font_weight = 800
+	_regular_font = SystemFont.new()
+	_regular_font.font_names = names
+	_regular_font.font_weight = 600
+
+
+static func draw_symbol_icon(canvas: CanvasItem, symbol_id: String, center: Vector2, radius: float) -> void:
+	var ink: Color = Color("#1e1622")
+	var lw: float = maxf(2.0, radius * 0.095)
+	match symbol_id:
+		"carrot":
+			var body: PackedVector2Array = PackedVector2Array([
+				center + Vector2(-radius * 0.42, -radius * 0.42),
+				center + Vector2(radius * 0.42, -radius * 0.42),
+				center + Vector2(0.0, radius * 0.88),
+			])
+			canvas.draw_colored_polygon(body, Color("#ff7c1f"))
+			canvas.draw_polyline(PackedVector2Array([body[0], body[1], body[2], body[0]]), ink, lw, true)
+			canvas.draw_line(center + Vector2(-radius * 0.22, -radius * 0.12), center + Vector2(radius * 0.14, -radius * 0.12), Color("#c6480d"), lw * 0.9, true)
+			canvas.draw_line(center + Vector2(-radius * 0.14, radius * 0.18), center + Vector2(radius * 0.12, radius * 0.18), Color("#c6480d"), lw * 0.9, true)
+			for leaf_x: float in [-0.26, 0.0, 0.26]:
+				var leaf: PackedVector2Array = PackedVector2Array([
+					center + Vector2(0.0, -radius * 0.40),
+					center + Vector2(leaf_x * radius - radius * 0.13, -radius * 0.84),
+					center + Vector2(leaf_x * radius + radius * 0.13, -radius * 0.84),
+				])
+				canvas.draw_colored_polygon(leaf, Color("#49b638"))
+				canvas.draw_polyline(PackedVector2Array([leaf[0], leaf[1], leaf[2], leaf[0]]), ink, lw * 0.75, true)
+		"corn":
+			var cob: Rect2 = Rect2(center - Vector2(radius * 0.34, radius * 0.72), Vector2(radius * 0.68, radius * 1.38))
+			canvas.draw_rect(cob, Color("#ffd438"), true)
+			canvas.draw_rect(cob, ink, false, lw)
+			for row: int in range(4):
+				var y: float = cob.position.y + cob.size.y * (float(row) + 0.5) / 4.0
+				canvas.draw_line(Vector2(cob.position.x + 2.0, y), Vector2(cob.end.x - 2.0, y), Color("#d48b13"), lw * 0.65)
+			canvas.draw_line(Vector2(center.x, cob.position.y + 2.0), Vector2(center.x, cob.end.y - 2.0), Color("#d48b13"), lw * 0.65)
+			var left_husk: PackedVector2Array = PackedVector2Array([
+				center + Vector2(-radius * 0.34, radius * 0.68),
+				center + Vector2(-radius * 0.78, -radius * 0.08),
+				center + Vector2(-radius * 0.10, radius * 0.68),
+			])
+			var right_husk: PackedVector2Array = PackedVector2Array([
+				center + Vector2(radius * 0.34, radius * 0.68),
+				center + Vector2(radius * 0.78, -radius * 0.08),
+				center + Vector2(radius * 0.10, radius * 0.68),
+			])
+			canvas.draw_colored_polygon(left_husk, Color("#56b53f"))
+			canvas.draw_colored_polygon(right_husk, Color("#479d33"))
+			canvas.draw_polyline(PackedVector2Array([left_husk[0], left_husk[1], left_husk[2], left_husk[0]]), ink, lw * 0.8, true)
+			canvas.draw_polyline(PackedVector2Array([right_husk[0], right_husk[1], right_husk[2], right_husk[0]]), ink, lw * 0.8, true)
+		"pea":
+			var pod: PackedVector2Array = PackedVector2Array([
+				center + Vector2(-radius * 0.82, radius * 0.12),
+				center + Vector2(-radius * 0.35, -radius * 0.44),
+				center + Vector2(radius * 0.35, -radius * 0.44),
+				center + Vector2(radius * 0.82, radius * 0.12),
+				center + Vector2(radius * 0.36, radius * 0.52),
+				center + Vector2(-radius * 0.36, radius * 0.52),
+			])
+			canvas.draw_colored_polygon(pod, Color("#3a9630"))
+			canvas.draw_polyline(_closed(pod), ink, lw, true)
+			for px: float in [-0.36, 0.0, 0.36]:
+				var pc: Vector2 = center + Vector2(px * radius, radius * 0.04)
+				canvas.draw_circle(pc, radius * 0.23, Color("#96eb4b"))
+				canvas.draw_arc(pc, radius * 0.23, 0.0, TAU, 16, ink, lw * 0.75, true)
+				canvas.draw_circle(pc + Vector2(-radius * 0.07, -radius * 0.07), radius * 0.06, Color.WHITE)
+		"tomato":
+			var tc: Vector2 = center + Vector2(0.0, radius * 0.10)
+			canvas.draw_circle(tc, radius * 0.68, Color("#e82c2c"))
+			canvas.draw_arc(tc, radius * 0.68, 0.0, TAU, 24, ink, lw, true)
+			canvas.draw_circle(tc + Vector2(-radius * 0.24, -radius * 0.20), radius * 0.14, Color("#ff8a8a"))
+			var stem: PackedVector2Array = PackedVector2Array([
+				center + Vector2(0.0, -radius * 0.84),
+				center + Vector2(radius * 0.14, -radius * 0.54),
+				center + Vector2(radius * 0.44, -radius * 0.48),
+				center + Vector2(radius * 0.12, -radius * 0.34),
+				center + Vector2(0.0, -radius * 0.20),
+				center + Vector2(-radius * 0.12, -radius * 0.34),
+				center + Vector2(-radius * 0.44, -radius * 0.48),
+				center + Vector2(-radius * 0.14, -radius * 0.54),
+			])
+			canvas.draw_colored_polygon(stem, Color("#3ea832"))
+			canvas.draw_polyline(_closed(stem), ink, lw * 0.7, true)
+		"pepper":
+			var chili: PackedVector2Array = PackedVector2Array([
+				center + Vector2(-radius * 0.18, -radius * 0.58),
+				center + Vector2(radius * 0.42, -radius * 0.44),
+				center + Vector2(radius * 0.52, radius * 0.16),
+				center + Vector2(radius * 0.06, radius * 0.82),
+				center + Vector2(-radius * 0.56, radius * 0.70),
+				center + Vector2(-radius * 0.08, radius * 0.36),
+				center + Vector2(-radius * 0.10, -radius * 0.10),
+			])
+			canvas.draw_colored_polygon(chili, Color("#e6241f"))
+			canvas.draw_polyline(_closed(chili), ink, lw, true)
+			canvas.draw_line(center + Vector2(radius * 0.12, -radius * 0.52), center + Vector2(radius * 0.26, -radius * 0.86), Color("#3ea832"), lw * 1.4, true)
+		"gold":
+			for bar: Array in [
+				[Vector2(-0.42, 0.28), Color("#ffcb2e")],
+				[Vector2(0.42, 0.28), Color("#f2ac16")],
+				[Vector2(0.0, -0.22), Color("#ffe45e")],
+			]:
+				var off: Vector2 = (bar[0] as Vector2) * radius
+				var c: Color = bar[1] as Color
+				var pts: PackedVector2Array = PackedVector2Array([
+					center + off + Vector2(-radius * 0.34, -radius * 0.24),
+					center + off + Vector2(radius * 0.34, -radius * 0.24),
+					center + off + Vector2(radius * 0.46, radius * 0.24),
+					center + off + Vector2(-radius * 0.46, radius * 0.24),
+				])
+				canvas.draw_colored_polygon(pts, c)
+				canvas.draw_polyline(_closed(pts), ink, lw, true)
+				canvas.draw_line(center + off + Vector2(-radius * 0.22, -radius * 0.10), center + off + Vector2(radius * 0.20, -radius * 0.10), Color.WHITE, lw * 0.8, true)
+		"pickaxe":
+			canvas.draw_line(center + Vector2(-radius * 0.62, radius * 0.68), center + Vector2(radius * 0.45, -radius * 0.40), Color("#9e5a2b"), lw * 2.4, true)
+			canvas.draw_line(center + Vector2(-radius * 0.62, radius * 0.68), center + Vector2(radius * 0.45, -radius * 0.40), ink, lw * 0.6, true)
+			var head: PackedVector2Array = PackedVector2Array([
+				center + Vector2(-radius * 0.52, -radius * 0.72),
+				center + Vector2(radius * 0.14, -radius * 0.62),
+				center + Vector2(radius * 0.64, -radius * 0.14),
+				center + Vector2(radius * 0.76, radius * 0.50),
+				center + Vector2(radius * 0.40, radius * 0.16),
+				center + Vector2(radius * 0.08, -radius * 0.24),
+				center + Vector2(-radius * 0.22, -radius * 0.44),
+			])
+			canvas.draw_colored_polygon(head, Color("#60b8e8"))
+			canvas.draw_polyline(_closed(head), ink, lw, true)
+		"gem":
+			var outer: PackedVector2Array = PackedVector2Array([
+				center + Vector2(0.0, -radius * 0.82),
+				center + Vector2(radius * 0.64, -radius * 0.30),
+				center + Vector2(radius * 0.50, radius * 0.56),
+				center + Vector2(0.0, radius * 0.84),
+				center + Vector2(-radius * 0.50, radius * 0.56),
+				center + Vector2(-radius * 0.64, -radius * 0.30),
+			])
+			canvas.draw_colored_polygon(outer, Color("#1fd18b"))
+			var inner: PackedVector2Array = PackedVector2Array([
+				center + Vector2(0.0, -radius * 0.48),
+				center + Vector2(radius * 0.34, -radius * 0.16),
+				center + Vector2(0.0, radius * 0.48),
+				center + Vector2(-radius * 0.34, -radius * 0.16),
+			])
+			canvas.draw_colored_polygon(inner, Color("#8effce"))
+			canvas.draw_polyline(_closed(outer), ink, lw, true)
+		"mine_cart":
+			var tub: PackedVector2Array = PackedVector2Array([
+				center + Vector2(-radius * 0.76, -radius * 0.16),
+				center + Vector2(radius * 0.76, -radius * 0.16),
+				center + Vector2(radius * 0.56, radius * 0.44),
+				center + Vector2(-radius * 0.56, radius * 0.44),
+			])
+			var ore: PackedVector2Array = PackedVector2Array([
+				center + Vector2(-radius * 0.58, -radius * 0.16),
+				center + Vector2(-radius * 0.28, -radius * 0.56),
+				center + Vector2(radius * 0.06, -radius * 0.68),
+				center + Vector2(radius * 0.42, -radius * 0.48),
+				center + Vector2(radius * 0.58, -radius * 0.16),
+			])
+			canvas.draw_colored_polygon(ore, Color("#ffd53d"))
+			canvas.draw_polyline(_closed(ore), ink, lw * 0.85, true)
+			canvas.draw_colored_polygon(tub, Color("#5a647a"))
+			canvas.draw_polyline(_closed(tub), ink, lw, true)
+			for wx: float in [-0.36, 0.36]:
+				var wc: Vector2 = center + Vector2(wx * radius, radius * 0.56)
+				canvas.draw_circle(wc, radius * 0.20, Color("#2c3040"))
+				canvas.draw_circle(wc, radius * 0.08, Color("#d4a448"))
+		"lantern":
+			canvas.draw_arc(center + Vector2(0.0, -radius * 0.56), radius * 0.26, PI, TAU, 16, Color("#c78b2e"), lw * 1.1, true)
+			var glass: Rect2 = Rect2(center + Vector2(-radius * 0.38, -radius * 0.36), Vector2(radius * 0.76, radius * 0.84))
+			canvas.draw_rect(glass, Color("#ffe985"), true)
+			canvas.draw_rect(glass, ink, false, lw)
+			var flame: PackedVector2Array = PackedVector2Array([
+				center + Vector2(0.0, -radius * 0.22),
+				center + Vector2(radius * 0.18, radius * 0.18),
+				center + Vector2(0.0, radius * 0.34),
+				center + Vector2(-radius * 0.18, radius * 0.18),
+			])
+			canvas.draw_colored_polygon(flame, Color("#ff6f1c"))
+			canvas.draw_rect(Rect2(center + Vector2(-radius * 0.48, -radius * 0.52), Vector2(radius * 0.96, radius * 0.18)), Color("#c78b2e"), true)
+			canvas.draw_rect(Rect2(center + Vector2(-radius * 0.52, radius * 0.46), Vector2(radius * 1.04, radius * 0.22)), Color("#c78b2e"), true)
+		"crown":
+			var crown_pts: PackedVector2Array = PackedVector2Array([
+				center + Vector2(-radius * 0.74, radius * 0.48),
+				center + Vector2(-radius * 0.80, -radius * 0.34),
+				center + Vector2(-radius * 0.34, radius * 0.04),
+				center + Vector2(0.0, -radius * 0.66),
+				center + Vector2(radius * 0.34, radius * 0.04),
+				center + Vector2(radius * 0.80, -radius * 0.34),
+				center + Vector2(radius * 0.74, radius * 0.48),
+			])
+			canvas.draw_colored_polygon(crown_pts, Color("#ffd12b"))
+			canvas.draw_polyline(_closed(crown_pts), ink, lw, true)
+			var band: Rect2 = Rect2(center + Vector2(-radius * 0.74, radius * 0.30), Vector2(radius * 1.48, radius * 0.24))
+			canvas.draw_rect(band, Color("#c88412"), true)
+			canvas.draw_rect(band, ink, false, lw * 0.8)
+			canvas.draw_circle(center + Vector2(0.0, radius * 0.02), radius * 0.14, Color("#e82546"))
+			canvas.draw_circle(center + Vector2(-radius * 0.42, radius * 0.14), radius * 0.10, Color("#35dbff"))
+			canvas.draw_circle(center + Vector2(radius * 0.42, radius * 0.14), radius * 0.10, Color("#35dbff"))
+		"diamond":
+			var dia: PackedVector2Array = PackedVector2Array([
+				center + Vector2(-radius * 0.46, -radius * 0.58),
+				center + Vector2(radius * 0.46, -radius * 0.58),
+				center + Vector2(radius * 0.80, -radius * 0.14),
+				center + Vector2(0.0, radius * 0.80),
+				center + Vector2(-radius * 0.80, -radius * 0.14),
+			])
+			canvas.draw_colored_polygon(dia, Color("#42dcff"))
+			var facet: PackedVector2Array = PackedVector2Array([
+				center + Vector2(-radius * 0.30, -radius * 0.58),
+				center + Vector2(radius * 0.30, -radius * 0.58),
+				center + Vector2(radius * 0.40, -radius * 0.14),
+				center + Vector2(0.0, radius * 0.80),
+				center + Vector2(-radius * 0.40, -radius * 0.14),
+			])
+			canvas.draw_colored_polygon(facet, Color("#a8f3ff"))
+			canvas.draw_line(center + Vector2(-radius * 0.80, -radius * 0.14), center + Vector2(radius * 0.80, -radius * 0.14), ink, lw * 0.75, true)
+			canvas.draw_polyline(_closed(dia), ink, lw, true)
+		"ruby":
+			var rub: PackedVector2Array = PackedVector2Array([
+				center + Vector2(-radius * 0.38, -radius * 0.74),
+				center + Vector2(radius * 0.38, -radius * 0.74),
+				center + Vector2(radius * 0.74, -radius * 0.30),
+				center + Vector2(radius * 0.74, radius * 0.30),
+				center + Vector2(radius * 0.38, radius * 0.74),
+				center + Vector2(-radius * 0.38, radius * 0.74),
+				center + Vector2(-radius * 0.74, radius * 0.30),
+				center + Vector2(-radius * 0.74, -radius * 0.30),
+			])
+			canvas.draw_colored_polygon(rub, Color("#d9143f"))
+			var core: PackedVector2Array = PackedVector2Array([
+				center + Vector2(-radius * 0.24, -radius * 0.42),
+				center + Vector2(radius * 0.24, -radius * 0.42),
+				center + Vector2(radius * 0.42, 0.0),
+				center + Vector2(radius * 0.24, radius * 0.42),
+				center + Vector2(-radius * 0.24, radius * 0.42),
+				center + Vector2(-radius * 0.42, 0.0),
+			])
+			canvas.draw_colored_polygon(core, Color("#ff5b82"))
+			canvas.draw_polyline(_closed(rub), ink, lw, true)
+		"scepter":
+			canvas.draw_line(center + Vector2(-radius * 0.56, radius * 0.74), center + Vector2(radius * 0.46, -radius * 0.42), Color("#f5c23b"), lw * 2.4, true)
+			canvas.draw_line(center + Vector2(-radius * 0.56, radius * 0.74), center + Vector2(radius * 0.46, -radius * 0.42), ink, lw * 0.6, true)
+			var orb_c: Vector2 = center + Vector2(radius * 0.40, -radius * 0.38)
+			canvas.draw_circle(orb_c, radius * 0.32, Color("#9940ff"))
+			canvas.draw_arc(orb_c, radius * 0.32, 0.0, TAU, 20, Color("#ffd95c"), lw * 1.2, true)
+			canvas.draw_circle(orb_c + Vector2(-radius * 0.10, -radius * 0.10), radius * 0.09, Color.WHITE)
+		"star":
+			var pts: PackedVector2Array = PackedVector2Array()
+			for k: int in range(10):
+				var angle: float = -PI * 0.5 + float(k) * PI / 5.0
+				var r_k: float = radius * (0.82 if k % 2 == 0 else 0.36)
+				pts.append(center + Vector2(cos(angle) * r_k, sin(angle) * r_k))
+			canvas.draw_colored_polygon(pts, Color("#ffd836"))
+			canvas.draw_polyline(_closed(pts), ink, lw, true)
+		_:
+			canvas.draw_circle(center, radius * 0.65, Color("#60b8ff"))
+			canvas.draw_arc(center, radius * 0.65, 0.0, TAU, 20, ink, lw, true)
+
+
+static func _closed(pts: PackedVector2Array) -> PackedVector2Array:
+	var out: PackedVector2Array = pts.duplicate()
+	if not out.is_empty():
+		out.append(out[0])
+	return out
+
+
+class _FrontFaceCanvas extends Control:
+	var _theme: TicketThemeData
+	var _bold: Font
+	var _reg: Font
+
+	func _init(theme: TicketThemeData, bold_font: Font, regular_font: Font) -> void:
+		_theme = theme
+		_bold = bold_font
+		_reg = regular_font
+
+	func _draw() -> void:
+		var w: float = size.x
+		var h: float = size.y
+		var primary: Color = _theme.primary_color
+		var accent: Color = _theme.accent_color
+		var deep: Color = primary.darkened(0.45)
+
+		# Outer cream border & vibrant poster field
+		draw_rect(Rect2(0.0, 0.0, w, h), Color("#f6efde"), true)
+		draw_rect(Rect2(14.0, 14.0, w - 28.0, h - 28.0), deep, true)
+
+		# Sunburst rays in top half
+		var burst_center: Vector2 = Vector2(w * 0.5, 250.0)
+		for i: int in range(16):
+			var a0: float = TAU * float(i) / 16.0
+			var a1: float = a0 + TAU / 32.0
+			var poly: PackedVector2Array = PackedVector2Array([
+				burst_center,
+				burst_center + Vector2(cos(a0), sin(a0)) * 520.0,
+				burst_center + Vector2(cos(a1), sin(a1)) * 520.0,
+			])
+			draw_colored_polygon(poly, primary.lightened(0.10))
+
+		# Re-mask outer cream frame cleanly over rays
+		draw_rect(Rect2(0.0, 0.0, w, 16.0), Color("#f6efde"), true)
+		draw_rect(Rect2(0.0, h - 16.0, w, 16.0), Color("#f6efde"), true)
+		draw_rect(Rect2(0.0, 0.0, 16.0, h), Color("#f6efde"), true)
+		draw_rect(Rect2(w - 16.0, 0.0, 16.0, h), Color("#f6efde"), true)
+		draw_rect(Rect2(16.0, 16.0, w - 32.0, h - 32.0), Color("#ffd966"), false, 4.0)
+
+		# Top banner
+		draw_rect(Rect2(24.0, 26.0, w - 48.0, 118.0), Color("#1b1326"), true)
+		draw_rect(Rect2(24.0, 26.0, w - 48.0, 118.0), Color("#ffd966"), false, 3.0)
+		draw_string(_bold, Vector2(36.0, 90.0), _theme.display_name, HORIZONTAL_ALIGNMENT_LEFT, 310.0, 48, Color("#fff7db"))
+		var subtitle: String = str(Ticket3D.THEME_SUBTITLES.get(_theme.theme_id, _theme.theme_id.to_upper()))
+		draw_string(_bold, Vector2(38.0, 128.0), "%s  ·  %d 窗拉片" % [subtitle, _theme.window_count], HORIZONTAL_ALIGNMENT_LEFT, 320.0, 22, Color("#ffd966"))
+
+		# Price medallion
+		var badge_c: Vector2 = Vector2(w - 84.0, 85.0)
+		draw_circle(badge_c, 46.0, accent)
+		draw_arc(badge_c, 46.0, 0.0, TAU, 28, Color("#fff6d1"), 4.0, true)
+		draw_string(_bold, Vector2(badge_c.x - 44.0, badge_c.y + 16.0), "$%d" % _theme.price, HORIZONTAL_ALIGNMENT_CENTER, 88.0, 42, Color.WHITE)
+
+		# Hero jackpot icon medallion
+		var hero_symbol: String = _theme.symbols[0] if not _theme.symbols.is_empty() else "star"
+		var top_payout: int = 0
+		for tier: PrizeTier in _theme.prize_tiers:
+			if tier.payout > top_payout:
+				top_payout = tier.payout
+				hero_symbol = tier.symbol_id
+		var hero_c: Vector2 = Vector2(w * 0.5, 250.0)
+		draw_circle(hero_c, 86.0, Color("#1b1326"))
+		draw_arc(hero_c, 86.0, 0.0, TAU, 36, Color("#ffd966"), 5.0, true)
+		Ticket3D.draw_symbol_icon(self, hero_symbol, hero_c, 64.0)
+		draw_rect(Rect2(w * 0.5 - 120.0, 326.0, 240.0, 40.0), Color("#d92638"), true)
+		draw_rect(Rect2(w * 0.5 - 120.0, 326.0, 240.0, 40.0), Color("#ffe27a"), false, 3.0)
+		draw_string(_bold, Vector2(w * 0.5 - 120.0, 355.0), "WIN UP TO $%d!" % top_payout, HORIZONTAL_ALIGNMENT_CENTER, 240.0, 24, Color("#fffbe6"))
+
+		# Payout table card
+		var table_rect: Rect2 = Rect2(28.0, 386.0, w - 56.0, 376.0)
+		draw_rect(table_rect, Color("#fbf6ea"), true)
+		draw_rect(table_rect, Color("#1b1326"), false, 4.0)
+		draw_rect(Rect2(table_rect.position.x, table_rect.position.y, table_rect.size.x, 48.0), Color("#1b1326"), true)
+		draw_string(_bold, Vector2(table_rect.position.x, table_rect.position.y + 34.0), "赔率表  ·  PAYOUT TABLE", HORIZONTAL_ALIGNMENT_CENTER, table_rect.size.x, 24, Color("#ffd966"))
+
+		var tiers: Array[PrizeTier] = _theme.prize_tiers
+		var row_count: int = maxi(tiers.size(), 1)
+		var rows_top: float = table_rect.position.y + 58.0
+		var row_h: float = (table_rect.size.y - 68.0) / float(row_count)
+		for i: int in range(tiers.size()):
+			var tier: PrizeTier = tiers[i]
+			var ry: float = rows_top + float(i) * row_h
+			var r_rect: Rect2 = Rect2(table_rect.position.x + 12.0, ry + 3.0, table_rect.size.x - 24.0, row_h - 6.0)
+			var row_bg: Color = Color("#fff0b5") if tier.is_jackpot else (Color("#f0e8d7") if i % 2 == 1 else Color("#ffffff"))
+			draw_rect(r_rect, row_bg, true)
+			draw_rect(r_rect, Color("#d4b97c") if tier.is_jackpot else Color("#dfd6c3"), false, 2.0)
+
+			var cy: float = r_rect.position.y + r_rect.size.y * 0.5
+			draw_string(_bold, Vector2(r_rect.position.x + 14.0, cy + 10.0), "3x", HORIZONTAL_ALIGNMENT_LEFT, 48.0, 26, Color("#241b2e"))
+			Ticket3D.draw_symbol_icon(self, tier.symbol_id, Vector2(r_rect.position.x + 86.0, cy), minf(row_h * 0.36, 23.0))
+			var sym_name: String = str(Ticket3D.SYMBOL_LABELS.get(tier.symbol_id, tier.symbol_id))
+			draw_string(_reg, Vector2(r_rect.position.x + 124.0, cy + 9.0), sym_name, HORIZONTAL_ALIGNMENT_LEFT, 130.0, 22, Color("#3a3147"))
+
+			var amount_color: Color = Color("#c81d25") if tier.is_jackpot else Color("#186a3b")
+			draw_string(_bold, Vector2(r_rect.end.x - 150.0, cy + 11.0), "= $%d" % tier.payout, HORIZONTAL_ALIGNMENT_RIGHT, 136.0, 28, amount_color)
+
+		# Footer
+		draw_string(_bold, Vector2(0.0, h - 28.0), "右键翻面查看撕口  ·  RIGHT CLICK TO FLIP", HORIZONTAL_ALIGNMENT_CENTER, w, 20, Color("#fff5d6"))
+
+
+class _BackFaceCanvas extends Control:
+	var _data: TicketData
+	var _theme: TicketThemeData
+	var _bold: Font
+	var _reg: Font
+
+	func _init(data: TicketData, theme: TicketThemeData, bold_font: Font, regular_font: Font) -> void:
+		_data = data
+		_theme = theme
+		_bold = bold_font
+		_reg = regular_font
+
+	func _draw() -> void:
+		var w: float = size.x
+		var h: float = size.y
+		var primary: Color = _theme.primary_color
+
+		# Warm cardstock base
+		draw_rect(Rect2(0.0, 0.0, w, h), Color("#f6f0e2"), true)
+		draw_rect(Rect2(12.0, 12.0, w - 24.0, h - 24.0), primary, false, 6.0)
+		draw_rect(Rect2(20.0, 20.0, w - 40.0, h - 40.0), Color("#d7cbb4"), false, 2.0)
+
+		# Header strip
+		var header_rect: Rect2 = Rect2(26.0, 26.0, w - 52.0, 126.0)
+		draw_rect(header_rect, primary.darkened(0.22), true)
+		draw_rect(header_rect, Color("#1f1628"), false, 3.0)
+		draw_string(_bold, Vector2(42.0, 82.0), _theme.display_name, HORIZONTAL_ALIGNMENT_LEFT, 290.0, 42, Color("#fff9e6"))
+		draw_string(_bold, Vector2(42.0, 124.0), "PULL TABS  ·  NO. %05d" % _data.ticket_uid, HORIZONTAL_ALIGNMENT_LEFT, 310.0, 21, Color("#ffe394"))
+
+		# Price pill on header right
+		var pill: Rect2 = Rect2(w - 134.0, 46.0, 92.0, 82.0)
+		draw_rect(pill, Color("#1c1528"), true)
+		draw_rect(pill, Color("#ffd966"), false, 3.0)
+		draw_string(_bold, Vector2(pill.position.x, pill.position.y + 56.0), "$%d" % _data.price, HORIZONTAL_ALIGNMENT_CENTER, pill.size.x, 42, Color("#ffd966"))
+
+		# Reveal windows
+		var rects: Array[Rect2] = Ticket3D.get_window_rects(_data.windows.size())
+		var compact: bool = _data.windows.size() >= 5
+		var show_sublabel: bool = _data.windows.size() <= 3
+
+		for i: int in range(_data.windows.size()):
+			var win_data: Dictionary = _data.windows[i]
+			var rect: Rect2 = rects[i]
+			var payout: int = int(win_data.get("payout", 0))
+			var is_win: bool = payout > 0
+			var symbols: Array = win_data.get("symbols", [])
+
+			# Recessed cutout frame
+			var bg: Color = Color("#fff2b2") if is_win else Color("#ffffff")
+			var border: Color = Color("#d99200") if is_win else Color("#2f263b")
+			draw_rect(rect, bg, true)
+			draw_rect(rect, border, false, 4.0 if is_win else 3.0)
+
+			# Subtle inner shadow band at top of window
+			draw_rect(Rect2(rect.position.x + 3.0, rect.position.y + 3.0, rect.size.x - 6.0, 6.0), Color(0.0, 0.0, 0.0, 0.08), true)
+
+			# 3 symbol columns + right payout box
+			var payout_w: float = 112.0
+			var slots_w: float = rect.size.x - payout_w - 14.0
+			var slot_w: float = slots_w / 3.0
+			var icon_radius: float = minf(slot_w * 0.34, rect.size.y * (0.37 if compact else 0.31))
+
+			for col: int in range(mini(3, symbols.size())):
+				var sym_id: String = str(symbols[col])
+				var sx: float = rect.position.x + 8.0 + slot_w * (float(col) + 0.5)
+				var sy: float = rect.position.y + rect.size.y * (0.50 if not show_sublabel else 0.43)
+				if col > 0:
+					var div_x: float = rect.position.x + 8.0 + slot_w * float(col)
+					draw_line(Vector2(div_x, rect.position.y + 10.0), Vector2(div_x, rect.end.y - 10.0), Color("#e2d7c1"), 2.0)
+				Ticket3D.draw_symbol_icon(self, sym_id, Vector2(sx, sy), icon_radius)
+				if show_sublabel:
+					var label: String = str(Ticket3D.SYMBOL_LABELS.get(sym_id, sym_id))
+					draw_string(_reg, Vector2(sx - slot_w * 0.5, rect.end.y - 12.0), label, HORIZONTAL_ALIGNMENT_CENTER, slot_w, 19, Color("#2f263b"))
+
+			# Payout box on the right
+			var pay_rect: Rect2 = Rect2(rect.end.x - payout_w - 6.0, rect.position.y + 8.0, payout_w, rect.size.y - 16.0)
+			if is_win:
+				var jackpot: bool = payout >= _data.price * 50
+				var big: bool = payout >= _data.price * 10
+				draw_rect(pay_rect, Color("#d61f2c") if jackpot else (Color("#e07016") if big else Color("#1c8a47")), true)
+				draw_rect(pay_rect, Color("#ffe373"), false, 3.0)
+				var top_fs: int = 17 if compact else 20
+				var amt_fs: int = 28 if compact else 34
+				var tag: String = "JACKPOT!" if jackpot else ("BIG WIN!" if big else "WIN!")
+				draw_string(_bold, Vector2(pay_rect.position.x, pay_rect.position.y + pay_rect.size.y * 0.37), tag, HORIZONTAL_ALIGNMENT_CENTER, pay_rect.size.x, top_fs, Color("#ffe373"))
+				draw_string(_bold, Vector2(pay_rect.position.x, pay_rect.position.y + pay_rect.size.y * 0.80), "$%d" % payout, HORIZONTAL_ALIGNMENT_CENTER, pay_rect.size.x, amt_fs, Color.WHITE)
+			else:
+				draw_rect(pay_rect, Color("#ece5d6"), true)
+				draw_rect(pay_rect, Color("#cfc4b0"), false, 2.0)
+				draw_string(_bold, Vector2(pay_rect.position.x, pay_rect.position.y + pay_rect.size.y * 0.60), "$0", HORIZONTAL_ALIGNMENT_CENTER, pay_rect.size.x, 26 if compact else 30, Color("#8b8070"))
+
+		# Extra decorative accents for 1-window tickets so the reveal face feels balanced.
+		if _data.windows.size() == 1 and not rects.is_empty():
+			var top_banner: Rect2 = Rect2(42.0, 198.0, w - 84.0, 64.0)
+			draw_rect(top_banner, primary.darkened(0.08), true)
+			draw_rect(top_banner, Color("#ffd966"), false, 3.0)
+			draw_string(_bold, Vector2(top_banner.position.x, top_banner.position.y + 42.0), "★ 一撕定胜负 · SINGLE PULL ★", HORIZONTAL_ALIGNMENT_CENTER, top_banner.size.x, 24, Color("#fff7db"))
+
+			var top_tier_payout: int = 0
+			var top_tier_symbol: String = ""
+			for tier: PrizeTier in _theme.prize_tiers:
+				if tier.payout > top_tier_payout:
+					top_tier_payout = tier.payout
+					top_tier_symbol = tier.symbol_id
+			var bot_card: Rect2 = Rect2(42.0, 636.0, w - 84.0, 74.0)
+			draw_rect(bot_card, Color("#ede4cf"), true)
+			draw_rect(bot_card, Color("#c9bba0"), false, 2.0)
+			var sym_name: String = str(Ticket3D.SYMBOL_LABELS.get(top_tier_symbol, top_tier_symbol))
+			draw_string(_bold, Vector2(bot_card.position.x, bot_card.position.y + 48.0), "头奖：3x %s = $%d" % [sym_name, top_tier_payout], HORIZONTAL_ALIGNMENT_CENTER, bot_card.size.x, 25, Color("#b82222"))
+
+		# Footer
+		draw_rect(Rect2(26.0, 750.0, w - 52.0, 52.0), Color("#231b30"), true)
+		draw_string(_bold, Vector2(26.0, 784.0), "三连相同图案即中奖  ·  MATCH 3 TO WIN", HORIZONTAL_ALIGNMENT_CENTER, w - 52.0, 21, Color("#ffe699"))
+
+
+class _StripCoverCanvas extends Control:
+	var _theme: TicketThemeData
+	var _bold: Font
+
+	func _init(theme: TicketThemeData, bold_font: Font) -> void:
+		_theme = theme
+		_bold = bold_font
+
+	func _draw() -> void:
+		var w: float = size.x
+		var h: float = size.y
+		var primary: Color = _theme.primary_color
+		var dark: Color = primary.darkened(0.42)
+
+		# Cardstock pull-tab strip base
+		draw_rect(Rect2(0.0, 0.0, w, h), Color("#eadfc7"), true)
+		draw_rect(Rect2(2.0, 2.0, w - 4.0, h - 4.0), Color("#b9a88a"), false, 2.0)
+
+		# Theme top & bottom trim bars
+		draw_rect(Rect2(0.0, 8.0, w, 14.0), primary, true)
+		draw_rect(Rect2(0.0, h - 22.0, w, 14.0), primary, true)
+
+		# Perforated cut lines along top & bottom edges
+		for x: int in range(6, int(w) - 6, 18):
+			draw_rect(Rect2(float(x), 1.0, 10.0, 5.0), Color("#7d6c56"), true)
+			draw_rect(Rect2(float(x), h - 6.0, 10.0, 5.0), Color("#7d6c56"), true)
+
+		# Left grip pull-tab handle
+		draw_rect(Rect2(0.0, 8.0, 82.0, h - 16.0), Color("#d62828"), true)
+		draw_rect(Rect2(78.0, 8.0, 5.0, h - 16.0), Color("#ffd966"), true)
+		for gx: float in [20.0, 36.0, 52.0]:
+			draw_rect(Rect2(gx, 28.0, 6.0, h - 56.0), Color("#ffe9b8"), true)
+
+		# Bold OPEN HERE text
+		draw_string(_bold, Vector2(96.0, h * 0.67), "OPEN HERE", HORIZONTAL_ALIGNMENT_LEFT, 260.0, 44, dark)
+
+		# Crisp vector arrow (->)
+		var ay: float = h * 0.50
+		draw_rect(Rect2(354.0, ay - 9.0, 64.0, 18.0), Color("#d62828"), true)
+		var head: PackedVector2Array = PackedVector2Array([
+			Vector2(414.0, ay - 26.0),
+			Vector2(458.0, ay),
+			Vector2(414.0, ay + 26.0),
+		])
+		draw_colored_polygon(head, Color("#d62828"))
+
+		# Right hinge crease indicator
+		draw_line(Vector2(w - 18.0, 10.0), Vector2(w - 18.0, h - 10.0), Color("#9d8e77"), 3.0)
