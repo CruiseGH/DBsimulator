@@ -1,5 +1,5 @@
 ea4bc82a6ad023ab7ee23ee620429895
-::res://::1797441413
+::res://::1797466470
 AGENTS.md::TextFile::-1::1797379814::0::1::::<><>::
 debug.log::TextFile::-1::1797387132::0::1::::<><>::
 ::res://assets/::1797438452
@@ -15,8 +15,8 @@ header.png::CompressedTexture2D::2939841329562450734::1797439293::1797439443::1:
 onion.png::CompressedTexture2D::437189618177021901::1797439296::1797439443::1::::<><>::
 pickle.png::CompressedTexture2D::5397272715708733313::1797439294::1797439443::1::::<><>::
 tomato.png::CompressedTexture2D::8910802743464682626::1797439297::1797439443::1::::<><>::
-::res://scenes/::1797440086
-main.tscn::PackedScene::8671499563255535090::1797440086::0::1::::<><>::res://scripts/main.gd<>res://scripts/camera/station_camera.gd<>res://scenes/vending_machine.tscn<>res://scripts/ticket/ticket_controller.gd
+::res://scenes/::1797441418
+main.tscn::PackedScene::8671499563255535090::1797441418::0::1::::<><>::res://scripts/main.gd<>res://scripts/camera/station_camera.gd<>res://scenes/vending_machine.tscn<>res://scripts/ticket/ticket_controller.gd
 ticket_3d.tscn::PackedScene::-1::1797431865::0::1::::<><>::res://scripts/ticket/ticket_3d.gd
 vending_machine.tscn::PackedScene::-1::1797422056::0::1::::<><>::res://scripts/machine/vending_machine.gd
 ::res://scripts/::1797431755
