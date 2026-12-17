@@ -61,19 +61,16 @@ var _entries: Array[_TrashRecord] = []
 var _active_entries: Array[_TrashRecord] = []
 var _at_table: bool = false
 var _variant_cursor: int = 0
-var _clear_sfx: AudioStreamPlayer
 
 
 func _ready() -> void:
 	_init_shared_resources()
 	_compute_default_spawn_transform()
 	_build_table_guards()
-	_build_sound()
 	_bake_realistic_templates()
 
 	EventBus.ticket_finished.connect(_on_ticket_finished)
 	EventBus.station_changed.connect(_on_station_changed)
-	EventBus.sfx_requested.connect(_on_sfx_requested)
 	EventBus.trash_clear_requested.connect(clear_table)
 	EventBus.game_reset.connect(_on_game_reset)
 
@@ -562,42 +559,6 @@ func _get_cover_material(theme_id: String) -> StandardMaterial3D:
 
 func _sync_trash_count() -> void:
 	GameState.set_trash_count(_entries.size())
-
-
-func _build_sound() -> void:
-	var wav: AudioStreamWAV = AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = 22050
-	var length: float = 0.24
-	var sample_count: int = roundi(float(wav.mix_rate) * length)
-	var data: PackedByteArray = PackedByteArray()
-	data.resize(sample_count * 2)
-	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
-	rng.seed = 6102
-	var prev_n: float = 0.0
-	for i: int in range(sample_count):
-		var t: float = float(i) / float(wav.mix_rate)
-		var u: float = t / length
-		var n: float = rng.randf_range(-1.0, 1.0)
-		var hp: float = n - 0.78 * prev_n
-		prev_n = n
-		var env: float = sin(PI * u) * exp(-2.2 * u)
-		var sample: float = env * (0.48 * hp + 0.12 * sin(TAU * (260.0 + 340.0 * u) * t))
-		data.encode_s16(i * 2, clampi(roundi(22000.0 * sample), -32767, 32767))
-	wav.data = data
-
-	_clear_sfx = AudioStreamPlayer.new()
-	_clear_sfx.stream = wav
-	_clear_sfx.volume_db = -8.0
-	_clear_sfx.max_polyphony = 2
-	add_child(_clear_sfx)
-
-
-func _on_sfx_requested(sfx_name: String, pitch_scale: float) -> void:
-	if sfx_name != "trash_clear" or _clear_sfx == null:
-		return
-	_clear_sfx.pitch_scale = pitch_scale
-	_clear_sfx.play()
 
 
 class _LosingRevealCanvas extends Control:

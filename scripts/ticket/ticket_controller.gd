@@ -2,7 +2,6 @@ extends Node3D
 class_name TicketController
 
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
-const PaperSound = preload("res://scripts/ticket/paper_sound.gd")
 const TICKET_SCENE: PackedScene = preload("res://scenes/ticket_3d.tscn")
 
 const CLOSEUP_DISTANCE: float = 0.204
@@ -48,23 +47,16 @@ var _deck_print: MeshInstance3D
 var _deck_print_mat: StandardMaterial3D
 var _resting_tickets: Array[Ticket3D] = []
 var _inspect_light: OmniLight3D
-var _sound_players: Dictionary = {}
-var _rips: Array[AudioStreamPlayer] = []
-var _fibers: Array[AudioStreamPlayer] = []
-var _rip_index: int = 0
-var _fiber_index: int = 0
 
 
 func _ready() -> void:
 	_init_themes()
 	_compute_closeup_transform()
 	_build_table_props()
-	_build_sounds()
 
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.tickets_dispensed.connect(_on_tickets_dispensed)
 	EventBus.winning_tickets_cashed.connect(_on_winning_tickets_cashed)
-	EventBus.sfx_requested.connect(_on_sfx_requested)
 	EventBus.quick_tear_requested.connect(_on_quick_tear_requested)
 	EventBus.flip_ticket_requested.connect(_on_flip_ticket_requested)
 	EventBus.auto_tear_toggle_requested.connect(_on_auto_tear_toggle_requested)
@@ -378,10 +370,6 @@ func _on_ticket_window_opened(window_index: int, window_payout: int, is_near_mis
 		return
 	var data: TicketData = _active_ticket.ticket_data
 	EventBus.ticket_window_opened.emit(data, window_index, window_payout, is_near_miss)
-	if window_payout > 0:
-		var is_big: bool = window_payout >= data.price * 10
-		EventBus.sfx_requested.emit("win_big" if is_big else "win_small", randf_range(0.98, 1.04))
-		_add_camera_trauma(0.45 if is_big else 0.18)
 	_sync_table_state()
 
 
@@ -733,98 +721,3 @@ func _get_deck_material(theme_id: String) -> StandardMaterial3D:
 	mat.roughness = 0.85
 	_deck_materials[theme_id] = mat
 	return mat
-
-
-func _add_camera_trauma(amount: float) -> void:
-	var cam: Camera3D = get_viewport().get_camera_3d()
-	if cam is StationCamera:
-		(cam as StationCamera).add_trauma(amount)
-
-
-func _build_sounds() -> void:
-	for i: int in range(PaperSound.VARIANT_COUNT):
-		_rips.append(_player(PaperSound.make_clip(i, false)))
-		_fibers.append(_player(PaperSound.make_clip(i, true)))
-	for kind: StringName in [&"ticket_flip", &"ticket_deal", &"win_small", &"win_big"]:
-		_sound_players[kind] = _make_sound(kind)
-
-
-func _on_sfx_requested(id: String, pitch: float) -> void:
-	var key: StringName = StringName(id)
-	var player: AudioStreamPlayer
-	if key == &"paper_rip":
-		player = _rips[_rip_index]
-		_rip_index = (_rip_index + 1) % _rips.size()
-	elif key == &"paper_fiber":
-		player = _fibers[_fiber_index]
-		_fiber_index = (_fiber_index + 1) % _fibers.size()
-	elif _sound_players.has(key):
-		player = _sound_players[key] as AudioStreamPlayer
-	else:
-		return
-	player.pitch_scale = pitch
-	player.play()
-
-
-func _make_sound(kind: StringName) -> AudioStreamPlayer:
-	var wav: AudioStreamWAV = AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = 22050
-	var length: float = 0.15
-	match kind:
-		&"ticket_flip":
-			length = 0.11
-		&"ticket_deal":
-			length = 0.095
-		&"win_small":
-			length = 0.24
-		&"win_big":
-			length = 0.56
-	var sample_count: int = roundi(float(wav.mix_rate) * length)
-	var data: PackedByteArray = PackedByteArray()
-	data.resize(sample_count * 2)
-	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
-	rng.seed = 2026 + kind.hash()
-	var prev_n1: float = 0.0
-	var prev_n2: float = 0.0
-
-	for i: int in range(sample_count):
-		var t: float = float(i) / float(wav.mix_rate)
-		var u: float = t / length
-		var n: float = rng.randf_range(-1.0, 1.0)
-		var hp: float = n - 0.85 * prev_n1
-		var bp: float = (n - prev_n2) * 0.5
-		var sample: float = 0.0
-		match kind:
-			&"ticket_flip":
-				var env: float = sin(PI * u)
-				sample = env * (0.34 * bp + 0.14 * sin(TAU * (310.0 + 180.0 * u) * t))
-			&"ticket_deal":
-				var env: float = exp(-16.0 * t) * sin(PI * u)
-				sample = env * (0.42 * hp + 0.15 * sin(TAU * 420.0 * t))
-			&"win_small":
-				var f1: float = 880.0 if t < 0.09 else 1318.5
-				var dt: float = t if t < 0.09 else (t - 0.09)
-				sample = exp(-11.0 * dt) * (0.36 * sin(TAU * f1 * t) + 0.14 * sin(TAU * f1 * 2.0 * t))
-			&"win_big":
-				var notes: Array[float] = [523.25, 659.25, 783.99, 1046.5, 1318.5]
-				var idx: int = mini(int(t / 0.085), notes.size() - 1)
-				var dt: float = maxf(0.0, t - float(idx) * 0.085)
-				var freq: float = notes[idx]
-				sample = exp(-6.5 * dt) * (0.38 * sin(TAU * freq * t) + 0.16 * sin(TAU * freq * 2.0 * t) + 0.08 * sin(TAU * freq * 3.0 * t))
-		prev_n2 = prev_n1
-		prev_n1 = n
-		data.encode_s16(i * 2, clampi(roundi(24000.0 * sample), -32767, 32767))
-
-	wav.data = data
-	var player: AudioStreamPlayer = _player(wav)
-	player.volume_db = -12.0 if kind == &"win_big" or kind == &"win_small" else -8.0
-	return player
-
-
-func _player(wav: AudioStreamWAV) -> AudioStreamPlayer:
-	var player: AudioStreamPlayer = AudioStreamPlayer.new()
-	player.stream = wav
-	player.max_polyphony = 6
-	add_child(player)
-	return player

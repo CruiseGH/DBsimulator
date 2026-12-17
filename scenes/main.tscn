@@ -1,4 +1,4 @@
-[gd_scene load_steps=10 format=3 uid="uid://dvsslirdmxc0a"]
+[gd_scene load_steps=12 format=3 uid="uid://dvsslirdmxc0a"]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/camera/station_camera.gd" id="2_camera"]
@@ -7,6 +7,8 @@
 [ext_resource type="Script" path="res://scripts/table/trash_pile.gd" id="5_trash_pile"]
 [ext_resource type="Script" path="res://scripts/table/cashout_tray.gd" id="6_cashout_tray"]
 [ext_resource type="PackedScene" path="res://scenes/ui/hud.tscn" id="7_hud"]
+[ext_resource type="Script" path="res://scripts/audio/sfx_manager.gd" id="8_sfx_manager"]
+[ext_resource type="Script" path="res://scripts/effects/win_fx_controller.gd" id="9_win_fx_controller"]
 
 [sub_resource type="Environment" id="Environment_room"]
 background_mode = 1
@@ -76,3 +78,9 @@ table_marker = NodePath("../TableMarker")
 cashout_marker = NodePath("../CashoutMarker")
 
 [node name="HUD" parent="." instance=ExtResource("7_hud")]
+
+[node name="SfxManager" type="Node" parent="."]
+script = ExtResource("8_sfx_manager")
+
+[node name="WinFxController" type="Node3D" parent="."]
+script = ExtResource("9_win_fx_controller")

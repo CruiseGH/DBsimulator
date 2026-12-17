@@ -30,6 +30,9 @@ var _net_profit_value_label: Label
 var _displayed_cash: int = 100
 var _cash_tween: Tween
 
+# Top-right compact audio mute button
+var _mute_btn: Button
+
 var _current_station: String = "machine"
 
 # Bottom contextual bars (only visible when actionable)
@@ -77,6 +80,7 @@ func _ready() -> void:
 	_current_station = GameState.current_station
 
 	_build_top_left_card()
+	_build_top_right_audio_button()
 	_build_bottom_action_area()
 	_build_bankruptcy_modal()
 
@@ -100,6 +104,7 @@ func _ready() -> void:
 	EventBus.table_state_changed.connect(_on_table_state_changed)
 	EventBus.trash_count_changed.connect(_on_trash_count_changed)
 	EventBus.game_reset.connect(_on_game_reset)
+	EventBus.audio_mute_changed.connect(_on_audio_mute_changed)
 
 	_refresh_all()
 
@@ -116,6 +121,10 @@ func _process(delta: float) -> void:
 func _input(event: InputEvent) -> void:
 	var key: InputEventKey = event as InputEventKey
 	if key == null or not key.pressed:
+		return
+	if key.keycode == KEY_M and not key.echo and key.get_modifiers_mask() == 0:
+		_toggle_mute()
+		get_viewport().set_input_as_handled()
 		return
 	if _bankrupt_root != null and _bankrupt_root.visible:
 		if key.keycode in [KEY_1, KEY_KP_1, KEY_2, KEY_KP_2, KEY_3, KEY_KP_3, KEY_SPACE, KEY_E, KEY_C, KEY_ESCAPE]:
@@ -191,6 +200,23 @@ func _build_top_left_card() -> void:
 	pnl_row.add_child(_net_profit_value_label)
 
 
+func _build_top_right_audio_button() -> void:
+	var anchor_margin: MarginContainer = MarginContainer.new()
+	anchor_margin.name = "TopRightMargin"
+	anchor_margin.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	anchor_margin.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	anchor_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	anchor_margin.add_theme_constant_override("margin_right", 16)
+	anchor_margin.add_theme_constant_override("margin_top", 14)
+	add_child(anchor_margin)
+
+	_mute_btn = _make_action_button("音效: 开 [M]", Vector2(118.0, 34.0), 13)
+	_mute_btn.name = "AudioMuteButton"
+	_mute_btn.focus_mode = Control.FOCUS_NONE
+	_mute_btn.pressed.connect(_toggle_mute)
+	anchor_margin.add_child(_mute_btn)
+
+
 func _build_bottom_action_area() -> void:
 	var bottom_margin: MarginContainer = MarginContainer.new()
 	bottom_margin.name = "BottomBarMargin"
@@ -264,21 +290,33 @@ func _build_table_bottom_bar(parent: CenterContainer) -> void:
 
 	_quick_tear_btn = _make_action_button("快撕 [Space]", Vector2(126.0, 36.0), 14)
 	_apply_button_theme(_quick_tear_btn, Color(0.26, 0.07, 0.34, 0.94), COLOR_AMBER, COLOR_AMBER_BRIGHT)
-	_quick_tear_btn.pressed.connect(func() -> void: EventBus.quick_tear_requested.emit())
+	_quick_tear_btn.pressed.connect(func() -> void:
+		_play_button_click()
+		EventBus.quick_tear_requested.emit()
+	)
 	hbox.add_child(_quick_tear_btn)
 
 	_auto_tear_btn = _make_action_button("连撕 [Auto]", Vector2(112.0, 36.0), 14)
-	_auto_tear_btn.pressed.connect(func() -> void: EventBus.auto_tear_toggle_requested.emit())
+	_auto_tear_btn.pressed.connect(func() -> void:
+		_play_button_click()
+		EventBus.auto_tear_toggle_requested.emit()
+	)
 	hbox.add_child(_auto_tear_btn)
 
 	_flip_btn = _make_action_button("翻面 [右键]", Vector2(110.0, 36.0), 14)
 	_apply_button_theme(_flip_btn, Color(0.13, 0.06, 0.19, 0.92), Color(0.85, 0.357, 1.0, 0.65), COLOR_TEXT)
-	_flip_btn.pressed.connect(func() -> void: EventBus.flip_ticket_requested.emit())
+	_flip_btn.pressed.connect(func() -> void:
+		_play_button_click()
+		EventBus.flip_ticket_requested.emit()
+	)
 	hbox.add_child(_flip_btn)
 
 	_clear_trash_btn = _make_action_button("清桌 [C]", Vector2(108.0, 36.0), 14)
 	_apply_button_theme(_clear_trash_btn, Color(0.28, 0.06, 0.14, 0.94), COLOR_RED, Color("#ffd4dd"))
-	_clear_trash_btn.pressed.connect(func() -> void: EventBus.trash_clear_requested.emit())
+	_clear_trash_btn.pressed.connect(func() -> void:
+		_play_button_click()
+		EventBus.trash_clear_requested.emit()
+	)
 	hbox.add_child(_clear_trash_btn)
 
 
@@ -300,7 +338,10 @@ func _build_cashout_bottom_bar(parent: CenterContainer) -> void:
 	parent.add_child(_cashout_bar)
 
 	_cashout_action_btn = _make_action_button("一键兑现 ($0) [E]", Vector2(232.0, 42.0), 16)
-	_cashout_action_btn.pressed.connect(func() -> void: EventBus.cashout_requested.emit())
+	_cashout_action_btn.pressed.connect(func() -> void:
+		_play_button_click()
+		EventBus.cashout_requested.emit()
+	)
 	_cashout_bar.add_child(_cashout_action_btn)
 
 
@@ -437,6 +478,21 @@ func _on_trash_count_changed(_count: int) -> void:
 	_refresh_table_bar(GameState.table_state)
 
 
+func _on_audio_mute_changed(_muted: bool) -> void:
+	_refresh_mute_button()
+
+
+func _toggle_mute() -> void:
+	var next_muted: bool = not GameState.is_muted
+	GameState.set_muted(next_muted)
+	if not next_muted:
+		_play_button_click()
+
+
+func _play_button_click() -> void:
+	EventBus.sfx_requested.emit("button_click", randf_range(0.97, 1.04))
+
+
 func _on_game_reset() -> void:
 	_hide_bankruptcy_modal()
 	if _bankrupt_timer != null:
@@ -451,8 +507,29 @@ func _on_game_reset() -> void:
 func _refresh_all() -> void:
 	_set_displayed_cash(GameState.cash)
 	_refresh_stats()
+	_refresh_mute_button()
 	_refresh_table_bar(GameState.table_state)
 	_refresh_cashout_bar()
+
+
+func _refresh_mute_button() -> void:
+	if _mute_btn == null:
+		return
+	var muted: bool = GameState.is_muted
+	_mute_btn.text = "已静音 [M]" if muted else "音效: 开 [M]"
+	var bg: Color = Color(0.24, 0.05, 0.12, 0.94) if muted else COLOR_CARD_BG
+	var border: Color = COLOR_RED if muted else COLOR_MAGENTA
+	var font_col: Color = Color("#ff9cb0") if muted else COLOR_AMBER_BRIGHT
+	var shadow_col: Color = Color(1.0, 0.28, 0.41, 0.28) if muted else Color(0.85, 0.357, 1.0, 0.24)
+	var normal: StyleBoxFlat = _make_panel_style(bg, border, 2 if muted else 1, 16, 14.0, 5.0, shadow_col, 8)
+	var hover: StyleBoxFlat = _make_panel_style(bg.lightened(0.14), border.lightened(0.16), 2, 16, 14.0, 5.0, shadow_col, 10)
+	var pressed: StyleBoxFlat = _make_panel_style(bg.darkened(0.12), border, 2, 16, 14.0, 5.0, shadow_col, 6)
+	_mute_btn.add_theme_stylebox_override("normal", normal)
+	_mute_btn.add_theme_stylebox_override("hover", hover)
+	_mute_btn.add_theme_stylebox_override("pressed", pressed)
+	_mute_btn.add_theme_color_override("font_color", font_col)
+	_mute_btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	_mute_btn.add_theme_color_override("font_pressed_color", font_col)
 
 
 func _animate_cash(target: int, delta: int) -> void:
@@ -668,12 +745,14 @@ func _hide_bankruptcy_modal() -> void:
 
 
 func _on_bailout_pressed() -> void:
+	_play_button_click()
 	_hide_bankruptcy_modal()
 	GameState.claim_bailout(20)
 	EventBus.toast_requested.emit("洗盘子领到 $20 复活金！", "meme")
 
 
 func _on_restart_pressed() -> void:
+	_play_button_click()
 	_hide_bankruptcy_modal()
 	GameState.reset_game(100)
 

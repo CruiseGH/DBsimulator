@@ -28,3 +28,6 @@ signal trash_count_changed(count: int)
 ## 兑奖台与全局重开
 signal cashout_requested()
 signal game_reset()
+
+## 音频静音状态同步
+signal audio_mute_changed(muted: bool)

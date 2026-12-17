@@ -62,19 +62,16 @@ var _at_cashout: bool = false
 var _hovered: bool = false
 var _pulse_time: float = 0.0
 var _suppress_cashed_callback: bool = false
-var _sound_players: Dictionary = {}
 
 
 func _ready() -> void:
 	_init_resources()
 	_build_tray_visuals()
 	_build_click_area()
-	_build_sounds()
 
 	EventBus.ticket_finished.connect(_on_ticket_finished)
 	EventBus.winning_tickets_cashed.connect(_on_winning_tickets_cashed)
 	EventBus.station_changed.connect(_on_station_changed)
-	EventBus.sfx_requested.connect(_on_sfx_requested)
 	EventBus.cashout_requested.connect(_on_cashout_requested)
 	EventBus.game_reset.connect(_on_game_reset)
 
@@ -734,84 +731,6 @@ func _add_camera_trauma(amount: float) -> void:
 	var cam: Camera3D = vp.get_camera_3d()
 	if cam is StationCamera:
 		(cam as StationCamera).add_trauma(amount)
-
-
-func _build_sounds() -> void:
-	for kind: StringName in [&"tray_win_small", &"tray_win_big", &"cash_register"]:
-		_sound_players[kind] = _make_sound(kind)
-
-
-func _on_sfx_requested(sfx_name: String, pitch_scale: float) -> void:
-	var key: StringName = StringName(sfx_name)
-	if not _sound_players.has(key):
-		return
-	var player: AudioStreamPlayer = _sound_players[key] as AudioStreamPlayer
-	player.pitch_scale = pitch_scale
-	player.play()
-
-
-func _make_sound(kind: StringName) -> AudioStreamPlayer:
-	var wav: AudioStreamWAV = AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = 22050
-	var length: float = 0.24
-	match kind:
-		&"tray_win_small":
-			length = 0.22
-		&"tray_win_big":
-			length = 0.48
-		&"cash_register":
-			length = 0.56
-	var sample_count: int = roundi(float(wav.mix_rate) * length)
-	var data: PackedByteArray = PackedByteArray()
-	data.resize(sample_count * 2)
-	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
-	rng.seed = 7701 + kind.hash()
-	var prev_n: float = 0.0
-
-	for i: int in range(sample_count):
-		var t: float = float(i) / float(wav.mix_rate)
-		var n: float = rng.randf_range(-1.0, 1.0)
-		var hp: float = n - 0.82 * prev_n
-		prev_n = n
-		var sample: float = 0.0
-		match kind:
-			&"tray_win_small":
-				var click: float = exp(-70.0 * t) * 0.25 * hp
-				var tone: float = exp(-12.0 * t) * (0.34 * sin(TAU * 1046.5 * t) + 0.16 * sin(TAU * 1567.98 * t))
-				sample = click + tone
-			&"tray_win_big":
-				var chord: Array[float] = [783.99, 1046.5, 1318.5, 1567.98]
-				var idx: int = mini(int(t / 0.065), chord.size() - 1)
-				var dt: float = maxf(0.0, t - float(idx) * 0.065)
-				var f: float = chord[idx]
-				sample = exp(-7.5 * dt) * (0.36 * sin(TAU * f * t) + 0.18 * sin(TAU * f * 2.0 * t))
-			&"cash_register":
-				var drawer: float = 0.0
-				if t < 0.11:
-					drawer = exp(-28.0 * t) * (0.36 * hp + 0.22 * sin(TAU * 360.0 * t))
-				var bell: float = 0.0
-				if t >= 0.09:
-					var bt: float = t - 0.09
-					bell = exp(-6.2 * bt) * (
-						0.36 * sin(TAU * 2093.0 * bt)
-						+ 0.24 * sin(TAU * 2637.0 * bt)
-						+ 0.14 * sin(TAU * 4186.0 * bt)
-					)
-				var paper_rustle: float = 0.0
-				if t >= 0.16 and t < 0.42:
-					var pu: float = (t - 0.16) / 0.26
-					paper_rustle = sin(PI * pu) * 0.18 * hp
-				sample = drawer + bell + paper_rustle
-		data.encode_s16(i * 2, clampi(roundi(24000.0 * sample), -32767, 32767))
-
-	wav.data = data
-	var player: AudioStreamPlayer = AudioStreamPlayer.new()
-	player.stream = wav
-	player.volume_db = -9.0
-	player.max_polyphony = 4
-	add_child(player)
-	return player
 
 
 class _WinningRevealCanvas extends Control:

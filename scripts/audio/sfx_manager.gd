@@ -1,0 +1,410 @@
+extends Node
+class_name SfxManager
+
+## 统一音效管理器：
+## 1. 优先从 res://assets/audio/{sfx_name}.ogg/.wav 加载外部音频，支持零代码替换；
+## 2. 若外部文件不存在，回退到内置高质感程序化音频银行（paper_rip / paper_fiber 复用真实撕纸采样）；
+## 3. 统一响应 EventBus.sfx_requested 与 GameState / EventBus 静音状态。
+
+const PaperSound = preload("res://scripts/ticket/paper_sound.gd")
+
+const AUDIO_DIR: String = "res://assets/audio/"
+const SAMPLE_RATE: int = 22050
+const BUTTON_PRESS_TIME: float = 0.045
+
+const CANONICAL_SOUNDS: Array[StringName] = [
+	&"bill_insert",
+	&"dispense_clack",
+	&"column_select",
+	&"ticket_pickup",
+	&"magazine_reload",
+	&"ticket_flip",
+	&"ticket_deal",
+	&"win_small",
+	&"win_big",
+	&"trash_clear",
+	&"tray_win_small",
+	&"tray_win_big",
+	&"cash_register",
+	&"near_miss",
+	&"button_click",
+]
+
+const ALIASES: Dictionary = {
+	&"small_win": &"win_small",
+	&"big_win": &"win_big",
+	&"jackpot": &"win_big",
+	&"paper_tear": &"paper_rip",
+	&"click": &"button_click",
+	&"ui_click": &"button_click",
+	&"cashout": &"cash_register",
+}
+
+var _players: Dictionary = {}
+var _rip_players: Array[AudioStreamPlayer] = []
+var _fiber_players: Array[AudioStreamPlayer] = []
+var _rip_index: int = 0
+var _fiber_index: int = 0
+
+
+func _ready() -> void:
+	_build_sound_bank()
+	_apply_mute(GameState.is_muted)
+
+	EventBus.sfx_requested.connect(_on_sfx_requested)
+	EventBus.audio_mute_changed.connect(_on_audio_mute_changed)
+
+
+func resolve_sfx_id(sfx_name: String) -> StringName:
+	var key: StringName = StringName(sfx_name.strip_edges())
+	if ALIASES.has(key):
+		return ALIASES[key] as StringName
+	return key
+
+
+func has_sfx(sfx_name: String) -> bool:
+	var key: StringName = resolve_sfx_id(sfx_name)
+	if key == &"paper_rip":
+		return not _rip_players.is_empty() or _players.has(key)
+	if key == &"paper_fiber":
+		return not _fiber_players.is_empty() or _players.has(key)
+	return _players.has(key)
+
+
+func get_registered_sfx_names() -> Array[StringName]:
+	var names: Array[StringName] = []
+	if not _rip_players.is_empty() or _players.has(&"paper_rip"):
+		names.append(&"paper_rip")
+	if not _fiber_players.is_empty() or _players.has(&"paper_fiber"):
+		names.append(&"paper_fiber")
+	for k: Variant in _players.keys():
+		var sname: StringName = k as StringName
+		if not names.has(sname):
+			names.append(sname)
+	return names
+
+
+func _on_audio_mute_changed(muted: bool) -> void:
+	_apply_mute(muted)
+
+
+func _apply_mute(muted: bool) -> void:
+	var master_idx: int = AudioServer.get_bus_index("Master")
+	if master_idx >= 0:
+		AudioServer.set_bus_mute(master_idx, muted)
+
+
+func _on_sfx_requested(sfx_name: String, pitch_scale: float) -> void:
+	if GameState.is_muted:
+		return
+	var key: StringName = resolve_sfx_id(sfx_name)
+	if key == &"":
+		return
+
+	var safe_pitch: float = clampf(pitch_scale, 0.25, 4.0)
+	var player: AudioStreamPlayer = _pick_player(key)
+	if player == null:
+		return
+	player.pitch_scale = safe_pitch
+	player.play()
+
+
+func _pick_player(key: StringName) -> AudioStreamPlayer:
+	if key == &"paper_rip" and not _rip_players.is_empty():
+		var p: AudioStreamPlayer = _rip_players[_rip_index]
+		_rip_index = (_rip_index + 1) % _rip_players.size()
+		return p
+	if key == &"paper_fiber" and not _fiber_players.is_empty():
+		var p: AudioStreamPlayer = _fiber_players[_fiber_index]
+		_fiber_index = (_fiber_index + 1) % _fiber_players.size()
+		return p
+	if _players.has(key):
+		return _players[key] as AudioStreamPlayer
+
+	# 支持热扩展：未在内置银行注册的 ID 若存在外部 .ogg/.wav 资源则按需加载并缓存。
+	var ext_stream: AudioStream = _load_external_stream(String(key))
+	if ext_stream != null:
+		var dynamic_player: AudioStreamPlayer = _create_player(ext_stream, -6.0, 4)
+		_players[key] = dynamic_player
+		return dynamic_player
+	return null
+
+
+func _build_sound_bank() -> void:
+	# 1. 真实撕纸采样（允许外部 paper_rip / paper_fiber 覆盖，否则保留 4 组变体轮询）。
+	var ext_rip: AudioStream = _load_external_stream("paper_rip")
+	if ext_rip != null:
+		_players[&"paper_rip"] = _create_player(ext_rip, 0.0, 6)
+	else:
+		for i: int in range(PaperSound.VARIANT_COUNT):
+			_rip_players.append(_create_player(PaperSound.make_clip(i, false), 0.0, 6))
+
+	var ext_fiber: AudioStream = _load_external_stream("paper_fiber")
+	if ext_fiber != null:
+		_players[&"paper_fiber"] = _create_player(ext_fiber, 0.0, 6)
+	else:
+		for i: int in range(PaperSound.VARIANT_COUNT):
+			_fiber_players.append(_create_player(PaperSound.make_clip(i, true), 0.0, 6))
+
+	# 2. 其余全项目音效：外部 .ogg/.wav 优先，缺失时走内置高质量程序化合成。
+	for kind: StringName in CANONICAL_SOUNDS:
+		var stream: AudioStream = _load_external_stream(String(kind))
+		if stream == null:
+			stream = _synthesize_stream(kind)
+		_players[kind] = _create_player(stream, _default_volume_db(kind), _default_polyphony(kind))
+
+
+func _load_external_stream(sfx_id: String) -> AudioStream:
+	for ext: String in [".ogg", ".wav"]:
+		var path: String = AUDIO_DIR + sfx_id + ext
+		if ResourceLoader.exists(path):
+			var loaded: Resource = load(path)
+			if loaded is AudioStream:
+				return loaded as AudioStream
+	return null
+
+
+func _create_player(stream: AudioStream, volume_db: float, polyphony: int) -> AudioStreamPlayer:
+	var player: AudioStreamPlayer = AudioStreamPlayer.new()
+	player.stream = stream
+	player.bus = &"Master"
+	player.volume_db = volume_db
+	player.max_polyphony = polyphony
+	add_child(player)
+	return player
+
+
+func _default_volume_db(kind: StringName) -> float:
+	match kind:
+		&"bill_insert", &"dispense_clack", &"column_select", &"ticket_pickup", &"magazine_reload":
+			return -2.0
+		&"ticket_flip", &"ticket_deal", &"trash_clear":
+			return -8.0
+		&"cash_register":
+			return -8.0
+		&"tray_win_small", &"tray_win_big":
+			return -9.0
+		&"win_small":
+			return -10.0
+		&"win_big":
+			return -8.5
+		&"near_miss":
+			return -9.5
+		&"button_click":
+			return -10.0
+		_:
+			return -6.0
+
+
+func _default_polyphony(kind: StringName) -> int:
+	match kind:
+		&"dispense_clack", &"ticket_deal", &"win_small":
+			return 6
+		&"trash_clear":
+			return 2
+		&"magazine_reload":
+			return 3
+		_:
+			return 4
+
+
+func _sound_length(kind: StringName) -> float:
+	match kind:
+		&"bill_insert":
+			return 0.36
+		&"dispense_clack":
+			return 0.078
+		&"column_select":
+			return 0.11
+		&"ticket_pickup":
+			return 0.14
+		&"magazine_reload":
+			return 0.48
+		&"ticket_flip":
+			return 0.11
+		&"ticket_deal":
+			return 0.095
+		&"win_small":
+			return 0.26
+		&"win_big":
+			return 0.60
+		&"trash_clear":
+			return 0.24
+		&"tray_win_small":
+			return 0.22
+		&"tray_win_big":
+			return 0.48
+		&"cash_register":
+			return 0.56
+		&"near_miss":
+			return 0.28
+		&"button_click":
+			return 0.048
+		_:
+			return 0.14
+
+
+func _synthesize_stream(kind: StringName) -> AudioStreamWAV:
+	var wav: AudioStreamWAV = AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = SAMPLE_RATE
+
+	var length: float = _sound_length(kind)
+	var sample_count: int = maxi(1, roundi(float(SAMPLE_RATE) * length))
+	var data: PackedByteArray = PackedByteArray()
+	data.resize(sample_count * 2)
+
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = 4201 + kind.hash()
+	var prev_n1: float = 0.0
+	var prev_n2: float = 0.0
+	var gain: float = 22000.0 if kind == &"trash_clear" else 24000.0
+
+	for i: int in range(sample_count):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var u: float = clampf(t / length, 0.0, 1.0)
+		var n: float = rng.randf_range(-1.0, 1.0)
+		var hp_fast: float = n - 0.85 * prev_n1
+		var hp_mid: float = n - 0.78 * prev_n1
+		var hp_half: float = (n - prev_n1) * 0.5
+		var bp: float = (n - prev_n2) * 0.5
+		var sample: float = 0.0
+
+		match kind:
+			&"bill_insert":
+				var buzz: float = sin(TAU * (215.0 + 180.0 * t) * t)
+				sample = sin(PI * u) * (0.16 * buzz + 0.34 * n * absf(sin(95.0 * t)))
+
+			&"dispense_clack":
+				sample = exp(-85.0 * t) * (0.50 * n + 0.38 * sin(4200.0 * t))
+				if t > 0.023:
+					sample += exp(-105.0 * (t - 0.023)) * (0.28 * n + 0.43 * sin(1610.0 * t))
+
+			&"column_select":
+				var snap: float = 0.21 * (n - prev_n1) + 0.24 * sin(TAU * 2460.0 * t)
+				sample = exp(-375.0 * t) * snap
+				sample += 0.28 * exp(-170.0 * t) * sin(TAU * 765.0 * t)
+				var phase: float = 235.0 * t + 0.65 * (1.0 - exp(-260.0 * t))
+				sample += 0.44 * exp(-84.0 * t) * sin(TAU * phase)
+				if t > BUTTON_PRESS_TIME:
+					var dt: float = t - BUTTON_PRESS_TIME
+					sample += exp(-310.0 * dt) * (0.22 * n + 0.16 * sin(TAU * 1530.0 * dt))
+					sample += 0.21 * exp(-105.0 * dt) * sin(TAU * 510.0 * dt)
+
+			&"ticket_pickup":
+				var env: float = sin(PI * u) * (0.68 + 0.32 * sin(TAU * 15.0 * t))
+				sample = env * (0.52 * hp_half + 0.18 * exp(-24.0 * t) * sin(TAU * (480.0 + 360.0 * u) * t))
+
+			&"magazine_reload":
+				var slide_env: float = sin(PI * clampf(t / 0.36, 0.0, 1.0)) if t < 0.36 else 0.0
+				sample = slide_env * (0.24 * hp_half + 0.09 * sin(TAU * (180.0 - 55.0 * t) * t))
+				if t >= 0.34:
+					var dt: float = t - 0.34
+					sample += exp(-36.0 * dt) * (0.42 * sin(TAU * 128.0 * dt) + 0.25 * n)
+				if t >= 0.39:
+					var lt: float = t - 0.39
+					sample += exp(-85.0 * lt) * (0.34 * sin(TAU * 1950.0 * lt) + 0.28 * hp_half)
+
+			&"ticket_flip":
+				var env: float = sin(PI * u)
+				sample = env * (0.34 * bp + 0.14 * sin(TAU * (310.0 + 180.0 * u) * t))
+
+			&"ticket_deal":
+				var env: float = exp(-16.0 * t) * sin(PI * u)
+				sample = env * (0.42 * hp_fast + 0.15 * sin(TAU * 420.0 * t))
+
+			&"win_small":
+				var f1: float = 880.0 if t < 0.09 else 1318.51
+				var dt: float = t if t < 0.09 else (t - 0.09)
+				var shimmer: float = 0.07 * sin(TAU * f1 * 3.0 * t) * exp(-18.0 * dt)
+				sample = exp(-10.5 * dt) * (0.36 * sin(TAU * f1 * t) + 0.15 * sin(TAU * f1 * 2.0 * t)) + shimmer
+
+			&"win_big":
+				var notes: Array[float] = [523.25, 659.25, 783.99, 1046.50, 1318.51]
+				var idx: int = mini(int(t / 0.085), notes.size() - 1)
+				var dt: float = maxf(0.0, t - float(idx) * 0.085)
+				var freq: float = notes[idx]
+				var chord_bed: float = 0.0
+				if t >= 0.34:
+					var ct: float = t - 0.34
+					chord_bed = exp(-4.8 * ct) * (
+						0.16 * sin(TAU * 523.25 * t)
+						+ 0.14 * sin(TAU * 783.99 * t)
+						+ 0.12 * sin(TAU * 1567.98 * t)
+					)
+				sample = exp(-6.2 * dt) * (
+					0.36 * sin(TAU * freq * t)
+					+ 0.16 * sin(TAU * freq * 2.0 * t)
+					+ 0.08 * sin(TAU * freq * 3.0 * t)
+				) + chord_bed
+
+			&"trash_clear":
+				var env: float = sin(PI * u) * exp(-2.2 * u)
+				sample = env * (0.48 * hp_mid + 0.12 * sin(TAU * (260.0 + 340.0 * u) * t))
+
+			&"tray_win_small":
+				var click: float = exp(-70.0 * t) * 0.25 * (n - 0.82 * prev_n1)
+				var tone: float = exp(-12.0 * t) * (0.34 * sin(TAU * 1046.5 * t) + 0.16 * sin(TAU * 1567.98 * t))
+				sample = click + tone
+
+			&"tray_win_big":
+				var chord: Array[float] = [783.99, 1046.5, 1318.5, 1567.98]
+				var idx: int = mini(int(t / 0.065), chord.size() - 1)
+				var dt: float = maxf(0.0, t - float(idx) * 0.065)
+				var f: float = chord[idx]
+				sample = exp(-7.5 * dt) * (0.36 * sin(TAU * f * t) + 0.18 * sin(TAU * f * 2.0 * t))
+
+			&"cash_register":
+				var hp_reg: float = n - 0.82 * prev_n1
+				var drawer: float = 0.0
+				if t < 0.11:
+					drawer = exp(-28.0 * t) * (0.36 * hp_reg + 0.22 * sin(TAU * 360.0 * t))
+				var bell: float = 0.0
+				if t >= 0.09:
+					var bt: float = t - 0.09
+					bell = exp(-6.2 * bt) * (
+						0.36 * sin(TAU * 2093.0 * bt)
+						+ 0.24 * sin(TAU * 2637.0 * bt)
+						+ 0.14 * sin(TAU * 4186.0 * bt)
+					)
+				var paper_rustle: float = 0.0
+				if t >= 0.16 and t < 0.42:
+					var pu: float = (t - 0.16) / 0.26
+					paper_rustle = sin(PI * pu) * 0.18 * hp_reg
+				sample = drawer + bell + paper_rustle
+
+			&"near_miss":
+				# 短促悬疑微降双音（D#5 -> 微降 C#5~B4，带克制的低频心跳感）
+				var attack: float = smoothstep(0.0, 0.008, t)
+				var tail: float = 1.0 - smoothstep(length - 0.045, length, t)
+				if t < 0.105:
+					var dt: float = t
+					var f_hi: float = 622.25
+					sample = exp(-14.0 * dt) * (
+						0.34 * sin(TAU * f_hi * dt)
+						+ 0.12 * sin(TAU * f_hi * 1.5 * dt)
+						+ 0.08 * sin(TAU * 155.56 * dt)
+					)
+				else:
+					var dt: float = t - 0.105
+					var slide_u: float = clampf(dt / (length - 0.105), 0.0, 1.0)
+					var f_lo: float = lerpf(554.37, 493.88, slide_u)
+					sample = exp(-8.5 * dt) * (
+						0.36 * sin(TAU * f_lo * dt)
+						+ 0.10 * sin(TAU * f_lo * 2.0 * dt)
+						+ 0.12 * sin(TAU * 138.59 * dt)
+					)
+				sample *= attack * tail
+
+			&"button_click":
+				# 清脆利落的微动开关短音
+				var snap: float = exp(-340.0 * t) * (0.34 * hp_fast + 0.30 * sin(TAU * 2240.0 * t))
+				var body: float = exp(-135.0 * t) * (0.28 * sin(TAU * 720.0 * t) + 0.10 * sin(TAU * 1440.0 * t))
+				sample = snap + body
+
+		prev_n2 = prev_n1
+		prev_n1 = n
+		data.encode_s16(i * 2, clampi(roundi(gain * sample), -32767, 32767))
+
+	wav.data = data
+	return wav

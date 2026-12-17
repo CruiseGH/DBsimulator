@@ -43,7 +43,6 @@ var _chute_hovered: bool = false
 var _chute_count: int = 0
 var _hovered: MeshInstance3D
 var _stack: Array[Node3D] = []
-var _sound_players: Dictionary = {}
 var _geo: Geometry = Geometry.new()
 var _font: SystemFont = SystemFont.new()
 var _ink: StandardMaterial3D = _material(Color("0b0c18"))
@@ -78,7 +77,6 @@ func _ready() -> void:
 	EventBus.money_changed.connect(_update_cash)
 	EventBus.station_changed.connect(_change_station)
 	EventBus.game_reset.connect(_on_game_reset)
-	_build_sounds()
 
 
 func _material(color: Color, glow: float = 0.0) -> StandardMaterial3D:
@@ -991,86 +989,3 @@ func _flight(t: float, sheet: Node3D, landing: Vector2, yaw: float) -> void:
 	var height: float = 0.217 + _stack.find(sheet) * 0.0035
 	sheet.position = Vector3(landing.x * progress, lerpf(0.340, height, t * t), lerpf(-0.02, landing.y, progress))
 	sheet.rotation = Vector3(0.74 * sin(PI * t), yaw * progress, yaw * sin(TAU * t))
-
-
-# 直接合成进钞、选槽、出票、装填与取票短音，复用音频缓冲区。
-func _build_sounds() -> void:
-	for kind: StringName in [&"bill_insert", &"dispense_clack", &"column_select", &"ticket_pickup", &"magazine_reload"]:
-		_sound_players[kind] = _make_sound(kind)
-	EventBus.sfx_requested.connect(_on_sfx_requested)
-
-
-func _on_sfx_requested(id: String, pitch: float) -> void:
-	var key: StringName = StringName(id)
-	if not _sound_players.has(key):
-		return
-	var player: AudioStreamPlayer = _sound_players[key] as AudioStreamPlayer
-	player.pitch_scale = pitch
-	player.play()
-
-
-func _make_sound(kind: StringName) -> AudioStreamPlayer:
-	var wav: AudioStreamWAV = AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = 22050
-	var data: PackedByteArray = PackedByteArray()
-	var length: float = 0.078
-	match kind:
-		&"bill_insert":
-			length = 0.36
-		&"column_select":
-			length = 0.11
-		&"ticket_pickup":
-			length = 0.14
-		&"magazine_reload":
-			length = 0.48
-	data.resize(2 * roundi(wav.mix_rate * length))
-	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
-	rng.seed = 42
-	var prev_noise: float = 0.0
-	for i: int in range(data.size() >> 1):
-		var t: float = float(i) / wav.mix_rate
-		var noise: float = rng.randf_range(-1, 1)
-		var sample: float = 0.0
-		match kind:
-			&"bill_insert":
-				var buzz: float = sin(TAU * (215.0 + 180.0 * t) * t)
-				sample = sin(PI * t / length) * (0.16 * buzz + 0.34 * noise * absf(sin(95.0 * t)))
-			&"dispense_clack":
-				sample = exp(-85.0 * t) * (0.5 * noise + 0.38 * sin(4200.0 * t))
-				if t > 0.023:
-					sample += exp(-105.0 * (t - 0.023)) * (0.28 * noise + 0.43 * sin(1610.0 * t))
-			&"column_select":
-				# 微动开关先咬合，键帽触底时再传出较轻的空腔声。
-				var snap: float = 0.21 * (noise - prev_noise) + 0.24 * sin(TAU * 2460.0 * t)
-				sample = exp(-375.0 * t) * snap
-				sample += 0.28 * exp(-170.0 * t) * sin(TAU * 765.0 * t)
-				var phase: float = 235.0 * t + 0.65 * (1.0 - exp(-260.0 * t))
-				sample += 0.44 * exp(-84.0 * t) * sin(TAU * phase)
-				if t > BUTTON_PRESS_TIME:
-					var dt: float = t - BUTTON_PRESS_TIME
-					sample += exp(-310.0 * dt) * (0.22 * noise + 0.16 * sin(TAU * 1530.0 * dt))
-					sample += 0.21 * exp(-105.0 * dt) * sin(TAU * 510.0 * dt)
-			&"ticket_pickup":
-				var hp: float = (noise - prev_noise) * 0.5
-				var env: float = sin(PI * t / length) * (0.68 + 0.32 * sin(TAU * 15.0 * t))
-				sample = env * (0.52 * hp + 0.18 * exp(-24.0 * t) * sin(TAU * (480.0 + 360.0 * t / length) * t))
-			&"magazine_reload":
-				# 滑轨摩擦声 + 票砖落底闷响 + 金属卡扣上膛咔哒声
-				var hp: float = (noise - prev_noise) * 0.5
-				var slide_env: float = sin(PI * clampf(t / 0.36, 0.0, 1.0)) if t < 0.36 else 0.0
-				sample = slide_env * (0.24 * hp + 0.09 * sin(TAU * (180.0 - 55.0 * t) * t))
-				if t >= 0.34:
-					var dt: float = t - 0.34
-					sample += exp(-36.0 * dt) * (0.42 * sin(TAU * 128.0 * dt) + 0.25 * noise)
-				if t >= 0.39:
-					var lt: float = t - 0.39
-					sample += exp(-85.0 * lt) * (0.34 * sin(TAU * 1950.0 * lt) + 0.28 * hp)
-		prev_noise = noise
-		data.encode_s16(i * 2, clampi(roundi(24000.0 * sample), -32767, 32767))
-	wav.data = data
-	var player: AudioStreamPlayer = AudioStreamPlayer.new()
-	player.stream = wav
-	player.max_polyphony = 4
-	add_child(player)
-	return player

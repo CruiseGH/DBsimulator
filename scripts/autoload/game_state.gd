@@ -15,10 +15,14 @@ var has_active_ticket: bool = false
 var is_dispensing: bool = false
 var trash_count: int = 0
 var table_state: Dictionary = {}
+var is_muted: bool = false
 
 
 func _ready() -> void:
 	EventBus.station_changed.connect(_on_station_changed)
+	var master_idx: int = AudioServer.get_bus_index("Master")
+	if master_idx >= 0:
+		AudioServer.set_bus_mute(master_idx, is_muted)
 
 
 func _on_station_changed(station_name: String) -> void:
@@ -139,6 +143,16 @@ func set_trash_count(count: int) -> void:
 func update_table_state(state: Dictionary) -> void:
 	table_state = state.duplicate()
 	EventBus.table_state_changed.emit(table_state)
+
+
+func set_muted(muted: bool) -> void:
+	var master_idx: int = AudioServer.get_bus_index("Master")
+	if master_idx >= 0:
+		AudioServer.set_bus_mute(master_idx, muted)
+	if is_muted == muted:
+		return
+	is_muted = muted
+	EventBus.audio_mute_changed.emit(is_muted)
 
 
 func is_bankrupt() -> bool:
