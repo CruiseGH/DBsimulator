@@ -13,16 +13,17 @@ static func create_karrots() -> TicketThemeData:
 	theme.theme_id = "karrots"
 	theme.display_name = "蔬菜兄弟"
 	theme.price = 1
-	theme.total_tickets = 12000
+	# 保留原版 $500/$500/$100/$25 奖金档位，按 2000 张（10 摞 × 200 张）母池低概率派奖，理论 RTP 73.75%。
+	theme.total_tickets = 2000
 	theme.window_count = 1
 	theme.primary_color = Color("#f47b20")
 	theme.accent_color = Color("#6eae3e")
 	theme.symbols = ["pickle", "onion", "tomato", "garlic"]
 	theme.prize_tiers = [
-		_tier(500, 6, "pickle", true, "$500 酸黄瓜"),
-		_tier(500, 6, "onion", true, "$500 洋葱"),
-		_tier(100, 10, "tomato"),
-		_tier(25, 75, "garlic"),
+		_tier(500, 1, "pickle", true, "$500 酸黄瓜"),
+		_tier(500, 1, "onion", true, "$500 洋葱"),
+		_tier(100, 2, "tomato"),
+		_tier(25, 11, "garlic"),
 	]
 	return theme
 

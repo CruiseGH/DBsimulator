@@ -11,6 +11,7 @@ const STACK_LIMIT: int = 24
 const CHUTE_STACK_BOTTOM_Y: float = 1.025
 const CHUTE_STACK_MAX_H: float = 0.226
 const KARROTS_MAGAZINE_SIZE: int = 200
+const RELOAD_SLIDE_TIME: float = 0.44
 const MINT: Color = Color("65ffbe")
 const WARM: Color = Color("ffde87")
 const NOTE_SLOT: Vector3 = Vector3(0.404, 0.602, 0.082)
@@ -21,6 +22,7 @@ var _stocks: Array[Label3D] = []
 var _frames: Array[MeshInstance3D] = []
 var _prints: Array[StandardMaterial3D] = []
 var _mag_capacities: Array[int] = []
+var _box_numbers: Array[int] = []
 var _stack_meshes: Array[MeshInstance3D] = []
 var _stack_mats: Array[StandardMaterial3D] = []
 var _stack_caps: Array[Node3D] = []
@@ -174,10 +176,11 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 		title.outline_size = 12
 		title.outline_modulate = Color("291632")
 
-	# 透明竖向票仓：下方堆叠彩票，随出票逐张下降。
+	# 透明竖向票仓：下方堆叠彩票，随出票逐张下降（Karrots 每次装填 200 张一摞，从母池分批补仓）。
 	var mag_cap: int = KARROTS_MAGAZINE_SIZE if theme.total_tickets > 350 else theme.total_tickets
 	_mag_capacities.append(mag_cap)
-	_build_column_magazine(column, index, theme, mag_cap)
+	_box_numbers.append(1)
+	_build_column_magazine(column, index, theme)
 
 	# 价格与余票信息条：左价右余，留足留白避免数字过长拥挤。
 	_box(column, Vector3(0, 0.976, 0.065), Vector3(0.366, 0.050, 0.004), _ink, 0.002)
@@ -193,24 +196,14 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 			"COLUMN %d" % (index + 1), 0.036, _select.bind(index, true))
 
 
-func _build_column_magazine(column: Node3D, index: int, theme: TicketThemeData, mag_cap: int) -> void:
-	# 票仓背腔与左右透明导轨
+func _build_column_magazine(column: Node3D, _index: int, theme: TicketThemeData) -> void:
+	# 票仓背腔与左右透明导轨（移除数字刻度线，保留直观余量视窗）
 	_box(column, Vector3(0, 1.142, 0.056), Vector3(0.254, 0.252, 0.012), _ink, 0.002)
 	for side: int in [-1, 1]:
 		_box(column, Vector3(side * 0.106, 1.142, 0.068), Vector3(0.044, 0.254, 0.018), _rail, 0.004)
 		var rim_tint: Color = theme.primary_color.lightened(0.22)
 		_box(column, Vector3(side * 0.083, 1.142, 0.073), Vector3(0.004, 0.244, 0.006), _material(rim_tint, 0.45), 0.0)
 	_box(column, Vector3(0, 1.018, 0.071), Vector3(0.256, 0.014, 0.018), _steel, 0.003)
-
-	# 左侧刻度线与数字（仿实机料仓刻度）
-	var marks: Array[int] = [150, 100, 50]
-	if mag_cap != 200:
-		marks = [200, 100]
-	for mark: int in marks:
-		var y: float = CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H * (float(mark) / float(mag_cap))
-		_box(column, Vector3(-0.088, y, 0.078), Vector3(0.008, 0.0025, 0.001), _paper, 0.0)
-		var tick_label: Label3D = _label(column, Vector3(-0.094, y, 0.0785), str(mark), 0.016, Color("e6ecff"))
-		tick_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 
 	# 堆叠彩票本体（锚定底部，随出票收缩高度且纸层纹理由上至下平滑位移）
 	var stack_mat: StandardMaterial3D = _make_stack_edge_material(theme)
@@ -624,8 +617,20 @@ func _select(index: int, play_sfx: bool = false) -> void:
 
 
 func _show_stock(index: int, remaining_override: int = -1) -> void:
-	var remaining: int = _pools[index].get_remaining_count() if remaining_override < 0 else remaining_override
-	_stocks[index].text = "余 %d 张" % remaining
+	var shown: int = _in_current_magazine(index, _pools[index].get_remaining_count()) if remaining_override < 0 else remaining_override
+	_stocks[index].text = "余 %d 张" % shown
+
+
+func _in_current_magazine(index: int, pool_remaining: int) -> int:
+	if pool_remaining <= 0:
+		return 0
+	var cap: int = _mag_capacities[index]
+	if cap <= 0:
+		return 0
+	if _themes[index].total_tickets <= cap:
+		return mini(pool_remaining, cap)
+	var mod: int = pool_remaining % cap
+	return cap if mod == 0 else mod
 
 
 func _magazine_ratio(index: int, remaining: int) -> float:
@@ -634,11 +639,49 @@ func _magazine_ratio(index: int, remaining: int) -> float:
 	var cap: int = _mag_capacities[index]
 	if cap <= 0:
 		return 0.0
-	if _themes[index].total_tickets <= cap:
-		return clampf(float(remaining) / float(cap), 0.0, 1.0)
-	var mod: int = remaining % cap
-	var in_mag: int = cap if mod == 0 else mod
+	var in_mag: int = remaining if remaining <= cap else _in_current_magazine(index, remaining)
 	return clampf(float(in_mag) / float(cap), 0.0, 1.0)
+
+
+func _play_reload_animation(index: int) -> void:
+	var prev: Tween = _stack_tweens[index]
+	if prev != null and prev.is_valid():
+		prev.kill()
+	_status.text = "装填新盒中..."
+	_show_stock(index, 0)
+	_apply_stack_ratio(index, 0.0)
+
+	var stack_mesh: MeshInstance3D = _stack_meshes[index]
+	var cap: Node3D = _stack_caps[index]
+	var rest_center_y: float = CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H * 0.5
+	var start_center_y: float = CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H * 1.56
+
+	# 新一整盒彩票从上方卡槽后方滑入料仓底部，落底时带轻微机械回弹与上膛音效。
+	stack_mesh.visible = true
+	cap.visible = true
+	stack_mesh.scale.y = 1.0
+	_stack_mats[index].uv1_scale = Vector3.ONE
+	stack_mesh.position.y = start_center_y
+	cap.position.y = start_center_y + CHUTE_STACK_MAX_H * 0.5
+	EventBus.sfx_requested.emit("magazine_reload", randf_range(0.96, 1.04))
+
+	var tw: Tween = create_tween()
+	_stack_tweens[index] = tw
+	tw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	tw.tween_property(stack_mesh, "position:y", rest_center_y, RELOAD_SLIDE_TIME)
+	tw.parallel().tween_property(cap, "position:y", CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H, RELOAD_SLIDE_TIME)
+	tw.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(stack_mesh, "position:y", rest_center_y + 0.008, 0.055)
+	tw.parallel().tween_property(cap, "position:y", CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H + 0.008, 0.055)
+	tw.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.tween_property(stack_mesh, "position:y", rest_center_y, 0.065)
+	tw.parallel().tween_property(cap, "position:y", CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H, 0.065)
+	await tw.finished
+
+	_stack_ratios[index] = 1.0
+	_show_stock(index, _mag_capacities[index])
+	_status.text = "已装填第 %d 盒" % _box_numbers[index]
+	EventBus.toast_requested.emit("%s 已自动装填第 %d 盒" % [_themes[index].display_name, _box_numbers[index]], "normal")
 
 
 func _apply_stack_ratio(index: int, ratio: float) -> void:
@@ -669,14 +712,16 @@ func _set_stack_ratio(index: int, target_ratio: float, animate: bool) -> void:
 	# 换装新的一整摞料仓时直接平滑补满，否则做干脆的向下沉降回弹。
 	var tw: Tween = create_tween()
 	_stack_tweens[index] = tw
+	var apply_ratio: Callable = func(r: float) -> void:
+		_apply_stack_ratio(index, r)
 	if target_ratio > start_ratio + 0.25:
 		tw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		tw.tween_method(_apply_stack_ratio.bind(index), start_ratio, target_ratio, 0.16)
+		tw.tween_method(apply_ratio, start_ratio, target_ratio, 0.16)
 	else:
-		var dip: float = maxf(0.0, target_ratio - 0.012)
+		var dip: float = maxf(0.0, target_ratio - 0.008)
 		tw.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		tw.tween_method(_apply_stack_ratio.bind(index), start_ratio, dip, 0.032)
-		tw.tween_method(_apply_stack_ratio.bind(index), dip, target_ratio, 0.028)
+		tw.tween_method(apply_ratio, start_ratio, dip, 0.032)
+		tw.tween_method(apply_ratio, dip, target_ratio, 0.028)
 
 
 func _update_cash(cash: int, _delta: int) -> void:
@@ -757,19 +802,42 @@ func _buy(all_credit: bool) -> void:
 	_chute_prompt.visible = false
 	var col_index: int = _selected
 	var pool: DealPool = _pools[col_index]
+	var cap: int = _mag_capacities[col_index]
+	if pool.get_remaining_count() <= 0:
+		pool.reset_box()
+		_box_numbers[col_index] += 1
+		await _play_reload_animation(col_index)
 	var before_remaining: int = pool.get_remaining_count()
+	var remaining_in_mag: int = _in_current_magazine(col_index, before_remaining)
 	var drawn: Array[TicketData] = pool.draw_tickets(affordable if all_credit else 1)
-	var after_remaining: int = pool.get_remaining_count()
-	var reset_happened: bool = before_remaining < drawn.size()
-	# 同一条时间线避免每张票等待下一帧造成累计误差，最后一张落定再整批结算。
-	var feed: Tween = create_tween()
-	for i: int in range(drawn.size()):
-		if i > 0:
-			feed.tween_interval(FEED_INTERVAL)
-		var visual_remaining: int = (after_remaining + (drawn.size() - 1 - i)) if reset_happened else (before_remaining - (i + 1))
-		feed.tween_callback(_eject.bind(i, drawn.size(), col_index, visual_remaining))
-	feed.tween_interval(FLIGHT_TIME + 0.12)
-	await feed.finished
+
+	# 分段驱动视觉出票：每抽空当前一摞（如 200 张），先降到空仓并播放机械装填动画，再继续出票。
+	var ejected: int = 0
+	while ejected < drawn.size():
+		if remaining_in_mag <= 0:
+			await get_tree().create_timer(0.16).timeout
+			_box_numbers[col_index] += 1
+			await _play_reload_animation(col_index)
+			remaining_in_mag = cap
+		var chunk: int = mini(drawn.size() - ejected, remaining_in_mag)
+		var feed: Tween = create_tween()
+		for k: int in range(chunk):
+			if k > 0:
+				feed.tween_interval(FEED_INTERVAL)
+			var visual_remaining: int = remaining_in_mag - (k + 1)
+			feed.tween_callback(_eject.bind(ejected + k, drawn.size(), col_index, visual_remaining))
+		await feed.finished
+		ejected += chunk
+		remaining_in_mag -= chunk
+
+	if remaining_in_mag == 0:
+		await get_tree().create_timer(0.18).timeout
+		if pool.get_remaining_count() == 0:
+			pool.reset_box()
+		_box_numbers[col_index] += 1
+		await _play_reload_animation(col_index)
+
+	await get_tree().create_timer(FLIGHT_TIME + 0.12).timeout
 	_dispensing = false
 	if GameState.add_dispensed_tickets(drawn):
 		_chute_count += drawn.size()
@@ -890,9 +958,9 @@ func _flight(t: float, sheet: Node3D, landing: Vector2, yaw: float) -> void:
 	sheet.rotation = Vector3(0.74 * sin(PI * t), yaw * progress, yaw * sin(TAU * t))
 
 
-# 直接合成进钞、选槽、出票与取票短音，复用音频缓冲区。
+# 直接合成进钞、选槽、出票、装填与取票短音，复用音频缓冲区。
 func _build_sounds() -> void:
-	for kind: StringName in [&"bill_insert", &"dispense_clack", &"column_select", &"ticket_pickup"]:
+	for kind: StringName in [&"bill_insert", &"dispense_clack", &"column_select", &"ticket_pickup", &"magazine_reload"]:
 		_sound_players[kind] = _make_sound(kind)
 	EventBus.sfx_requested.connect(_on_sfx_requested)
 
@@ -919,6 +987,8 @@ func _make_sound(kind: StringName) -> AudioStreamPlayer:
 			length = 0.11
 		&"ticket_pickup":
 			length = 0.14
+		&"magazine_reload":
+			length = 0.48
 	data.resize(2 * roundi(wav.mix_rate * length))
 	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
 	rng.seed = 42
@@ -950,6 +1020,17 @@ func _make_sound(kind: StringName) -> AudioStreamPlayer:
 				var hp: float = (noise - prev_noise) * 0.5
 				var env: float = sin(PI * t / length) * (0.68 + 0.32 * sin(TAU * 15.0 * t))
 				sample = env * (0.52 * hp + 0.18 * exp(-24.0 * t) * sin(TAU * (480.0 + 360.0 * t / length) * t))
+			&"magazine_reload":
+				# 滑轨摩擦声 + 票砖落底闷响 + 金属卡扣上膛咔哒声
+				var hp: float = (noise - prev_noise) * 0.5
+				var slide_env: float = sin(PI * clampf(t / 0.36, 0.0, 1.0)) if t < 0.36 else 0.0
+				sample = slide_env * (0.24 * hp + 0.09 * sin(TAU * (180.0 - 55.0 * t) * t))
+				if t >= 0.34:
+					var dt: float = t - 0.34
+					sample += exp(-36.0 * dt) * (0.42 * sin(TAU * 128.0 * dt) + 0.25 * noise)
+				if t >= 0.39:
+					var lt: float = t - 0.39
+					sample += exp(-85.0 * lt) * (0.34 * sin(TAU * 1950.0 * lt) + 0.28 * hp)
 		prev_noise = noise
 		data.encode_s16(i * 2, clampi(roundi(24000.0 * sample), -32767, 32767))
 	wav.data = data

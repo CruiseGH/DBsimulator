@@ -364,54 +364,90 @@ func _settle_active_ticket(fast: bool) -> void:
 	GameState.register_finished_ticket(data)
 
 	var is_winner: bool = data.total_payout > 0
-	var dest_base: Vector3 = WIN_PILE_POS if is_winner else TRASH_PILE_POS
-	ticket.prepare_for_pile()
-	# The bottom of each visible pile always sits on the felt at y = 0.
-	while _resting_tickets.size() >= MAX_RESTING_TICKETS:
-		var oldest: Ticket3D = _resting_tickets.pop_front()
-		oldest.queue_free()
-	var wins: int = 0
-	var losses: int = 0
-	for card: Ticket3D in _resting_tickets:
-		var won: bool = card.ticket_data.total_payout > 0
-		card.position.y = _layer_center(wins if won else losses)
-		if won:
-			wins += 1
-		else:
-			losses += 1
-	var jitter: Vector3 = Vector3(randf_range(-0.008, 0.008), _layer_center(wins if is_winner else losses), randf_range(-0.008, 0.008))
-	var target_pos: Vector3 = dest_base + jitter
-	var target_yaw: float = randf_range(-0.08, 0.08) if is_winner else randf_range(-0.24, 0.24)
-	var target_quat: Quaternion = Basis.from_euler(Vector3(-PI * 0.5, target_yaw, 0.0)).get_rotation_quaternion()
-
-	var start_pos: Vector3 = ticket.position
-	var start_quat: Quaternion = ticket.transform.basis.get_rotation_quaternion()
-	var duration: float = 0.16 if fast else DISCARD_FLIGHT_TIME
-
-	var toss: Tween = ticket.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-	toss.tween_method(
-		func(t: float) -> void:
-			if not is_instance_valid(ticket):
-				return
-			ticket.set_flatness(t)
-			var lift: float = sin(PI * t) * 0.045
-			ticket.transform = Transform3D(
-				Basis(start_quat.slerp(target_quat, t)),
-				start_pos.lerp(target_pos, t) + Vector3.UP * lift
-			),
-		0.0,
-		1.0,
-		duration
+	var has_trash_pile: bool = get_parent() != null and get_parent().get_node_or_null("TrashPile") != null
+	var has_cashout_tray: bool = (
+		get_parent() != null
+		and get_parent().get_parent() != null
+		and get_parent().get_parent().get_node_or_null("CashoutTrayRoot/CashoutTray") != null
 	)
 
-	_resting_tickets.append(ticket)
-	_win_contact.visible = wins > 0
-	_trash_contact.visible = losses > 0
-	toss.tween_callback(func() -> void:
-		if is_instance_valid(ticket) and _resting_tickets.has(ticket):
-			var contact: MeshInstance3D = _win_contact if is_winner else _trash_contact
-			contact.visible = true
-	)
+	if not is_winner and has_trash_pile:
+		# TrashPile 已在 EventBus.ticket_finished 回调中接管持票位置并生成物理废票，直接释放原手持票避免桌面上出现双份废票。
+		ticket.queue_free()
+		_trash_contact.visible = false
+	elif is_winner and has_cashout_tray:
+		# CashoutTray 已接管中奖票叠放，手持中奖票向右侧兑奖台飞出后释放。
+		ticket.prepare_for_pile()
+		var start_pos: Vector3 = ticket.position
+		var start_quat: Quaternion = ticket.transform.basis.get_rotation_quaternion()
+		var exit_pos: Vector3 = start_pos + Vector3(0.46, 0.04, -0.06)
+		var exit_quat: Quaternion = Basis.from_euler(Vector3(-0.35, -0.45, -0.25)).get_rotation_quaternion()
+		var duration: float = 0.14 if fast else 0.20
+		var fly_out: Tween = ticket.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+		fly_out.tween_method(
+			func(t: float) -> void:
+				if not is_instance_valid(ticket):
+					return
+				ticket.set_flatness(t)
+				ticket.transform = Transform3D(
+					Basis(start_quat.slerp(exit_quat, t)),
+					start_pos.lerp(exit_pos, t)
+				),
+			0.0,
+			1.0,
+			duration
+		)
+		fly_out.tween_callback(ticket.queue_free)
+		_win_contact.visible = false
+	else:
+		var dest_base: Vector3 = WIN_PILE_POS if is_winner else TRASH_PILE_POS
+		ticket.prepare_for_pile()
+		# The bottom of each visible pile always sits on the felt at y = 0.
+		while _resting_tickets.size() >= MAX_RESTING_TICKETS:
+			var oldest: Ticket3D = _resting_tickets.pop_front()
+			oldest.queue_free()
+		var wins: int = 0
+		var losses: int = 0
+		for card: Ticket3D in _resting_tickets:
+			var won: bool = card.ticket_data.total_payout > 0
+			card.position.y = _layer_center(wins if won else losses)
+			if won:
+				wins += 1
+			else:
+				losses += 1
+		var jitter: Vector3 = Vector3(randf_range(-0.008, 0.008), _layer_center(wins if is_winner else losses), randf_range(-0.008, 0.008))
+		var target_pos: Vector3 = dest_base + jitter
+		var target_yaw: float = randf_range(-0.08, 0.08) if is_winner else randf_range(-0.24, 0.24)
+		var target_quat: Quaternion = Basis.from_euler(Vector3(-PI * 0.5, target_yaw, 0.0)).get_rotation_quaternion()
+
+		var start_pos: Vector3 = ticket.position
+		var start_quat: Quaternion = ticket.transform.basis.get_rotation_quaternion()
+		var duration: float = 0.16 if fast else DISCARD_FLIGHT_TIME
+
+		var toss: Tween = ticket.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+		toss.tween_method(
+			func(t: float) -> void:
+				if not is_instance_valid(ticket):
+					return
+				ticket.set_flatness(t)
+				var lift: float = sin(PI * t) * 0.045
+				ticket.transform = Transform3D(
+					Basis(start_quat.slerp(target_quat, t)),
+					start_pos.lerp(target_pos, t) + Vector3.UP * lift
+				),
+			0.0,
+			1.0,
+			duration
+		)
+
+		_resting_tickets.append(ticket)
+		_win_contact.visible = wins > 0
+		_trash_contact.visible = losses > 0
+		toss.tween_callback(func() -> void:
+			if is_instance_valid(ticket) and _resting_tickets.has(ticket):
+				var contact: MeshInstance3D = _win_contact if is_winner else _trash_contact
+				contact.visible = true
+		)
 	if _at_table and not GameState.unopened_tickets.is_empty():
 		_draw_next_ticket(fast)
 	else:

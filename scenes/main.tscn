@@ -1,9 +1,11 @@
-[gd_scene load_steps=7 format=3 uid="uid://dvsslirdmxc0a"]
+[gd_scene load_steps=9 format=3 uid="uid://dvsslirdmxc0a"]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/camera/station_camera.gd" id="2_camera"]
 [ext_resource type="PackedScene" path="res://scenes/vending_machine.tscn" id="3_machine"]
 [ext_resource type="Script" path="res://scripts/ticket/ticket_controller.gd" id="4_ticket_controller"]
+[ext_resource type="Script" path="res://scripts/table/trash_pile.gd" id="5_trash_pile"]
+[ext_resource type="Script" path="res://scripts/table/cashout_tray.gd" id="6_cashout_tray"]
 
 [sub_resource type="Environment" id="Environment_room"]
 background_mode = 1
@@ -16,7 +18,8 @@ glow_intensity = 0.32
 glow_strength = 0.75
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_table"]
-size = Vector3(1.54, 0.08, 0.96)
+margin = 0.004
+size = Vector3(1.54, 0.12, 0.96)
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -37,14 +40,20 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.57, 0.86, 0.65)
 [node name="TableBody" type="StaticBody3D" parent="TearTableRoot"]
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="TearTableRoot/TableBody"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.04, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.06, 0)
 shape = SubResource("BoxShape3D_table")
 
 [node name="TicketController" type="Node3D" parent="TearTableRoot"]
 script = ExtResource("4_ticket_controller")
 
+[node name="TrashPile" type="Node3D" parent="TearTableRoot"]
+script = ExtResource("5_trash_pile")
+
 [node name="CashoutTrayRoot" type="Node3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.46, 0.9, 0.62)
+
+[node name="CashoutTray" type="Node3D" parent="CashoutTrayRoot"]
+script = ExtResource("6_cashout_tray")
 
 [node name="MachineMarker" type="Marker3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 0.988318, 0.152404, 0, -0.152404, 0.988318, 0, 1.45, 2.94)
