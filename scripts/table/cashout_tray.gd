@@ -7,6 +7,7 @@ class_name CashoutTray
 
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
+const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
 
 const STACK_STEP_Y: float = 0.0025
 const STACK_BASE_POS: Vector3 = Vector3(0.0, 0.045, 0.14)
@@ -52,6 +53,7 @@ var _brew_core_mesh: BoxMesh
 var _brew_face_plane_mesh: PlaneMesh
 var _karrots_flap_mesh: BoxMesh
 var _brew_flap_mesh: BoxMesh
+var _one_nation_flap_mesh: BoxMesh
 var _strip_flap_mesh: BoxMesh
 var _bill_mesh: BoxMesh
 var _bill_frame_mesh: BoxMesh
@@ -257,19 +259,19 @@ func _stack_winning_ticket(ticket: TicketData, animate: bool) -> void:
 func _build_winning_ticket_mesh(ticket: TicketData, is_big: bool) -> Node3D:
 	var card: Node3D = Node3D.new()
 	var theme: TicketThemeData = _get_theme(ticket.theme_id)
-	var is_brew: bool = ticket.theme_id == "brew_pub_joe"
+	var is_slim: bool = ticket.theme_id == "brew_pub_joe" or ticket.theme_id == "one_nation_one_flag"
 
 	# 轻微高亮金边底框，突出托盘中的中奖票
 	var gold_border: MeshInstance3D = MeshInstance3D.new()
 	gold_border.name = "GoldRim"
-	gold_border.mesh = _brew_border_mesh if is_brew else _border_mesh
+	gold_border.mesh = _brew_border_mesh if is_slim else _border_mesh
 	gold_border.material_override = _jackpot_border_mat if is_big else _gold_border_mat
 	card.add_child(gold_border)
 
 	# 真实卡纸厚度体
 	var core: MeshInstance3D = MeshInstance3D.new()
 	core.name = "TicketCore"
-	core.mesh = _brew_core_mesh if is_brew else _core_mesh
+	core.mesh = _brew_core_mesh if is_slim else _core_mesh
 	core.material_override = _paper_core_mat
 	card.add_child(core)
 
@@ -283,7 +285,7 @@ func _build_winning_ticket_mesh(ticket: TicketData, is_big: bool) -> Node3D:
 
 	var face: MeshInstance3D = MeshInstance3D.new()
 	face.name = "TicketFace"
-	face.mesh = _brew_face_plane_mesh if is_brew else _face_plane_mesh
+	face.mesh = _brew_face_plane_mesh if is_slim else _face_plane_mesh
 	face.material_override = face_mat
 	face.position = Vector3(0.0, TICKET_CORE_THICKNESS * 0.5 + 0.00018, 0.0)
 	card.add_child(face)
@@ -299,7 +301,15 @@ func _build_winning_ticket_mesh(ticket: TicketData, is_big: bool) -> Node3D:
 		flap.position = Vector3(-TICKET_FACE_WIDTH * 0.5 - 0.024, TICKET_CORE_THICKNESS * 0.5 + 0.0003, 0.002)
 		flap.rotation.z = -0.06
 		card.add_child(flap)
-	elif is_brew:
+	elif ticket.theme_id == "one_nation_one_flag":
+		var flap: MeshInstance3D = MeshInstance3D.new()
+		flap.name = "OpenedFlap"
+		flap.mesh = _one_nation_flap_mesh
+		flap.material_override = _karrots_flap_mat
+		flap.position = Vector3(-BREW_FACE_WIDTH * 0.5 - 0.022, TICKET_CORE_THICKNESS * 0.5 + 0.0003, 0.001)
+		flap.rotation.z = -0.06
+		card.add_child(flap)
+	elif ticket.theme_id == "brew_pub_joe":
 		for idx: int in range(BrewPubJoePrint.WINDOW_COUNT):
 			var z_off: float = (float(idx) - 2.0) * 0.0312
 			var flap: MeshInstance3D = MeshInstance3D.new()
@@ -340,10 +350,13 @@ func _bake_winning_face_texture(
 		canvas = KarrotsPrint.new(KarrotsPrint.Plate.RESULT, ticket, theme)
 	elif ticket.theme_id == "brew_pub_joe" and ticket.windows.size() == BrewPubJoePrint.WINDOW_COUNT:
 		canvas = BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, ticket, theme)
+	elif ticket.theme_id == "one_nation_one_flag" and ticket.windows.size() == 1:
+		canvas = OneNationPrint.new(OneNationPrint.Plate.RESULT, ticket, theme)
 	else:
 		canvas = _WinningRevealCanvas.new(ticket, theme, _font, _reg_font)
 
-	var bake_size: Vector2i = BREW_WIN_BAKE_TEX_SIZE if ticket.theme_id == "brew_pub_joe" else WIN_BAKE_TEX_SIZE
+	var is_slim_bake: bool = ticket.theme_id == "brew_pub_joe" or ticket.theme_id == "one_nation_one_flag"
+	var bake_size: Vector2i = BREW_WIN_BAKE_TEX_SIZE if is_slim_bake else WIN_BAKE_TEX_SIZE
 	var vp: SubViewport = SubViewport.new()
 	vp.size = bake_size
 	vp.transparent_bg = false
@@ -672,6 +685,9 @@ func _init_resources() -> void:
 
 	_brew_flap_mesh = BoxMesh.new()
 	_brew_flap_mesh.size = Vector3(0.044, 0.0006, 0.023)
+
+	_one_nation_flap_mesh = BoxMesh.new()
+	_one_nation_flap_mesh.size = Vector3(0.050, 0.0006, 0.146)
 
 	_strip_flap_mesh = BoxMesh.new()
 	_strip_flap_mesh.size = Vector3(0.020, 0.0006, 0.018)

@@ -3,6 +3,7 @@ extends Node3D
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
+const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
 const BILL_VALUES: Array[int] = [10, 20, 50]
 const SELECT_PITCHES: Array[float] = [0.94, 1.0, 1.08]
 const BUTTON_PRESS_TIME: float = 0.045
@@ -164,8 +165,8 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 	var poster: StandardMaterial3D = _printed_cover_material(theme) if is_printed else _poster(index, theme.primary_color)
 	_prints.append(poster)
 
-	# 顶部样本卡槽：复刻实机上宽下窄的卡片展示袋结构（Brew Pub Joe 采用更细长的 1:2 卡槽）。
-	if theme.theme_id == "brew_pub_joe":
+	# 顶部样本卡槽：复刻实机上宽下窄的卡片展示袋结构（Brew Pub Joe / One Nation 采用细长 1:2 卡槽）。
+	if _is_slim_theme(theme.theme_id):
 		_box(column, Vector3(0, 1.448, 0.066), Vector3(0.194, 0.358, 0.012), _rail, 0.004)
 		_box(column, Vector3(0, 1.448, 0.070), Vector3(0.180, 0.349, 0.006), _ink, 0.002)
 		_mesh(column, Vector3(0, 1.448, 0.075), _geo.quad(Vector2(0.172, 0.344)), poster)
@@ -202,7 +203,7 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 
 
 func _build_column_magazine(column: Node3D, _index: int, theme: TicketThemeData) -> void:
-	var is_slim: bool = theme.theme_id == "brew_pub_joe"
+	var is_slim: bool = _is_slim_theme(theme.theme_id)
 	var stack_w: float = 0.132 if is_slim else 0.160
 	var rail_x: float = 0.092 if is_slim else 0.106
 	var rim_x: float = 0.069 if is_slim else 0.083
@@ -238,6 +239,8 @@ func _build_column_magazine(column: Node3D, _index: int, theme: TicketThemeData)
 		peek_color = Color("#ffe83b")
 	elif theme.theme_id == "brew_pub_joe":
 		peek_color = Color("#ffd938")
+	elif theme.theme_id == "one_nation_one_flag":
+		peek_color = Color("#e03382")
 	var peek_mat: StandardMaterial3D = _material(peek_color, 0.12)
 	peek_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_mesh(cap, Vector3(0, 0.007, 0.0095), _geo.quad(Vector2(stack_w - 0.004, 0.012)), peek_mat)
@@ -399,8 +402,12 @@ func _poster(index: int, primary: Color) -> StandardMaterial3D:
 	return mat
 
 
+func _is_slim_theme(theme_id: String) -> bool:
+	return theme_id == "brew_pub_joe" or theme_id == "one_nation_one_flag"
+
+
 func _is_printed_theme(theme_id: String) -> bool:
-	return theme_id == "karrots" or theme_id == "brew_pub_joe"
+	return theme_id == "karrots" or theme_id == "brew_pub_joe" or theme_id == "one_nation_one_flag"
 
 
 func _printed_cover_material(theme: TicketThemeData) -> StandardMaterial3D:
@@ -415,7 +422,7 @@ func _printed_cover_material(theme: TicketThemeData) -> StandardMaterial3D:
 	_chute_print_mats[theme.theme_id] = chute_mat
 
 	var vp: SubViewport = SubViewport.new()
-	vp.size = BrewPubJoePrint.BASE_SIZE * 2 if theme.theme_id == "brew_pub_joe" else Vector2i(1024, 1664)
+	vp.size = BrewPubJoePrint.BASE_SIZE * 2 if _is_slim_theme(theme.theme_id) else Vector2i(1024, 1664)
 	vp.transparent_bg = false
 	vp.disable_3d = true
 	vp.gui_disable_input = true
@@ -423,11 +430,13 @@ func _printed_cover_material(theme: TicketThemeData) -> StandardMaterial3D:
 	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
 	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	var sample: TicketData = TicketData.new(1, theme.theme_id, theme.price)
-	var plate: Control = (
-		BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, sample, theme)
-		if theme.theme_id == "brew_pub_joe"
-		else KarrotsPrint.new(KarrotsPrint.Plate.COVER, sample, theme)
-	)
+	var plate: Control
+	if theme.theme_id == "brew_pub_joe":
+		plate = BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, sample, theme)
+	elif theme.theme_id == "one_nation_one_flag":
+		plate = OneNationPrint.new(OneNationPrint.Plate.COVER, sample, theme)
+	else:
+		plate = KarrotsPrint.new(KarrotsPrint.Plate.COVER, sample, theme)
 	plate.position = Vector2.ZERO
 	plate.size = Vector2(vp.size)
 	vp.add_child(plate)
@@ -475,6 +484,10 @@ func _make_stack_edge_material(theme: TicketThemeData) -> StandardMaterial3D:
 			edge_a = Color("#dfa11c")
 			edge_b = Color("#f4d13e")
 			core = Color("#f4edd6")
+		"one_nation_one_flag":
+			edge_a = Color("#cc1a21")
+			edge_b = Color("#e03382")
+			core = Color("#f2eff2")
 		_:
 			edge_a = Color("#7444b8")
 			edge_b = Color("#a86be6")
@@ -997,7 +1010,7 @@ func _eject(index: int, count: int, col_index: int, visual_remaining: int) -> vo
 func _make_ejected_ticket(col_index: int) -> Node3D:
 	var theme_id: String = _themes[col_index].theme_id
 	if _chute_print_mats.has(theme_id):
-		var is_slim: bool = theme_id == "brew_pub_joe"
+		var is_slim: bool = _is_slim_theme(theme_id)
 		var card_w: float = 0.112 if is_slim else 0.132
 		var card_h: float = 0.224 if is_slim else 0.214
 		var ticket: MeshInstance3D = _box(self, Vector3.ZERO, Vector3(card_w, 0.003, card_h), _paper, 0)

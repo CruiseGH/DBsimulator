@@ -7,6 +7,7 @@ signal flip_changed(showing_front: bool)
 
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
+const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
 const PAPER_SHADER: Shader = preload("res://assets/shaders/ticket_paper.gdshader")
 const TICKET_WIDTH: float = 0.090
 const TICKET_HEIGHT: float = 0.130
@@ -43,6 +44,13 @@ const SYMBOL_LABELS: Dictionary = {
 	"beer_barrel": "橡木酒桶",
 	"bottle_cap": "啤酒瓶盖",
 	"red_star": "红星三连",
+	"flag_500": "星条头奖",
+	"last_sale_500": "压轴大奖",
+	"eagle_200": "白头鹰奖",
+	"liberty_100": "自由钟奖",
+	"progressive_100": "累积奖池",
+	"star_20": "星徽奖",
+	"stripe_10": "幸运奖",
 	"crown": "皇冠",
 	"diamond": "钻石",
 	"ruby": "红宝石",
@@ -53,7 +61,7 @@ const SYMBOL_LABELS: Dictionary = {
 const THEME_SUBTITLES: Dictionary = {
 	"karrots": "KARROTS",
 	"brew_pub_joe": "BREW PUB JOE",
-	"royal_five": "ROYAL FIVE",
+	"one_nation_one_flag": "ONE NATION, ONE FLAG",
 }
 
 static var _shared_face: PlaneMesh
@@ -79,6 +87,7 @@ var _front_mat: ShaderMaterial
 var _edge_mat: ShaderMaterial
 var _karrots: bool = false
 var _brew_pub_joe: bool = false
+var _one_nation: bool = false
 var _card_size: Vector2 = Vector2(TICKET_WIDTH, TICKET_HEIGHT)
 var _face_tex_size: Vector2i = FACE_TEX_SIZE
 var _strips_root: Node3D
@@ -96,7 +105,7 @@ func _ready() -> void:
 
 
 static func get_ticket_dimensions(theme_id: String) -> Vector2:
-	if theme_id == "brew_pub_joe":
+	if theme_id == "brew_pub_joe" or theme_id == "one_nation_one_flag":
 		return Vector2(BREW_TICKET_WIDTH, BREW_TICKET_HEIGHT)
 	return Vector2(TICKET_WIDTH, TICKET_HEIGHT)
 
@@ -112,10 +121,11 @@ func setup(data: TicketData, theme: TicketThemeData) -> void:
 	theme_data = theme
 	_karrots = theme.theme_id == "karrots" and data.windows.size() == 1
 	_brew_pub_joe = theme.theme_id == "brew_pub_joe" and data.windows.size() == BrewPubJoePrint.WINDOW_COUNT
+	_one_nation = theme.theme_id == "one_nation_one_flag" and data.windows.size() == 1
 	_card_size = get_ticket_dimensions(theme.theme_id)
-	_face_tex_size = BrewPubJoePrint.BASE_SIZE if _brew_pub_joe else FACE_TEX_SIZE
+	_face_tex_size = BrewPubJoePrint.BASE_SIZE if (_brew_pub_joe or _one_nation) else FACE_TEX_SIZE
 	_apply_card_geometry()
-	_back_mat.set_shader_parameter("single_window", _karrots)
+	_back_mat.set_shader_parameter("single_window", _karrots or _one_nation)
 	_back_mat.set_shader_parameter("shade_progress", 0.0)
 	is_showing_front = false
 	_all_emitted = false
@@ -253,7 +263,7 @@ func _make_face_plane(width: float, height: float) -> PlaneMesh:
 
 
 func _apply_card_geometry() -> void:
-	if _brew_pub_joe:
+	if _brew_pub_joe or _one_nation:
 		if _brew_face == null:
 			_brew_face = _make_face_plane(BREW_TICKET_WIDTH, BREW_TICKET_HEIGHT)
 		if _brew_edge == null:
@@ -335,6 +345,10 @@ func _prepare_front_face() -> void:
 		var plate: Control = BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, ticket_data, theme_data)
 		_bake_canvas_to_material(plate, BrewPubJoePrint.BASE_SIZE * KARROTS_BAKE_SCALE, _front_mat, "", {})
 		return
+	if _one_nation:
+		var plate: Control = OneNationPrint.new(OneNationPrint.Plate.COVER, ticket_data, theme_data)
+		_bake_canvas_to_material(plate, OneNationPrint.BASE_SIZE * KARROTS_BAKE_SCALE, _front_mat, "", {})
+		return
 	var key: String = theme_data.theme_id
 	if _front_cache.has(key):
 		_apply_texture_to_face(_front_mat, _front_cache[key] as Texture2D)
@@ -354,6 +368,10 @@ func _prepare_back_face() -> void:
 		var plate: Control = BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, ticket_data, theme_data)
 		_bake_canvas_to_material(plate, BrewPubJoePrint.BASE_SIZE * KARROTS_BAKE_SCALE, _back_mat, "", {})
 		return
+	if _one_nation:
+		var plate: Control = OneNationPrint.new(OneNationPrint.Plate.RESULT, ticket_data, theme_data)
+		_bake_canvas_to_material(plate, OneNationPrint.BASE_SIZE * KARROTS_BAKE_SCALE, _back_mat, "", {})
+		return
 	var canvas: _BackFaceCanvas = _BackFaceCanvas.new(ticket_data, theme_data, _bold_font, _regular_font)
 	_bake_canvas_to_material(canvas, FACE_TEX_SIZE, _back_mat, "", {})
 
@@ -370,13 +388,13 @@ func _build_strips() -> void:
 	if _strip_cache.has(cache_key):
 		strip_tex = _strip_cache[cache_key] as Texture2D
 
-	var is_custom_print: bool = _karrots or _brew_pub_joe
+	var is_custom_print: bool = _karrots or _brew_pub_joe or _one_nation
 	var rects: Array[Rect2] = BrewPubJoePrint.get_window_rects() if _brew_pub_joe else get_window_rects(count)
 	var pad_x: float = 0.0 if is_custom_print else 10.0
 	var pad_y: float = 0.0 if is_custom_print else 5.0
 
 	for i: int in range(count):
-		var rect: Rect2 = KarrotsPrint.WINDOW if _karrots else rects[i]
+		var rect: Rect2 = KarrotsPrint.WINDOW if _karrots else (OneNationPrint.WINDOW if _one_nation else rects[i])
 		var strip_rect: Rect2 = Rect2(
 			rect.position.x - pad_x,
 			rect.position.y - pad_y,
@@ -398,7 +416,7 @@ func _build_strips() -> void:
 		)
 		strip.setup(i, local_size, strip_tex, is_custom_print)
 		_strips_root.add_child(strip)
-		if _karrots:
+		if _karrots or _one_nation:
 			strip.progress_changed.connect(_on_peel_progress)
 		strip.strip_opened.connect(_on_strip_opened)
 		_strips.append(strip)
@@ -409,6 +427,9 @@ func _build_strips() -> void:
 			_bake_strip_texture(plate, cache_key)
 		elif _brew_pub_joe:
 			var plate: Control = BrewPubJoePrint.new(BrewPubJoePrint.Plate.TAB, ticket_data, theme_data)
+			_bake_strip_texture(plate, cache_key)
+		elif _one_nation:
+			var plate: Control = OneNationPrint.new(OneNationPrint.Plate.TAB, ticket_data, theme_data)
 			_bake_strip_texture(plate, cache_key)
 		else:
 			_bake_strip_texture(_StripCoverCanvas.new(theme_data, _bold_font), cache_key)
@@ -441,6 +462,8 @@ func _bake_strip_texture(canvas: Control, cache_key: String) -> void:
 		target_size = KarrotsPrint.TAB_SIZE * KARROTS_BAKE_SCALE
 	elif _brew_pub_joe:
 		target_size = BrewPubJoePrint.TAB_SIZE * KARROTS_BAKE_SCALE
+	elif _one_nation:
+		target_size = OneNationPrint.TAB_SIZE * KARROTS_BAKE_SCALE
 	var vp: SubViewport = _create_baker_viewport(canvas, target_size)
 	var live_tex: ViewportTexture = vp.get_texture()
 	for strip: PullTabStrip in _strips:

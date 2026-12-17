@@ -160,7 +160,7 @@ func _build_machine() -> void:
 	_marquee()
 	_lane(-0.417, "KARROTS", "$1", "f37738")
 	_lane(0.0, "BREW PUB JOE", "$1", "f0b429")
-	_lane(0.417, "ROYAL FIVE", "$5", "b48aff")
+	_lane(0.417, "ONE NATION", "$1", "e03242")
 	_lower_panel()
 
 

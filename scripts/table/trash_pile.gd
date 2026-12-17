@@ -7,6 +7,7 @@ class_name TrashPile
 
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
+const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
 
 @export var max_trash_count: int = 80
 @export var freeze_still_seconds: float = 2.5
@@ -50,6 +51,7 @@ var _reveal_materials: Dictionary = {}
 var _cover_materials: Dictionary = {}
 var _karrots_reveal_variants: Array[StandardMaterial3D] = []
 var _brew_reveal_variants: Array[StandardMaterial3D] = []
+var _one_nation_reveal_variants: Array[StandardMaterial3D] = []
 
 var _edge_mesh: BoxMesh
 var _face_mesh: PlaneMesh
@@ -57,6 +59,7 @@ var _brew_edge_mesh: BoxMesh
 var _brew_face_mesh: PlaneMesh
 var _karrots_flap_mesh: BoxMesh
 var _brew_flap_mesh: BoxMesh
+var _one_nation_flap_mesh: BoxMesh
 var _strip_flap_mesh: BoxMesh
 var _edge_mat: StandardMaterial3D
 var _karrots_flap_mat: StandardMaterial3D
@@ -251,23 +254,23 @@ func _build_trash_rigidbody(ticket: TicketData) -> RigidBody3D:
 	body.collision_layer = 0
 	body.collision_mask = 1 | GUARD_COLLISION_LAYER
 
-	var is_brew: bool = ticket.theme_id == "brew_pub_joe"
+	var is_slim: bool = ticket.theme_id == "brew_pub_joe" or ticket.theme_id == "one_nation_one_flag"
 
 	var collider: CollisionShape3D = CollisionShape3D.new()
-	collider.shape = _brew_card_shape if is_brew else _card_shape
+	collider.shape = _brew_card_shape if is_slim else _card_shape
 	body.add_child(collider)
 
 	# 卡纸边缘厚度本体
 	var edge: MeshInstance3D = MeshInstance3D.new()
 	edge.name = "CardEdge"
-	edge.mesh = _brew_edge_mesh if is_brew else _edge_mesh
+	edge.mesh = _brew_edge_mesh if is_slim else _edge_mesh
 	edge.material_override = _edge_mat
 	body.add_child(edge)
 
 	# 顶面：真实已撕开的结果面（复用烘焙静态纹理，零 SubViewport）
 	var top_face: MeshInstance3D = MeshInstance3D.new()
 	top_face.name = "RevealFace"
-	top_face.mesh = _brew_face_mesh if is_brew else _face_mesh
+	top_face.mesh = _brew_face_mesh if is_slim else _face_mesh
 	top_face.material_override = _get_reveal_material(ticket.theme_id)
 	top_face.position = Vector3(0.0, CARD_VISUAL_THICKNESS * 0.5 + 0.00015, 0.0)
 	body.add_child(top_face)
@@ -275,7 +278,7 @@ func _build_trash_rigidbody(ticket: TicketData) -> RigidBody3D:
 	# 底面：真实封面印刷面（翻面落桌时同样呈现完整真票外观）
 	var bottom_face: MeshInstance3D = MeshInstance3D.new()
 	bottom_face.name = "CoverFace"
-	bottom_face.mesh = _brew_face_mesh if is_brew else _face_mesh
+	bottom_face.mesh = _brew_face_mesh if is_slim else _face_mesh
 	bottom_face.material_override = _get_cover_material(ticket.theme_id)
 	bottom_face.position = Vector3(0.0, -CARD_VISUAL_THICKNESS * 0.5 - 0.00015, 0.0)
 	bottom_face.rotation.z = PI
@@ -295,6 +298,20 @@ func _build_trash_rigidbody(ticket: TicketData) -> RigidBody3D:
 		flap.mesh = _karrots_flap_mesh
 		flap.material_override = _karrots_flap_mat
 		flap.position = Vector3(-0.025, 0.0, 0.0)
+		hinge.add_child(flap)
+	elif ticket.theme_id == "one_nation_one_flag":
+		# One Nation, One Flag 单窗从右向左撕开，细长 1:2 卡体左侧留下整页深灰反折拉片。
+		var hinge: Node3D = Node3D.new()
+		hinge.name = "TornFlapHinge"
+		hinge.position = Vector3(-BREW_TICKET_WIDTH * 0.42, CARD_VISUAL_THICKNESS * 0.5 + 0.0004, 0.001)
+		hinge.rotation = Vector3(0.0, randf_range(-0.04, 0.04), randf_range(-0.18, -0.05))
+		body.add_child(hinge)
+
+		var flap: MeshInstance3D = MeshInstance3D.new()
+		flap.name = "TornFlap"
+		flap.mesh = _one_nation_flap_mesh
+		flap.material_override = _karrots_flap_mat
+		flap.position = Vector3(-0.021, 0.0, 0.0)
 		hinge.add_child(flap)
 	elif ticket.theme_id == "brew_pub_joe":
 		# Brew Pub Joe 5 窗从右向左撕开，左侧边缘留出 5 条深灰反折拉片（1:2 细长卡体）。
@@ -424,6 +441,9 @@ func _init_shared_resources() -> void:
 	_brew_flap_mesh = BoxMesh.new()
 	_brew_flap_mesh.size = Vector3(0.038, 0.0006, 0.018)
 
+	_one_nation_flap_mesh = BoxMesh.new()
+	_one_nation_flap_mesh.size = Vector3(0.044, 0.0006, 0.114)
+
 	_strip_flap_mesh = BoxMesh.new()
 	_strip_flap_mesh.size = Vector3(0.018, 0.0006, 0.015)
 
@@ -462,6 +482,9 @@ func _init_shared_resources() -> void:
 		elif theme.theme_id == "brew_pub_joe":
 			for _v: int in range(KARROTS_VARIANT_COUNT):
 				_brew_reveal_variants.append(_make_paper_material(_create_fallback_reveal_texture(theme)))
+		elif theme.theme_id == "one_nation_one_flag":
+			for _v: int in range(KARROTS_VARIANT_COUNT):
+				_one_nation_reveal_variants.append(_make_paper_material(_create_fallback_reveal_texture(theme)))
 
 
 func _bake_realistic_templates() -> void:
@@ -494,6 +517,20 @@ func _bake_realistic_templates() -> void:
 				_bake_control_once(
 					BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, sample, theme),
 					_brew_reveal_variants[v],
+					BREW_BAKE_TEX_SIZE
+				)
+		elif theme_id == "one_nation_one_flag":
+			var cover_sample: TicketData = _make_sample_loser(theme, 303)
+			_bake_control_once(
+				OneNationPrint.new(OneNationPrint.Plate.COVER, cover_sample, theme),
+				_cover_materials[theme_id] as StandardMaterial3D,
+				BREW_BAKE_TEX_SIZE
+			)
+			for v: int in range(_one_nation_reveal_variants.size()):
+				var sample: TicketData = _make_sample_loser(theme, 521 + v * 89)
+				_bake_control_once(
+					OneNationPrint.new(OneNationPrint.Plate.RESULT, sample, theme),
+					_one_nation_reveal_variants[v],
 					BREW_BAKE_TEX_SIZE
 				)
 		else:
@@ -570,9 +607,9 @@ func _create_fallback_reveal_texture(theme: TicketThemeData) -> ImageTexture:
 	var w: int = 64
 	var h: int = 96
 	var img: Image = Image.create(w, h, false, Image.FORMAT_RGB8)
-	if theme.theme_id == "karrots" or theme.theme_id == "brew_pub_joe":
+	if theme.theme_id == "karrots" or theme.theme_id == "brew_pub_joe" or theme.theme_id == "one_nation_one_flag":
 		img.fill(Color("#ecebe6"))
-		var rows: int = 5 if theme.theme_id == "brew_pub_joe" else 3
+		var rows: int = 5 if (theme.theme_id == "brew_pub_joe" or theme.theme_id == "one_nation_one_flag") else 3
 		for row: int in range(rows):
 			var y: int = 12 + row * (74 / rows)
 			img.fill_rect(Rect2i(14, y, 36, 9), Color("#2a2930"))
@@ -603,6 +640,10 @@ func _get_reveal_material(theme_id: String) -> StandardMaterial3D:
 		return mat
 	if theme_id == "brew_pub_joe" and not _brew_reveal_variants.is_empty():
 		var mat: StandardMaterial3D = _brew_reveal_variants[_variant_cursor % _brew_reveal_variants.size()]
+		_variant_cursor += 1
+		return mat
+	if theme_id == "one_nation_one_flag" and not _one_nation_reveal_variants.is_empty():
+		var mat: StandardMaterial3D = _one_nation_reveal_variants[_variant_cursor % _one_nation_reveal_variants.size()]
 		_variant_cursor += 1
 		return mat
 	if _reveal_materials.has(theme_id):

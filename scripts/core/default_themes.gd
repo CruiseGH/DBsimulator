@@ -5,7 +5,7 @@ static func create_all() -> Array[TicketThemeData]:
 	var themes: Array[TicketThemeData] = []
 	themes.append(create_karrots())
 	themes.append(create_brew_pub_joe())
-	themes.append(create_royal_five())
+	themes.append(create_one_nation_one_flag())
 	return themes
 
 static func create_karrots() -> TicketThemeData:
@@ -60,23 +60,35 @@ static func create_brew_pub_joe() -> TicketThemeData:
 	]
 	return theme
 
-static func create_royal_five() -> TicketThemeData:
+static func create_one_nation_one_flag() -> TicketThemeData:
 	var theme: TicketThemeData = TicketThemeData.new()
-	theme.theme_id = "royal_five"
-	theme.display_name = "至尊五连"
-	theme.price = 5
-	# 保持各档奖金不变，提高中小奖张数（44/200 = 22.00%，理论 RTP 95.00%）。
-	theme.total_tickets = 200
-	theme.window_count = 5
-	theme.primary_color = Color("#512b75")
-	theme.accent_color = Color("#f0c84b")
-	theme.symbols = ["crown", "diamond", "ruby", "scepter", "star"]
+	theme.theme_id = "one_nation_one_flag"
+	theme.display_name = "一国一旗"
+	theme.price = 1
+	# 还原原版 One Nation, One Flag（Lancaster Bingo / Capital Game Mfg. Form 1T04，6600 CT LS）
+	# 6600 张（33 摞 × 200 张）单窗拉片规格与 $500/$200/$100/$20/$10 + Last Sale + Progressive 档位，
+	# 提高 $20/$10 中奖张数使理论 RTP 精准对齐 95.00%（306/6600 = 4.64%）。
+	theme.total_tickets = 6600
+	theme.window_count = 1
+	theme.primary_color = Color("#cc1a21")
+	theme.accent_color = Color("#163578")
+	theme.symbols = [
+		"flag_500",
+		"last_sale_500",
+		"eagle_200",
+		"liberty_100",
+		"progressive_100",
+		"star_20",
+		"stripe_10",
+	]
 	theme.prize_tiers = [
-		_tier(500, 1, "crown", true),
-		_tier(100, 1, "diamond"),
-		_tier(50, 2, "ruby"),
-		_tier(10, 10, "scepter"),
-		_tier(5, 30, "star"),
+		_tier(500, 3, "flag_500", true, "$500 星条头奖"),
+		_tier(500, 1, "last_sale_500", true, "$500 压轴大奖"),
+		_tier(200, 2, "eagle_200", true, "$200 白头鹰奖"),
+		_tier(100, 2, "liberty_100", false, "$100 自由钟奖"),
+		_tier(100, 1, "progressive_100", false, "$100 累积奖池"),
+		_tier(20, 60, "star_20", false, "$20 星徽奖"),
+		_tier(10, 237, "stripe_10", false, "$10 幸运奖"),
 	]
 	return theme
 

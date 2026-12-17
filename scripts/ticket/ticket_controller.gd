@@ -3,6 +3,7 @@ class_name TicketController
 
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
+const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
 const TICKET_SCENE: PackedScene = preload("res://scenes/ticket_3d.tscn")
 
 const CLOSEUP_DISTANCE: float = 0.204
@@ -606,20 +607,23 @@ func _ensure_deck_print_material(theme_id: String) -> StandardMaterial3D:
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_deck_print_mats[theme_id] = mat
 
+	var is_slim: bool = theme_id == "brew_pub_joe" or theme_id == "one_nation_one_flag"
 	var viewport: SubViewport = SubViewport.new()
 	viewport.size = (
 		BrewPubJoePrint.BASE_SIZE * Ticket3D.KARROTS_BAKE_SCALE
-		if theme_id == "brew_pub_joe"
+		if is_slim
 		else Ticket3D.FACE_TEX_SIZE * Ticket3D.KARROTS_BAKE_SCALE
 	)
 	viewport.disable_3d = true
 	viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-	var plate: Control = (
-		BrewPubJoePrint.new(BrewPubJoePrint.Plate.DECK, null, null)
-		if theme_id == "brew_pub_joe"
-		else KarrotsPrint.new(KarrotsPrint.Plate.DECK, null, null)
-	)
+	var plate: Control
+	if theme_id == "brew_pub_joe":
+		plate = BrewPubJoePrint.new(BrewPubJoePrint.Plate.DECK, null, null)
+	elif theme_id == "one_nation_one_flag":
+		plate = OneNationPrint.new(OneNationPrint.Plate.DECK, null, null)
+	else:
+		plate = KarrotsPrint.new(KarrotsPrint.Plate.DECK, null, null)
 	plate.size = Vector2(viewport.size)
 	viewport.add_child(plate)
 	add_child(viewport)
@@ -677,13 +681,14 @@ func _rebuild_deck_visuals() -> void:
 		var card: MeshInstance3D = _deck_cards[i]
 		var jitter_x: float = sin(float(i) * 2.1) * 0.0025
 		var jitter_z: float = cos(float(i) * 1.7) * 0.0025
-		card.mesh = _brew_deck_mesh if data.theme_id == "brew_pub_joe" else _deck_mesh
+		var is_slim_card: bool = data.theme_id == "brew_pub_joe" or data.theme_id == "one_nation_one_flag"
+		card.mesh = _brew_deck_mesh if is_slim_card else _deck_mesh
 		card.position = Vector3(jitter_x, float(i) * Ticket3D.TICKET_THICKNESS + HALF_CARD, jitter_z)
 		card.rotation = Vector3(0.0, sin(float(i) * 1.3) * 0.06, 0.0)
 		card.material_override = _get_deck_material(data.theme_id)
 
 	var top_theme: String = GameState.unopened_tickets[0].theme_id if count > 0 else ""
-	var show_print: bool = top_theme == "karrots" or top_theme == "brew_pub_joe"
+	var show_print: bool = top_theme == "karrots" or top_theme == "brew_pub_joe" or top_theme == "one_nation_one_flag"
 	if show_print:
 		_ensure_deck_print_mesh()
 		var plane: PlaneMesh = _deck_print.mesh as PlaneMesh
@@ -737,7 +742,7 @@ func _init_themes() -> void:
 		_themes_by_id[theme.theme_id] = theme
 		var mat: StandardMaterial3D = StandardMaterial3D.new()
 		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		var is_stock_back: bool = theme.theme_id == "karrots" or theme.theme_id == "brew_pub_joe"
+		var is_stock_back: bool = theme.theme_id == "karrots" or theme.theme_id == "brew_pub_joe" or theme.theme_id == "one_nation_one_flag"
 		mat.albedo_color = Color("#eeeae0") if is_stock_back else theme.primary_color.lerp(Color("#d8ccb2"), 0.22).darkened(0.08)
 		mat.roughness = 0.90
 		_deck_materials[theme.theme_id] = mat
