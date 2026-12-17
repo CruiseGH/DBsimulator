@@ -159,7 +159,7 @@ func _build_machine() -> void:
 	_box(_machine, Vector3(0, 1.29, 0.366), Vector3(1.337, 1.385, 0.038), _ink, 0.014)
 	_marquee()
 	_lane(-0.417, "KARROTS", "$1", "f37738")
-	_lane(0.0, "GOLD RUSH", "$2", "ffc247")
+	_lane(0.0, "BREW PUB JOE", "$1", "f0b429")
 	_lane(0.417, "ROYAL FIVE", "$5", "b48aff")
 	_lower_panel()
 

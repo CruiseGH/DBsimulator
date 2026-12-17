@@ -1,6 +1,6 @@
 extends RefCounted
 
-## BV1K9nm6NEtr at 29.513, 22.127, 38.690 and 49.147 seconds.
+## BV15uHE6vEDT at 98.512, 199.092, 243.951 and 279.261 seconds.
 ## Four 240 ms mono PCM clips, 115 Hz rumble filter, edge fades and gain matching.
 ## Packaged as a Godot resource so playback requires no video, decoder or WAV files.
 const BANK: AudioStreamWAV = preload("res://assets/audio/paper_rips.res")
@@ -8,7 +8,7 @@ const VARIANT_COUNT: int = 4
 const BYTES_PER_FRAME: int = 2
 # Isolate a different perforation from each take for incremental dragging.
 const TEETH_MS: Array[Vector2i] = [
-	Vector2i(4, 34), Vector2i(7, 35), Vector2i(25, 53), Vector2i(25, 66)
+	Vector2i(139, 167), Vector2i(57, 85), Vector2i(136, 168), Vector2i(137, 165)
 ]
 
 

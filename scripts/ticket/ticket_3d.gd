@@ -6,9 +6,12 @@ signal all_windows_opened(data: TicketData)
 signal flip_changed(showing_front: bool)
 
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
+const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const PAPER_SHADER: Shader = preload("res://assets/shaders/ticket_paper.gdshader")
 const TICKET_WIDTH: float = 0.090
 const TICKET_HEIGHT: float = 0.130
+const BREW_TICKET_WIDTH: float = 0.070
+const BREW_TICKET_HEIGHT: float = 0.140
 const TICKET_THICKNESS: float = 0.0014
 const BOW: float = 0.0028
 const LIP: float = 0.00018
@@ -32,6 +35,14 @@ const SYMBOL_LABELS: Dictionary = {
 	"gem": "宝石",
 	"mine_cart": "矿车",
 	"lantern": "矿灯",
+	"multi_550": "满杯大奖",
+	"multi_450": "豪饮大奖",
+	"multi_350": "畅饮大奖",
+	"multi_250": "双倍畅饮",
+	"beer_mug": "啤酒大杯",
+	"beer_barrel": "橡木酒桶",
+	"bottle_cap": "啤酒瓶盖",
+	"red_star": "红星三连",
 	"crown": "皇冠",
 	"diamond": "钻石",
 	"ruby": "红宝石",
@@ -41,12 +52,14 @@ const SYMBOL_LABELS: Dictionary = {
 
 const THEME_SUBTITLES: Dictionary = {
 	"karrots": "KARROTS",
-	"gold_rush": "GOLD RUSH",
+	"brew_pub_joe": "BREW PUB JOE",
 	"royal_five": "ROYAL FIVE",
 }
 
 static var _shared_face: PlaneMesh
 static var _shared_edge: ArrayMesh
+static var _brew_face: PlaneMesh
+static var _brew_edge: ArrayMesh
 static var _front_cache: Dictionary = {}
 static var _strip_cache: Dictionary = {}
 static var _bold_font: SystemFont
@@ -65,6 +78,9 @@ var _back_mat: ShaderMaterial
 var _front_mat: ShaderMaterial
 var _edge_mat: ShaderMaterial
 var _karrots: bool = false
+var _brew_pub_joe: bool = false
+var _card_size: Vector2 = Vector2(TICKET_WIDTH, TICKET_HEIGHT)
+var _face_tex_size: Vector2i = FACE_TEX_SIZE
 var _strips_root: Node3D
 var _strips: Array[PullTabStrip] = []
 var _flip_tween: Tween
@@ -79,6 +95,12 @@ func _ready() -> void:
 		_build_card_shell()
 
 
+static func get_ticket_dimensions(theme_id: String) -> Vector2:
+	if theme_id == "brew_pub_joe":
+		return Vector2(BREW_TICKET_WIDTH, BREW_TICKET_HEIGHT)
+	return Vector2(TICKET_WIDTH, TICKET_HEIGHT)
+
+
 func setup(data: TicketData, theme: TicketThemeData) -> void:
 	_ensure_fonts()
 	if _card_pivot == null:
@@ -89,6 +111,10 @@ func setup(data: TicketData, theme: TicketThemeData) -> void:
 	ticket_data = data
 	theme_data = theme
 	_karrots = theme.theme_id == "karrots" and data.windows.size() == 1
+	_brew_pub_joe = theme.theme_id == "brew_pub_joe" and data.windows.size() == BrewPubJoePrint.WINDOW_COUNT
+	_card_size = get_ticket_dimensions(theme.theme_id)
+	_face_tex_size = BrewPubJoePrint.BASE_SIZE if _brew_pub_joe else FACE_TEX_SIZE
+	_apply_card_geometry()
 	_back_mat.set_shader_parameter("single_window", _karrots)
 	_back_mat.set_shader_parameter("shade_progress", 0.0)
 	is_showing_front = false
@@ -185,17 +211,13 @@ func _build_card_shell() -> void:
 	_body_mesh = MeshInstance3D.new()
 	_body_mesh.name = "CardBody"
 	if _shared_edge == null:
-		_shared_edge = _paper_edge()
+		_shared_edge = _paper_edge(TICKET_WIDTH, TICKET_HEIGHT)
 	_body_mesh.mesh = _shared_edge
 	_body_mesh.material_override = _edge_mat
 	_card_pivot.add_child(_body_mesh)
 
 	if _shared_face == null:
-		_shared_face = PlaneMesh.new()
-		_shared_face.orientation = PlaneMesh.FACE_Z
-		_shared_face.size = Vector2(TICKET_WIDTH, TICKET_HEIGHT)
-		_shared_face.subdivide_depth = 31
-		_shared_face.subdivide_width = 3
+		_shared_face = _make_face_plane(TICKET_WIDTH, TICKET_HEIGHT)
 
 	# Local +Z is the tear/reveal side (default facing camera).
 	_back_mat = _make_face_material()
@@ -221,11 +243,35 @@ func _build_card_shell() -> void:
 	_card_pivot.add_child(_strips_root)
 
 
-func _paper_edge() -> ArrayMesh:
+func _make_face_plane(width: float, height: float) -> PlaneMesh:
+	var plane: PlaneMesh = PlaneMesh.new()
+	plane.orientation = PlaneMesh.FACE_Z
+	plane.size = Vector2(width, height)
+	plane.subdivide_depth = 31
+	plane.subdivide_width = 3
+	return plane
+
+
+func _apply_card_geometry() -> void:
+	if _brew_pub_joe:
+		if _brew_face == null:
+			_brew_face = _make_face_plane(BREW_TICKET_WIDTH, BREW_TICKET_HEIGHT)
+		if _brew_edge == null:
+			_brew_edge = _paper_edge(BREW_TICKET_WIDTH, BREW_TICKET_HEIGHT)
+		_body_mesh.mesh = _brew_edge
+		_back_face.mesh = _brew_face
+		_front_face.mesh = _brew_face
+	else:
+		_body_mesh.mesh = _shared_edge
+		_back_face.mesh = _shared_face
+		_front_face.mesh = _shared_face
+
+
+func _paper_edge(width: float, height: float) -> ArrayMesh:
 	var tool: SurfaceTool = SurfaceTool.new()
 	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var hw: float = TICKET_WIDTH * 0.5
-	var hh: float = TICKET_HEIGHT * 0.5
+	var hw: float = width * 0.5
+	var hh: float = height * 0.5
 	var corners: Array[Vector2] = [Vector2(-hw,hh), Vector2(hw,hh), Vector2(hw,-hh), Vector2(-hw,-hh)]
 	var offset: int = 0
 	for i: int in range(4):
@@ -285,6 +331,10 @@ func _prepare_front_face() -> void:
 		var plate: Control = KarrotsPrint.new(KarrotsPrint.Plate.COVER, ticket_data, theme_data)
 		_bake_canvas_to_material(plate, FACE_TEX_SIZE * KARROTS_BAKE_SCALE, _front_mat, "", {})
 		return
+	if _brew_pub_joe:
+		var plate: Control = BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, ticket_data, theme_data)
+		_bake_canvas_to_material(plate, BrewPubJoePrint.BASE_SIZE * KARROTS_BAKE_SCALE, _front_mat, "", {})
+		return
 	var key: String = theme_data.theme_id
 	if _front_cache.has(key):
 		_apply_texture_to_face(_front_mat, _front_cache[key] as Texture2D)
@@ -299,6 +349,10 @@ func _prepare_back_face() -> void:
 	if _karrots:
 		var plate: Control = KarrotsPrint.new(KarrotsPrint.Plate.RESULT, ticket_data, theme_data)
 		_bake_canvas_to_material(plate, FACE_TEX_SIZE * KARROTS_BAKE_SCALE, _back_mat, "", {})
+		return
+	if _brew_pub_joe:
+		var plate: Control = BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, ticket_data, theme_data)
+		_bake_canvas_to_material(plate, BrewPubJoePrint.BASE_SIZE * KARROTS_BAKE_SCALE, _back_mat, "", {})
 		return
 	var canvas: _BackFaceCanvas = _BackFaceCanvas.new(ticket_data, theme_data, _bold_font, _regular_font)
 	_bake_canvas_to_material(canvas, FACE_TEX_SIZE, _back_mat, "", {})
@@ -316,9 +370,10 @@ func _build_strips() -> void:
 	if _strip_cache.has(cache_key):
 		strip_tex = _strip_cache[cache_key] as Texture2D
 
-	var rects: Array[Rect2] = get_window_rects(count)
-	var pad_x: float = 0.0 if _karrots else 10.0
-	var pad_y: float = 0.0 if _karrots else 5.0
+	var is_custom_print: bool = _karrots or _brew_pub_joe
+	var rects: Array[Rect2] = BrewPubJoePrint.get_window_rects() if _brew_pub_joe else get_window_rects(count)
+	var pad_x: float = 0.0 if is_custom_print else 10.0
+	var pad_y: float = 0.0 if is_custom_print else 5.0
 
 	for i: int in range(count):
 		var rect: Rect2 = KarrotsPrint.WINDOW if _karrots else rects[i]
@@ -330,8 +385,8 @@ func _build_strips() -> void:
 		)
 		var local_pos: Vector2 = _px_center_to_local(strip_rect)
 		var local_size: Vector2 = Vector2(
-			(strip_rect.size.x / float(FACE_TEX_SIZE.x)) * TICKET_WIDTH,
-			(strip_rect.size.y / float(FACE_TEX_SIZE.y)) * TICKET_HEIGHT
+			(strip_rect.size.x / float(_face_tex_size.x)) * _card_size.x,
+			(strip_rect.size.y / float(_face_tex_size.y)) * _card_size.y
 		)
 
 		var strip: PullTabStrip = PullTabStrip.new()
@@ -341,7 +396,7 @@ func _build_strips() -> void:
 			local_pos.y,
 			TICKET_THICKNESS * 0.5 + LIP
 		)
-		strip.setup(i, local_size, strip_tex, _karrots)
+		strip.setup(i, local_size, strip_tex, is_custom_print)
 		_strips_root.add_child(strip)
 		if _karrots:
 			strip.progress_changed.connect(_on_peel_progress)
@@ -351,6 +406,9 @@ func _build_strips() -> void:
 	if strip_tex == null:
 		if _karrots:
 			var plate: Control = KarrotsPrint.new(KarrotsPrint.Plate.TAB, ticket_data, theme_data)
+			_bake_strip_texture(plate, cache_key)
+		elif _brew_pub_joe:
+			var plate: Control = BrewPubJoePrint.new(BrewPubJoePrint.Plate.TAB, ticket_data, theme_data)
 			_bake_strip_texture(plate, cache_key)
 		else:
 			_bake_strip_texture(_StripCoverCanvas.new(theme_data, _bold_font), cache_key)
@@ -378,7 +436,11 @@ func _bake_canvas_to_material(
 
 
 func _bake_strip_texture(canvas: Control, cache_key: String) -> void:
-	var target_size: Vector2i = KarrotsPrint.TAB_SIZE * KARROTS_BAKE_SCALE if _karrots else STRIP_TEX_SIZE
+	var target_size: Vector2i = STRIP_TEX_SIZE
+	if _karrots:
+		target_size = KarrotsPrint.TAB_SIZE * KARROTS_BAKE_SCALE
+	elif _brew_pub_joe:
+		target_size = BrewPubJoePrint.TAB_SIZE * KARROTS_BAKE_SCALE
 	var vp: SubViewport = _create_baker_viewport(canvas, target_size)
 	var live_tex: ViewportTexture = vp.get_texture()
 	for strip: PullTabStrip in _strips:
@@ -463,8 +525,8 @@ func _px_center_to_local(rect: Rect2) -> Vector2:
 	var cx: float = rect.position.x + rect.size.x * 0.5
 	var cy: float = rect.position.y + rect.size.y * 0.5
 	return Vector2(
-		(cx / float(FACE_TEX_SIZE.x) - 0.5) * TICKET_WIDTH,
-		(0.5 - cy / float(FACE_TEX_SIZE.y)) * TICKET_HEIGHT
+		(cx / float(_face_tex_size.x) - 0.5) * _card_size.x,
+		(0.5 - cy / float(_face_tex_size.y)) * _card_size.y
 	)
 
 

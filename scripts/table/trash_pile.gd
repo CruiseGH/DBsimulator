@@ -6,12 +6,15 @@ class_name TrashPile
 ## 静止 2.5 秒后冻结为静态刚体，超过上限自动回收最早废票，零常驻 SubViewport。
 
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
+const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 
 @export var max_trash_count: int = 80
 @export var freeze_still_seconds: float = 2.5
 
 const TICKET_WIDTH: float = 0.090
 const TICKET_HEIGHT: float = 0.130
+const BREW_TICKET_WIDTH: float = 0.070
+const BREW_TICKET_HEIGHT: float = 0.140
 const CARD_VISUAL_THICKNESS: float = 0.0020
 const CARD_COLLIDER_THICKNESS: float = 0.0045
 const MIN_CARD_Y: float = 0.0016
@@ -26,6 +29,7 @@ const HAND_CLEAR_SECONDS: float = 0.09
 const TABLE_HALF_W: float = 0.75
 const TABLE_HALF_D: float = 0.46
 const BAKE_TEX_SIZE: Vector2i = Vector2i(256, 416)
+const BREW_BAKE_TEX_SIZE: Vector2i = Vector2i(256, 512)
 const KARROTS_VARIANT_COUNT: int = 3
 
 
@@ -45,15 +49,20 @@ var _themes_by_id: Dictionary = {}
 var _reveal_materials: Dictionary = {}
 var _cover_materials: Dictionary = {}
 var _karrots_reveal_variants: Array[StandardMaterial3D] = []
+var _brew_reveal_variants: Array[StandardMaterial3D] = []
 
 var _edge_mesh: BoxMesh
 var _face_mesh: PlaneMesh
+var _brew_edge_mesh: BoxMesh
+var _brew_face_mesh: PlaneMesh
 var _karrots_flap_mesh: BoxMesh
+var _brew_flap_mesh: BoxMesh
 var _strip_flap_mesh: BoxMesh
 var _edge_mat: StandardMaterial3D
 var _karrots_flap_mat: StandardMaterial3D
 var _strip_flap_mat: StandardMaterial3D
 var _card_shape: BoxShape3D
+var _brew_card_shape: BoxShape3D
 var _physics_mat: PhysicsMaterial
 
 var _default_spawn_transform: Transform3D = Transform3D.IDENTITY
@@ -242,21 +251,23 @@ func _build_trash_rigidbody(ticket: TicketData) -> RigidBody3D:
 	body.collision_layer = 0
 	body.collision_mask = 1 | GUARD_COLLISION_LAYER
 
+	var is_brew: bool = ticket.theme_id == "brew_pub_joe"
+
 	var collider: CollisionShape3D = CollisionShape3D.new()
-	collider.shape = _card_shape
+	collider.shape = _brew_card_shape if is_brew else _card_shape
 	body.add_child(collider)
 
 	# 卡纸边缘厚度本体
 	var edge: MeshInstance3D = MeshInstance3D.new()
 	edge.name = "CardEdge"
-	edge.mesh = _edge_mesh
+	edge.mesh = _brew_edge_mesh if is_brew else _edge_mesh
 	edge.material_override = _edge_mat
 	body.add_child(edge)
 
 	# 顶面：真实已撕开的结果面（复用烘焙静态纹理，零 SubViewport）
 	var top_face: MeshInstance3D = MeshInstance3D.new()
 	top_face.name = "RevealFace"
-	top_face.mesh = _face_mesh
+	top_face.mesh = _brew_face_mesh if is_brew else _face_mesh
 	top_face.material_override = _get_reveal_material(ticket.theme_id)
 	top_face.position = Vector3(0.0, CARD_VISUAL_THICKNESS * 0.5 + 0.00015, 0.0)
 	body.add_child(top_face)
@@ -264,7 +275,7 @@ func _build_trash_rigidbody(ticket: TicketData) -> RigidBody3D:
 	# 底面：真实封面印刷面（翻面落桌时同样呈现完整真票外观）
 	var bottom_face: MeshInstance3D = MeshInstance3D.new()
 	bottom_face.name = "CoverFace"
-	bottom_face.mesh = _face_mesh
+	bottom_face.mesh = _brew_face_mesh if is_brew else _face_mesh
 	bottom_face.material_override = _get_cover_material(ticket.theme_id)
 	bottom_face.position = Vector3(0.0, -CARD_VISUAL_THICKNESS * 0.5 - 0.00015, 0.0)
 	bottom_face.rotation.z = PI
@@ -285,8 +296,24 @@ func _build_trash_rigidbody(ticket: TicketData) -> RigidBody3D:
 		flap.material_override = _karrots_flap_mat
 		flap.position = Vector3(-0.025, 0.0, 0.0)
 		hinge.add_child(flap)
+	elif ticket.theme_id == "brew_pub_joe":
+		# Brew Pub Joe 5 窗从右向左撕开，左侧边缘留出 5 条深灰反折拉片（1:2 细长卡体）。
+		for idx: int in range(BrewPubJoePrint.WINDOW_COUNT):
+			var z_off: float = (float(idx) - 2.0) * 0.0244
+			var hinge: Node3D = Node3D.new()
+			hinge.name = "TornFlapHinge_%d" % idx
+			hinge.position = Vector3(-BREW_TICKET_WIDTH * 0.42, CARD_VISUAL_THICKNESS * 0.5 + 0.0005, z_off)
+			hinge.rotation = Vector3(randf_range(-0.06, 0.06), randf_range(-0.08, 0.08), randf_range(-0.34, -0.10))
+			body.add_child(hinge)
+
+			var flap: MeshInstance3D = MeshInstance3D.new()
+			flap.name = "TornFlap_%d" % idx
+			flap.mesh = _brew_flap_mesh
+			flap.material_override = _karrots_flap_mat
+			flap.position = Vector3(-0.019, 0.0, 0.0)
+			hinge.add_child(flap)
 	else:
-		# 多窗票（Gold Rush / Royal Five）从左向右撕开，在右侧留出多条微翘纸条
+		# 其他多窗票（Royal Five）从左向右撕开，在右侧留出多条微翘纸条
 		var count: int = clampi(ticket.windows.size(), 1, 5)
 		var visible_flaps: int = mini(count, 3)
 		for idx: int in range(visible_flaps):
@@ -385,8 +412,17 @@ func _init_shared_resources() -> void:
 	_face_mesh = PlaneMesh.new()
 	_face_mesh.size = Vector2(TICKET_WIDTH, TICKET_HEIGHT)
 
+	_brew_edge_mesh = BoxMesh.new()
+	_brew_edge_mesh.size = Vector3(BREW_TICKET_WIDTH, CARD_VISUAL_THICKNESS, BREW_TICKET_HEIGHT)
+
+	_brew_face_mesh = PlaneMesh.new()
+	_brew_face_mesh.size = Vector2(BREW_TICKET_WIDTH, BREW_TICKET_HEIGHT)
+
 	_karrots_flap_mesh = BoxMesh.new()
 	_karrots_flap_mesh.size = Vector3(0.052, 0.0006, 0.098)
+
+	_brew_flap_mesh = BoxMesh.new()
+	_brew_flap_mesh.size = Vector3(0.038, 0.0006, 0.018)
 
 	_strip_flap_mesh = BoxMesh.new()
 	_strip_flap_mesh.size = Vector3(0.018, 0.0006, 0.015)
@@ -408,6 +444,10 @@ func _init_shared_resources() -> void:
 	_card_shape.size = Vector3(TICKET_WIDTH, CARD_COLLIDER_THICKNESS, TICKET_HEIGHT)
 	_card_shape.margin = 0.001
 
+	_brew_card_shape = BoxShape3D.new()
+	_brew_card_shape.size = Vector3(BREW_TICKET_WIDTH, CARD_COLLIDER_THICKNESS, BREW_TICKET_HEIGHT)
+	_brew_card_shape.margin = 0.001
+
 	_physics_mat = PhysicsMaterial.new()
 	_physics_mat.friction = 0.85
 	_physics_mat.bounce = 0.0
@@ -419,6 +459,9 @@ func _init_shared_resources() -> void:
 		if theme.theme_id == "karrots":
 			for _v: int in range(KARROTS_VARIANT_COUNT):
 				_karrots_reveal_variants.append(_make_paper_material(_create_fallback_reveal_texture(theme)))
+		elif theme.theme_id == "brew_pub_joe":
+			for _v: int in range(KARROTS_VARIANT_COUNT):
+				_brew_reveal_variants.append(_make_paper_material(_create_fallback_reveal_texture(theme)))
 
 
 func _bake_realistic_templates() -> void:
@@ -438,6 +481,20 @@ func _bake_realistic_templates() -> void:
 				_bake_control_once(
 					KarrotsPrint.new(KarrotsPrint.Plate.RESULT, sample, theme),
 					_karrots_reveal_variants[v]
+				)
+		elif theme_id == "brew_pub_joe":
+			var cover_sample: TicketData = _make_sample_loser(theme, 202)
+			_bake_control_once(
+				BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, cover_sample, theme),
+				_cover_materials[theme_id] as StandardMaterial3D,
+				BREW_BAKE_TEX_SIZE
+			)
+			for v: int in range(_brew_reveal_variants.size()):
+				var sample: TicketData = _make_sample_loser(theme, 419 + v * 83)
+				_bake_control_once(
+					BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, sample, theme),
+					_brew_reveal_variants[v],
+					BREW_BAKE_TEX_SIZE
 				)
 		else:
 			var sample_loser: TicketData = _make_sample_loser(theme, 501 + theme.price * 17)
@@ -464,12 +521,12 @@ func _make_sample_loser(theme: TicketThemeData, seed_uid: int) -> TicketData:
 	return data
 
 
-func _bake_control_once(canvas: Control, target_mat: StandardMaterial3D) -> void:
+func _bake_control_once(canvas: Control, target_mat: StandardMaterial3D, tex_size: Vector2i = BAKE_TEX_SIZE) -> void:
 	if DisplayServer.get_name() == "headless":
 		canvas.queue_free()
 		return
 	var vp: SubViewport = SubViewport.new()
-	vp.size = BAKE_TEX_SIZE
+	vp.size = tex_size
 	vp.transparent_bg = false
 	vp.disable_3d = true
 	vp.gui_disable_input = true
@@ -477,7 +534,7 @@ func _bake_control_once(canvas: Control, target_mat: StandardMaterial3D) -> void
 	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
 	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	canvas.position = Vector2.ZERO
-	canvas.size = Vector2(BAKE_TEX_SIZE)
+	canvas.size = Vector2(tex_size)
 	vp.add_child(canvas)
 	add_child(vp)
 	_finalize_template_bake(vp, target_mat)
@@ -513,10 +570,12 @@ func _create_fallback_reveal_texture(theme: TicketThemeData) -> ImageTexture:
 	var w: int = 64
 	var h: int = 96
 	var img: Image = Image.create(w, h, false, Image.FORMAT_RGB8)
-	if theme.theme_id == "karrots":
+	if theme.theme_id == "karrots" or theme.theme_id == "brew_pub_joe":
 		img.fill(Color("#ecebe6"))
-		for row: int in range(3):
-			img.fill_rect(Rect2i(14, 18 + row * 24, 36, 12), Color("#2a2930"))
+		var rows: int = 5 if theme.theme_id == "brew_pub_joe" else 3
+		for row: int in range(rows):
+			var y: int = 12 + row * (74 / rows)
+			img.fill_rect(Rect2i(14, y, 36, 9), Color("#2a2930"))
 	else:
 		img.fill(Color("#ede5d4"))
 		img.fill_rect(Rect2i(4, 4, w - 8, 14), theme.primary_color.darkened(0.18))
@@ -540,6 +599,10 @@ func _create_fallback_cover_texture(theme: TicketThemeData) -> ImageTexture:
 func _get_reveal_material(theme_id: String) -> StandardMaterial3D:
 	if theme_id == "karrots" and not _karrots_reveal_variants.is_empty():
 		var mat: StandardMaterial3D = _karrots_reveal_variants[_variant_cursor % _karrots_reveal_variants.size()]
+		_variant_cursor += 1
+		return mat
+	if theme_id == "brew_pub_joe" and not _brew_reveal_variants.is_empty():
+		var mat: StandardMaterial3D = _brew_reveal_variants[_variant_cursor % _brew_reveal_variants.size()]
 		_variant_cursor += 1
 		return mat
 	if _reveal_materials.has(theme_id):

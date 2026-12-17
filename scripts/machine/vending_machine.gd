@@ -2,6 +2,7 @@ extends Node3D
 
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
+const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const BILL_VALUES: Array[int] = [10, 20, 50]
 const SELECT_PITCHES: Array[float] = [0.94, 1.0, 1.08]
 const BUTTON_PRESS_TIME: float = 0.045
@@ -28,8 +29,8 @@ var _stack_mats: Array[StandardMaterial3D] = []
 var _stack_caps: Array[Node3D] = []
 var _stack_tweens: Array[Tween] = []
 var _stack_ratios: Array[float] = []
-var _chute_karrots_mat: StandardMaterial3D
-var _karrots_bake_vp: SubViewport
+var _chute_print_mats: Dictionary = {}
+var _cover_bake_vps: Array[SubViewport] = []
 var _digits: MeshInstance3D
 var _status: Label3D
 var _wallet: Label3D
@@ -159,12 +160,16 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 	_frames.append(_box(column, Vector3(0, 1.235, 0.03), Vector3(0.411, 0.806, 0.04), _steel, 0.016))
 	_box(column, Vector3(0, 1.235, 0.05), Vector3(0.394, 0.788, 0.028), _ink, 0.012)
 
-	var is_karrots: bool = theme.theme_id == "karrots"
-	var poster: StandardMaterial3D = _karrots_cover_material(theme) if is_karrots else _poster(index, theme.primary_color)
+	var is_printed: bool = _is_printed_theme(theme.theme_id)
+	var poster: StandardMaterial3D = _printed_cover_material(theme) if is_printed else _poster(index, theme.primary_color)
 	_prints.append(poster)
 
-	# 顶部样本卡槽：复刻实机上宽下窄的卡片展示袋结构。
-	if is_karrots:
+	# 顶部样本卡槽：复刻实机上宽下窄的卡片展示袋结构（Brew Pub Joe 采用更细长的 1:2 卡槽）。
+	if theme.theme_id == "brew_pub_joe":
+		_box(column, Vector3(0, 1.448, 0.066), Vector3(0.194, 0.358, 0.012), _rail, 0.004)
+		_box(column, Vector3(0, 1.448, 0.070), Vector3(0.180, 0.349, 0.006), _ink, 0.002)
+		_mesh(column, Vector3(0, 1.448, 0.075), _geo.quad(Vector2(0.172, 0.344)), poster)
+	elif is_printed:
 		_box(column, Vector3(0, 1.448, 0.066), Vector3(0.228, 0.346, 0.012), _rail, 0.004)
 		_box(column, Vector3(0, 1.448, 0.070), Vector3(0.212, 0.336, 0.006), _ink, 0.002)
 		_mesh(column, Vector3(0, 1.448, 0.075), _geo.quad(Vector2(0.204, 0.331)), poster)
@@ -197,18 +202,25 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 
 
 func _build_column_magazine(column: Node3D, _index: int, theme: TicketThemeData) -> void:
+	var is_slim: bool = theme.theme_id == "brew_pub_joe"
+	var stack_w: float = 0.132 if is_slim else 0.160
+	var rail_x: float = 0.092 if is_slim else 0.106
+	var rim_x: float = 0.069 if is_slim else 0.083
+	var back_w: float = 0.226 if is_slim else 0.254
+	var glass_w: float = 0.140 if is_slim else 0.168
+
 	# 票仓背腔与左右透明导轨（移除数字刻度线，保留直观余量视窗）
-	_box(column, Vector3(0, 1.142, 0.056), Vector3(0.254, 0.252, 0.012), _ink, 0.002)
+	_box(column, Vector3(0, 1.142, 0.056), Vector3(back_w, 0.252, 0.012), _ink, 0.002)
 	for side: int in [-1, 1]:
-		_box(column, Vector3(side * 0.106, 1.142, 0.068), Vector3(0.044, 0.254, 0.018), _rail, 0.004)
+		_box(column, Vector3(side * rail_x, 1.142, 0.068), Vector3(0.044, 0.254, 0.018), _rail, 0.004)
 		var rim_tint: Color = theme.primary_color.lightened(0.22)
-		_box(column, Vector3(side * 0.083, 1.142, 0.073), Vector3(0.004, 0.244, 0.006), _material(rim_tint, 0.45), 0.0)
-	_box(column, Vector3(0, 1.018, 0.071), Vector3(0.256, 0.014, 0.018), _steel, 0.003)
+		_box(column, Vector3(side * rim_x, 1.142, 0.073), Vector3(0.004, 0.244, 0.006), _material(rim_tint, 0.45), 0.0)
+	_box(column, Vector3(0, 1.018, 0.071), Vector3(back_w + 0.002, 0.014, 0.018), _steel, 0.003)
 
 	# 堆叠彩票本体（锚定底部，随出票收缩高度且纸层纹理由上至下平滑位移）
 	var stack_mat: StandardMaterial3D = _make_stack_edge_material(theme)
 	var stack_mesh: MeshInstance3D = _box(column, Vector3(0, CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H * 0.5, 0.062),
-			Vector3(0.160, CHUTE_STACK_MAX_H, 0.020), stack_mat, 0.0)
+			Vector3(stack_w, CHUTE_STACK_MAX_H, 0.020), stack_mat, 0.0)
 	stack_mesh.name = "TicketStack"
 	_stack_meshes.append(stack_mesh)
 	_stack_mats.append(stack_mat)
@@ -220,17 +232,21 @@ func _build_column_magazine(column: Node3D, _index: int, theme: TicketThemeData)
 	column.add_child(cap)
 	var top_stock: StandardMaterial3D = _material(Color("f4f1e6"))
 	top_stock.roughness = 0.72
-	_box(cap, Vector3(0, 0.002, 0.0), Vector3(0.160, 0.004, 0.020), top_stock, 0.0)
-	var peek_color: Color = Color("#ffe83b") if theme.theme_id == "karrots" else theme.primary_color.lightened(0.18)
+	_box(cap, Vector3(0, 0.002, 0.0), Vector3(stack_w, 0.004, 0.020), top_stock, 0.0)
+	var peek_color: Color = theme.primary_color.lightened(0.18)
+	if theme.theme_id == "karrots":
+		peek_color = Color("#ffe83b")
+	elif theme.theme_id == "brew_pub_joe":
+		peek_color = Color("#ffd938")
 	var peek_mat: StandardMaterial3D = _material(peek_color, 0.12)
 	peek_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_mesh(cap, Vector3(0, 0.007, 0.0095), _geo.quad(Vector2(0.156, 0.012)), peek_mat)
+	_mesh(cap, Vector3(0, 0.007, 0.0095), _geo.quad(Vector2(stack_w - 0.004, 0.012)), peek_mat)
 	_stack_caps.append(cap)
 	_stack_tweens.append(null)
 	_stack_ratios.append(1.0)
 
 	# 前方透明亚克力视窗
-	var glass_pane: MeshInstance3D = _mesh(column, Vector3(0, 1.143, 0.0775), _geo.quad(Vector2(0.168, 0.244)), _glass)
+	var glass_pane: MeshInstance3D = _mesh(column, Vector3(0, 1.143, 0.0775), _geo.quad(Vector2(glass_w, 0.244)), _glass)
 	glass_pane.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
@@ -383,18 +399,23 @@ func _poster(index: int, primary: Color) -> StandardMaterial3D:
 	return mat
 
 
-func _karrots_cover_material(theme: TicketThemeData) -> StandardMaterial3D:
+func _is_printed_theme(theme_id: String) -> bool:
+	return theme_id == "karrots" or theme_id == "brew_pub_joe"
+
+
+func _printed_cover_material(theme: TicketThemeData) -> StandardMaterial3D:
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
 	mat.albedo_color = Color(0.95, 0.95, 0.95)
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	_chute_karrots_mat = StandardMaterial3D.new()
-	_chute_karrots_mat.albedo_color = Color(0.95, 0.95, 0.95)
-	_chute_karrots_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_chute_karrots_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	var chute_mat: StandardMaterial3D = StandardMaterial3D.new()
+	chute_mat.albedo_color = Color(0.95, 0.95, 0.95)
+	chute_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	chute_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_chute_print_mats[theme.theme_id] = chute_mat
 
 	var vp: SubViewport = SubViewport.new()
-	vp.size = Vector2i(1024, 1664)
+	vp.size = BrewPubJoePrint.BASE_SIZE * 2 if theme.theme_id == "brew_pub_joe" else Vector2i(1024, 1664)
 	vp.transparent_bg = false
 	vp.disable_3d = true
 	vp.gui_disable_input = true
@@ -402,20 +423,24 @@ func _karrots_cover_material(theme: TicketThemeData) -> StandardMaterial3D:
 	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
 	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	var sample: TicketData = TicketData.new(1, theme.theme_id, theme.price)
-	var plate: Control = KarrotsPrint.new(KarrotsPrint.Plate.COVER, sample, theme)
+	var plate: Control = (
+		BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, sample, theme)
+		if theme.theme_id == "brew_pub_joe"
+		else KarrotsPrint.new(KarrotsPrint.Plate.COVER, sample, theme)
+	)
 	plate.position = Vector2.ZERO
 	plate.size = Vector2(vp.size)
 	vp.add_child(plate)
 	add_child(vp)
-	_karrots_bake_vp = vp
+	_cover_bake_vps.append(vp)
 	var live_tex: ViewportTexture = vp.get_texture()
 	mat.albedo_texture = live_tex
-	_chute_karrots_mat.albedo_texture = live_tex
-	_finalize_karrots_cover_bake(vp, mat, _chute_karrots_mat)
+	chute_mat.albedo_texture = live_tex
+	_finalize_printed_cover_bake(vp, mat, chute_mat)
 	return mat
 
 
-func _finalize_karrots_cover_bake(vp: SubViewport, display_mat: StandardMaterial3D, chute_mat: StandardMaterial3D) -> void:
+func _finalize_printed_cover_bake(vp: SubViewport, display_mat: StandardMaterial3D, chute_mat: StandardMaterial3D) -> void:
 	await RenderingServer.frame_post_draw
 	if not is_instance_valid(self) or not is_instance_valid(vp):
 		return
@@ -430,8 +455,7 @@ func _finalize_karrots_cover_bake(vp: SubViewport, display_mat: StandardMaterial
 			var baked: ImageTexture = ImageTexture.create_from_image(img)
 			display_mat.albedo_texture = baked
 			chute_mat.albedo_texture = baked
-	if _karrots_bake_vp == vp:
-		_karrots_bake_vp = null
+	_cover_bake_vps.erase(vp)
 	vp.queue_free()
 
 
@@ -447,10 +471,10 @@ func _make_stack_edge_material(theme: TicketThemeData) -> StandardMaterial3D:
 			edge_a = Color("#e35e4a")
 			edge_b = Color("#ef8148")
 			core = Color("#f0dfd0")
-		"gold_rush":
-			edge_a = Color("#cc8c1f")
-			edge_b = Color("#ebb946")
-			core = Color("#f3e8ce")
+		"brew_pub_joe":
+			edge_a = Color("#dfa11c")
+			edge_b = Color("#f4d13e")
+			core = Color("#f4edd6")
 		_:
 			edge_a = Color("#7444b8")
 			edge_b = Color("#a86be6")
@@ -548,8 +572,9 @@ func _hover_chute() -> void:
 	_leave(_hovered)
 	_chute_hovered = true
 	_paper.emission_energy_multiplier = 1.15
-	if _chute_karrots_mat != null:
-		_chute_karrots_mat.albedo_color = Color(1.12, 1.12, 1.06)
+	for chute_mat: StandardMaterial3D in _chute_print_mats.values():
+		if chute_mat != null:
+			chute_mat.albedo_color = Color(1.12, 1.12, 1.06)
 	_chute_prompt.modulate = MINT
 	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND)
 
@@ -559,8 +584,9 @@ func _leave_chute() -> void:
 		return
 	_chute_hovered = false
 	_paper.emission_energy_multiplier = 0.52
-	if _chute_karrots_mat != null:
-		_chute_karrots_mat.albedo_color = Color(0.95, 0.95, 0.95)
+	for chute_mat: StandardMaterial3D in _chute_print_mats.values():
+		if chute_mat != null:
+			chute_mat.albedo_color = Color(0.95, 0.95, 0.95)
 	_chute_prompt.modulate = WARM
 	if _hovered == null:
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
@@ -969,10 +995,14 @@ func _eject(index: int, count: int, col_index: int, visual_remaining: int) -> vo
 
 
 func _make_ejected_ticket(col_index: int) -> Node3D:
-	if _themes[col_index].theme_id == "karrots":
-		var ticket: MeshInstance3D = _box(self, Vector3.ZERO, Vector3(0.132, 0.003, 0.214), _paper, 0)
+	var theme_id: String = _themes[col_index].theme_id
+	if _chute_print_mats.has(theme_id):
+		var is_slim: bool = theme_id == "brew_pub_joe"
+		var card_w: float = 0.112 if is_slim else 0.132
+		var card_h: float = 0.224 if is_slim else 0.214
+		var ticket: MeshInstance3D = _box(self, Vector3.ZERO, Vector3(card_w, 0.003, card_h), _paper, 0)
 		var cover_face: MeshInstance3D = _mesh(ticket, Vector3(0.0, 0.0018, 0.0),
-				_geo.plane(Vector2(0.130, 0.212)), _chute_karrots_mat)
+				_geo.plane(Vector2(card_w - 0.002, card_h - 0.002)), _chute_print_mats[theme_id] as StandardMaterial3D)
 		cover_face.name = "Artwork"
 		return ticket
 	var generic: MeshInstance3D = _box(self, Vector3.ZERO, Vector3(0.256, 0.003, 0.171), _paper, 0)

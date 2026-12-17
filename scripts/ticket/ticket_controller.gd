@@ -2,6 +2,7 @@ extends Node3D
 class_name TicketController
 
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
+const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const TICKET_SCENE: PackedScene = preload("res://scenes/ticket_3d.tscn")
 
 const CLOSEUP_DISTANCE: float = 0.204
@@ -24,6 +25,7 @@ const TABLE_WAIT_POS: Vector3 = Vector3(0.0, HALF_CARD, 0.04)
 var _themes_by_id: Dictionary = {}
 var _deck_materials: Dictionary = {}
 var _deck_mesh: BoxMesh
+var _brew_deck_mesh: BoxMesh
 
 var _at_table: bool = false
 var _active_ticket: Ticket3D
@@ -44,7 +46,7 @@ var _deck_root: Node3D
 var _deck_cards: Array[MeshInstance3D] = []
 var _deck_label: Label3D
 var _deck_print: MeshInstance3D
-var _deck_print_mat: StandardMaterial3D
+var _deck_print_mats: Dictionary = {}
 var _resting_tickets: Array[Ticket3D] = []
 var _inspect_light: OmniLight3D
 
@@ -565,6 +567,9 @@ func _build_table_props() -> void:
 	_deck_mesh = BoxMesh.new()
 	_deck_mesh.size = Vector3(Ticket3D.TICKET_WIDTH, Ticket3D.TICKET_THICKNESS, Ticket3D.TICKET_HEIGHT)
 
+	_brew_deck_mesh = BoxMesh.new()
+	_brew_deck_mesh.size = Vector3(Ticket3D.BREW_TICKET_WIDTH, Ticket3D.TICKET_THICKNESS, Ticket3D.BREW_TICKET_HEIGHT)
+
 	var label_font: SystemFont = SystemFont.new()
 	label_font.font_names = PackedStringArray(["Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", "Arial"])
 	label_font.font_weight = 800
@@ -592,36 +597,62 @@ func _build_table_props() -> void:
 	add_child(_inspect_light)
 
 
-func _make_deck_print() -> void:
+func _ensure_deck_print_material(theme_id: String) -> StandardMaterial3D:
+	if _deck_print_mats.has(theme_id):
+		return _deck_print_mats[theme_id] as StandardMaterial3D
 	# Bake only the outside of an unopened ticket. This plate has no prize data.
-	_deck_print_mat = StandardMaterial3D.new()
-	_deck_print_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_deck_print_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_deck_print_mats[theme_id] = mat
+
+	var viewport: SubViewport = SubViewport.new()
+	viewport.size = (
+		BrewPubJoePrint.BASE_SIZE * Ticket3D.KARROTS_BAKE_SCALE
+		if theme_id == "brew_pub_joe"
+		else Ticket3D.FACE_TEX_SIZE * Ticket3D.KARROTS_BAKE_SCALE
+	)
+	viewport.disable_3d = true
+	viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var plate: Control = (
+		BrewPubJoePrint.new(BrewPubJoePrint.Plate.DECK, null, null)
+		if theme_id == "brew_pub_joe"
+		else KarrotsPrint.new(KarrotsPrint.Plate.DECK, null, null)
+	)
+	plate.size = Vector2(viewport.size)
+	viewport.add_child(plate)
+	add_child(viewport)
+	mat.albedo_texture = viewport.get_texture()
+	_finalize_deck_print_bake(viewport, mat)
+	return mat
+
+
+func _finalize_deck_print_bake(viewport: SubViewport, mat: StandardMaterial3D) -> void:
+	await RenderingServer.frame_post_draw
+	if not is_instance_valid(self) or not is_instance_valid(viewport):
+		return
+	await RenderingServer.frame_post_draw
+	if not is_instance_valid(self) or not is_instance_valid(viewport):
+		return
+	var tex: ViewportTexture = viewport.get_texture()
+	if tex != null:
+		var img: Image = tex.get_image()
+		if img != null and not img.is_empty():
+			img.generate_mipmaps()
+			mat.albedo_texture = ImageTexture.create_from_image(img)
+	viewport.queue_free()
+
+
+func _ensure_deck_print_mesh() -> void:
+	if _deck_print != null:
+		return
 	var plane: PlaneMesh = PlaneMesh.new()
 	plane.size = Vector2(Ticket3D.TICKET_WIDTH, Ticket3D.TICKET_HEIGHT)
-	plane.material = _deck_print_mat
 	_deck_print = MeshInstance3D.new()
 	_deck_print.mesh = plane
 	_deck_print.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_deck_root.add_child(_deck_print)
-
-	var viewport: SubViewport = SubViewport.new()
-	viewport.size = Ticket3D.FACE_TEX_SIZE * Ticket3D.KARROTS_BAKE_SCALE
-	viewport.disable_3d = true
-	viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-	var plate: Control = KarrotsPrint.new(KarrotsPrint.Plate.DECK, null, null)
-	plate.size = Vector2(viewport.size)
-	viewport.add_child(plate)
-	add_child(viewport)
-	_deck_print_mat.albedo_texture = viewport.get_texture()
-	await RenderingServer.frame_post_draw
-	if is_instance_valid(viewport):
-		var img: Image = viewport.get_texture().get_image()
-		if img != null and not img.is_empty():
-			img.generate_mipmaps()
-			_deck_print_mat.albedo_texture = ImageTexture.create_from_image(img)
-		viewport.queue_free()
 
 
 func _rebuild_deck_visuals() -> void:
@@ -646,13 +677,19 @@ func _rebuild_deck_visuals() -> void:
 		var card: MeshInstance3D = _deck_cards[i]
 		var jitter_x: float = sin(float(i) * 2.1) * 0.0025
 		var jitter_z: float = cos(float(i) * 1.7) * 0.0025
+		card.mesh = _brew_deck_mesh if data.theme_id == "brew_pub_joe" else _deck_mesh
 		card.position = Vector3(jitter_x, float(i) * Ticket3D.TICKET_THICKNESS + HALF_CARD, jitter_z)
 		card.rotation = Vector3(0.0, sin(float(i) * 1.3) * 0.06, 0.0)
 		card.material_override = _get_deck_material(data.theme_id)
 
-	var show_print: bool = count > 0 and GameState.unopened_tickets[0].theme_id == "karrots"
-	if show_print and _deck_print == null:
-		_make_deck_print()
+	var top_theme: String = GameState.unopened_tickets[0].theme_id if count > 0 else ""
+	var show_print: bool = top_theme == "karrots" or top_theme == "brew_pub_joe"
+	if show_print:
+		_ensure_deck_print_mesh()
+		var plane: PlaneMesh = _deck_print.mesh as PlaneMesh
+		if plane != null:
+			plane.size = Ticket3D.get_ticket_dimensions(top_theme)
+		_deck_print.material_override = _ensure_deck_print_material(top_theme)
 	if _deck_print != null:
 		_deck_print.visible = show_print
 		if show_print:
@@ -700,7 +737,8 @@ func _init_themes() -> void:
 		_themes_by_id[theme.theme_id] = theme
 		var mat: StandardMaterial3D = StandardMaterial3D.new()
 		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		mat.albedo_color = Color("#eeeae0") if theme.theme_id == "karrots" else theme.primary_color.lerp(Color("#d8ccb2"), 0.22).darkened(0.08)
+		var is_stock_back: bool = theme.theme_id == "karrots" or theme.theme_id == "brew_pub_joe"
+		mat.albedo_color = Color("#eeeae0") if is_stock_back else theme.primary_color.lerp(Color("#d8ccb2"), 0.22).darkened(0.08)
 		mat.roughness = 0.90
 		_deck_materials[theme.theme_id] = mat
 

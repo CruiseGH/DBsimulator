@@ -6,6 +6,7 @@ class_name CashoutTray
 ## 实时更新 WINNINGS: $X 显示，支持点击托盘 / 按 E / UI 按钮一键兑现并播放绿钞飞入视野动画。
 
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
+const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 
 const STACK_STEP_Y: float = 0.0025
 const STACK_BASE_POS: Vector3 = Vector3(0.0, 0.045, 0.14)
@@ -14,8 +15,12 @@ const TICKET_FACE_WIDTH: float = 0.106
 const TICKET_FACE_HEIGHT: float = 0.172
 const TICKET_CORE_THICKNESS: float = 0.0019
 const TICKET_BORDER_SIZE: Vector3 = Vector3(0.114, 0.0015, 0.180)
+const BREW_FACE_WIDTH: float = 0.090
+const BREW_FACE_HEIGHT: float = 0.180
+const BREW_BORDER_SIZE: Vector3 = Vector3(0.098, 0.0015, 0.188)
 const BILL_SIZE: Vector3 = Vector3(0.148, 0.0024, 0.068)
 const WIN_BAKE_TEX_SIZE: Vector2i = Vector2i(384, 624)
+const BREW_WIN_BAKE_TEX_SIZE: Vector2i = Vector2i(384, 768)
 
 const MINT_COLOR: Color = Color("#65ffbe")
 const GOLD_COLOR: Color = Color("#ffd54f")
@@ -42,7 +47,11 @@ var _bill_strap_mat: StandardMaterial3D
 var _border_mesh: BoxMesh
 var _core_mesh: BoxMesh
 var _face_plane_mesh: PlaneMesh
+var _brew_border_mesh: BoxMesh
+var _brew_core_mesh: BoxMesh
+var _brew_face_plane_mesh: PlaneMesh
 var _karrots_flap_mesh: BoxMesh
+var _brew_flap_mesh: BoxMesh
 var _strip_flap_mesh: BoxMesh
 var _bill_mesh: BoxMesh
 var _bill_frame_mesh: BoxMesh
@@ -248,18 +257,19 @@ func _stack_winning_ticket(ticket: TicketData, animate: bool) -> void:
 func _build_winning_ticket_mesh(ticket: TicketData, is_big: bool) -> Node3D:
 	var card: Node3D = Node3D.new()
 	var theme: TicketThemeData = _get_theme(ticket.theme_id)
+	var is_brew: bool = ticket.theme_id == "brew_pub_joe"
 
 	# 轻微高亮金边底框，突出托盘中的中奖票
 	var gold_border: MeshInstance3D = MeshInstance3D.new()
 	gold_border.name = "GoldRim"
-	gold_border.mesh = _border_mesh
+	gold_border.mesh = _brew_border_mesh if is_brew else _border_mesh
 	gold_border.material_override = _jackpot_border_mat if is_big else _gold_border_mat
 	card.add_child(gold_border)
 
 	# 真实卡纸厚度体
 	var core: MeshInstance3D = MeshInstance3D.new()
 	core.name = "TicketCore"
-	core.mesh = _core_mesh
+	core.mesh = _brew_core_mesh if is_brew else _core_mesh
 	core.material_override = _paper_core_mat
 	card.add_child(core)
 
@@ -273,7 +283,7 @@ func _build_winning_ticket_mesh(ticket: TicketData, is_big: bool) -> Node3D:
 
 	var face: MeshInstance3D = MeshInstance3D.new()
 	face.name = "TicketFace"
-	face.mesh = _face_plane_mesh
+	face.mesh = _brew_face_plane_mesh if is_brew else _face_plane_mesh
 	face.material_override = face_mat
 	face.position = Vector3(0.0, TICKET_CORE_THICKNESS * 0.5 + 0.00018, 0.0)
 	card.add_child(face)
@@ -289,6 +299,16 @@ func _build_winning_ticket_mesh(ticket: TicketData, is_big: bool) -> Node3D:
 		flap.position = Vector3(-TICKET_FACE_WIDTH * 0.5 - 0.024, TICKET_CORE_THICKNESS * 0.5 + 0.0003, 0.002)
 		flap.rotation.z = -0.06
 		card.add_child(flap)
+	elif is_brew:
+		for idx: int in range(BrewPubJoePrint.WINDOW_COUNT):
+			var z_off: float = (float(idx) - 2.0) * 0.0312
+			var flap: MeshInstance3D = MeshInstance3D.new()
+			flap.name = "OpenedFlap_%d" % idx
+			flap.mesh = _brew_flap_mesh
+			flap.material_override = _karrots_flap_mat
+			flap.position = Vector3(-BREW_FACE_WIDTH * 0.5 - 0.019, TICKET_CORE_THICKNESS * 0.5 + 0.0004, z_off)
+			flap.rotation.z = -0.10
+			card.add_child(flap)
 	else:
 		var count: int = clampi(ticket.windows.size(), 1, 5)
 		var visible_flaps: int = mini(count, 3)
@@ -318,11 +338,14 @@ func _bake_winning_face_texture(
 	var canvas: Control
 	if ticket.theme_id == "karrots" and ticket.windows.size() == 1:
 		canvas = KarrotsPrint.new(KarrotsPrint.Plate.RESULT, ticket, theme)
+	elif ticket.theme_id == "brew_pub_joe" and ticket.windows.size() == BrewPubJoePrint.WINDOW_COUNT:
+		canvas = BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, ticket, theme)
 	else:
 		canvas = _WinningRevealCanvas.new(ticket, theme, _font, _reg_font)
 
+	var bake_size: Vector2i = BREW_WIN_BAKE_TEX_SIZE if ticket.theme_id == "brew_pub_joe" else WIN_BAKE_TEX_SIZE
 	var vp: SubViewport = SubViewport.new()
-	vp.size = WIN_BAKE_TEX_SIZE
+	vp.size = bake_size
 	vp.transparent_bg = false
 	vp.disable_3d = true
 	vp.gui_disable_input = true
@@ -330,7 +353,7 @@ func _bake_winning_face_texture(
 	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
 	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	canvas.position = Vector2.ZERO
-	canvas.size = Vector2(WIN_BAKE_TEX_SIZE)
+	canvas.size = Vector2(bake_size)
 	vp.add_child(canvas)
 	add_child(vp)
 	_active_bakers.append(vp)
@@ -635,8 +658,20 @@ func _init_resources() -> void:
 	_face_plane_mesh = PlaneMesh.new()
 	_face_plane_mesh.size = Vector2(TICKET_FACE_WIDTH, TICKET_FACE_HEIGHT)
 
+	_brew_border_mesh = BoxMesh.new()
+	_brew_border_mesh.size = BREW_BORDER_SIZE
+
+	_brew_core_mesh = BoxMesh.new()
+	_brew_core_mesh.size = Vector3(BREW_FACE_WIDTH, TICKET_CORE_THICKNESS, BREW_FACE_HEIGHT)
+
+	_brew_face_plane_mesh = PlaneMesh.new()
+	_brew_face_plane_mesh.size = Vector2(BREW_FACE_WIDTH, BREW_FACE_HEIGHT)
+
 	_karrots_flap_mesh = BoxMesh.new()
 	_karrots_flap_mesh.size = Vector3(0.056, 0.0006, 0.132)
+
+	_brew_flap_mesh = BoxMesh.new()
+	_brew_flap_mesh.size = Vector3(0.044, 0.0006, 0.023)
 
 	_strip_flap_mesh = BoxMesh.new()
 	_strip_flap_mesh.size = Vector3(0.020, 0.0006, 0.018)

@@ -1,16 +1,14 @@
 extends Node3D
 class_name WinFxController
 
-## 中奖与听牌视听张力反馈控制器：
+## 中奖视听张力反馈控制器：
 ## 监听 EventBus.ticket_window_opened / station_changed / game_reset，
-## 统一调度听牌落空、普通中奖、大奖命中的音效、镜头震动、3D 补光脉冲、
+## 统一调度普通中奖、大奖命中的音效、镜头震动、3D 补光脉冲、
 ## 近景比例 3D 纸屑/闪点粒子与屏幕边缘霓虹暗角闪光（无弹幕/梗文案）。
 
 const CLOSEUP_DISTANCE: float = 0.204
 const CLOSEUP_VERTICAL_OFFSET: float = 0.010
 
-const COLOR_NEAR_MISS_VIGNETTE: Color = Color("#b81e5c")
-const COLOR_NEAR_MISS_LIGHT: Color = Color("#d93b7a")
 const COLOR_SMALL_WIN_VIGNETTE: Color = Color("#7cff9b")
 const COLOR_SMALL_WIN_LIGHT: Color = Color("#b9ff9c")
 const COLOR_BIG_WIN_VIGNETTE: Color = Color("#ffbe3b")
@@ -81,15 +79,9 @@ func _on_ticket_window_opened(
 	ticket: TicketData,
 	_window_index: int,
 	window_payout: int,
-	is_near_miss: bool
+	_is_near_miss: bool
 ) -> void:
-	if ticket == null:
-		return
-
-	if window_payout == 0:
-		if is_near_miss:
-			_add_camera_trauma(0.08)
-			_play_near_miss_fx(ticket)
+	if ticket == null or window_payout <= 0:
 		return
 
 	var big_threshold: int = maxi(1, ticket.price) * 10
@@ -101,12 +93,6 @@ func _on_ticket_window_opened(
 		EventBus.sfx_requested.emit("win_small", randf_range(0.98, 1.04))
 		_add_camera_trauma(0.18)
 		_play_small_win_fx(ticket)
-
-
-func _play_near_miss_fx(ticket: TicketData) -> void:
-	_align_anchor_to_ticket(ticket)
-	_pulse_light(COLOR_NEAR_MISS_LIGHT, 0.42, 0.035, 0.19)
-	_pulse_vignette(COLOR_NEAR_MISS_VIGNETTE, 0.28, 0.035, 0.21)
 
 
 func _play_small_win_fx(ticket: TicketData) -> void:

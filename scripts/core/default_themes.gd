@@ -4,7 +4,7 @@ class_name DefaultThemes
 static func create_all() -> Array[TicketThemeData]:
 	var themes: Array[TicketThemeData] = []
 	themes.append(create_karrots())
-	themes.append(create_gold_rush())
+	themes.append(create_brew_pub_joe())
 	themes.append(create_royal_five())
 	return themes
 
@@ -27,23 +27,36 @@ static func create_karrots() -> TicketThemeData:
 	]
 	return theme
 
-static func create_gold_rush() -> TicketThemeData:
+static func create_brew_pub_joe() -> TicketThemeData:
 	var theme: TicketThemeData = TicketThemeData.new()
-	theme.theme_id = "gold_rush"
-	theme.display_name = "黄金矿工"
-	theme.price = 2
-	# 保持各档奖金不变，提高中小奖张数（70/300 = 23.33%，理论 RTP 96.67%）。
-	theme.total_tickets = 300
-	theme.window_count = 3
-	theme.primary_color = Color("#d59a1f")
-	theme.accent_color = Color("#4d3620")
-	theme.symbols = ["gold", "pickaxe", "gem", "mine_cart", "lantern"]
+	theme.theme_id = "brew_pub_joe"
+	theme.display_name = "啤酒屋乔"
+	theme.price = 1
+	# 保留原版 Brew Pub Joe（Form 071JL）$550/$450/$350/$250/$150/$100/$50/$25 全部 8 档奖金，
+	# 按 4000 张（20 摞 × 200 张）母池等比缩放并微调 $25 张数（43/4000 = 1.08%，理论 RTP 95.00%）。
+	theme.total_tickets = 4000
+	theme.window_count = 5
+	theme.primary_color = Color("#e8a822")
+	theme.accent_color = Color("#272d78")
+	theme.symbols = [
+		"multi_550",
+		"multi_450",
+		"multi_350",
+		"multi_250",
+		"beer_mug",
+		"beer_barrel",
+		"bottle_cap",
+		"red_star",
+	]
 	theme.prize_tiers = [
-		_tier(200, 1, "gold", true),
-		_tier(50, 2, "gem"),
-		_tier(25, 4, "pickaxe"),
-		_tier(5, 18, "lantern"),
-		_tier(2, 45, "mine_cart"),
+		_tier(550, 1, "multi_550", true, "$550 满杯大奖"),
+		_tier(450, 1, "multi_450", true, "$450 豪饮大奖"),
+		_tier(350, 1, "multi_350", true, "$350 畅饮大奖"),
+		_tier(250, 1, "multi_250", true, "$250 双倍畅饮"),
+		_tier(150, 4, "beer_mug", false, "$150 啤酒大杯"),
+		_tier(100, 8, "beer_barrel", false, "$100 橡木酒桶"),
+		_tier(50, 5, "bottle_cap", false, "$50 啤酒瓶盖"),
+		_tier(25, 22, "red_star", false, "$25 红星三连号"),
 	]
 	return theme
 
