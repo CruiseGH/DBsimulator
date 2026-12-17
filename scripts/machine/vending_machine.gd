@@ -1,21 +1,33 @@
 extends Node3D
 
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
+const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BILL_VALUES: Array[int] = [10, 20, 50]
 const SELECT_PITCHES: Array[float] = [0.94, 1.0, 1.08]
 const BUTTON_PRESS_TIME: float = 0.045
 const FEED_INTERVAL: float = 0.06
 const FLIGHT_TIME: float = 0.32
 const STACK_LIMIT: int = 24
+const CHUTE_STACK_BOTTOM_Y: float = 1.025
+const CHUTE_STACK_MAX_H: float = 0.226
+const KARROTS_MAGAZINE_SIZE: int = 200
 const MINT: Color = Color("65ffbe")
 const WARM: Color = Color("ffde87")
-const NOTE_SLOT: Vector3 = Vector3(0.404, 0.715, 0.082)
+const NOTE_SLOT: Vector3 = Vector3(0.404, 0.602, 0.082)
 
 var _themes: Array[TicketThemeData] = DefaultThemes.create_all()
 var _pools: Array[DealPool] = []
 var _stocks: Array[Label3D] = []
 var _frames: Array[MeshInstance3D] = []
 var _prints: Array[StandardMaterial3D] = []
+var _mag_capacities: Array[int] = []
+var _stack_meshes: Array[MeshInstance3D] = []
+var _stack_mats: Array[StandardMaterial3D] = []
+var _stack_caps: Array[Node3D] = []
+var _stack_tweens: Array[Tween] = []
+var _stack_ratios: Array[float] = []
+var _chute_karrots_mat: StandardMaterial3D
+var _karrots_bake_vp: SubViewport
 var _digits: MeshInstance3D
 var _status: Label3D
 var _wallet: Label3D
@@ -35,9 +47,11 @@ var _font: SystemFont = SystemFont.new()
 var _ink: StandardMaterial3D = _material(Color("0b0c18"))
 var _steel: StandardMaterial3D = _material(Color("555876"))
 var _metal: StandardMaterial3D = _material(Color("32314b"))
+var _rail: StandardMaterial3D = _material(Color("7b7a9e"))
 var _gold: StandardMaterial3D = _material(Color("da9750"), 0.28)
 var _active: StandardMaterial3D = _material(WARM, 1.2)
 var _paper: StandardMaterial3D = _material(Color("fff4cd"), 0.52)
+var _glass: StandardMaterial3D
 
 
 func _ready() -> void:
@@ -45,6 +59,9 @@ func _ready() -> void:
 	_font.font_weight = 800
 	_steel.metallic = 0.5
 	_metal.metallic = 0.32
+	_rail.metallic = 0.35
+	_rail.roughness = 0.34
+	_glass = _make_glass_material()
 	_build_cabinet()
 	for i: int in range(_themes.size()):
 		_pools.append(DealPool.new(_themes[i]))
@@ -117,7 +134,7 @@ func _halo(pos: Vector3, size: Vector2, color: Color) -> void:
 func _build_cabinet() -> void:
 	# 前门接在主场景的金属柜体与灯箱下方，局部 z = 0 是门板表面。
 	_box(self, Vector3(0, 0.90, -0.10), Vector3(1.38, 1.515, 0.20), _metal, 0.029)
-	_box(self, Vector3(0, 1.313, 0.001), Vector3(1.318, 0.663, 0.029), _ink, 0.012)
+	_box(self, Vector3(0, 1.235, 0.001), Vector3(1.318, 0.822, 0.029), _ink, 0.012)
 	for side: int in [-1, 1]:
 		var tint: Color = Color("c85bff") if side < 0 else Color("509fff")
 		var rail: Vector3 = Vector3(0.686 * side, 0.91, 0)
@@ -137,69 +154,139 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 	column.name = "Column%d" % (index + 1)
 	column.position.x = (index - 1) * 0.427
 	add_child(column)
-	_frames.append(_box(column, Vector3(0, 1.316, 0.03), Vector3(0.411, 0.627, 0.04), _steel, 0.016))
-	_box(column, Vector3(0, 1.316, 0.05), Vector3(0.394, 0.609, 0.028), _ink, 0.012)
-	var poster: StandardMaterial3D = _poster(index, theme.primary_color)
+	_frames.append(_box(column, Vector3(0, 1.235, 0.03), Vector3(0.411, 0.806, 0.04), _steel, 0.016))
+	_box(column, Vector3(0, 1.235, 0.05), Vector3(0.394, 0.788, 0.028), _ink, 0.012)
+
+	var is_karrots: bool = theme.theme_id == "karrots"
+	var poster: StandardMaterial3D = _karrots_cover_material(theme) if is_karrots else _poster(index, theme.primary_color)
 	_prints.append(poster)
-	_mesh(column, Vector3(0, 1.445, 0.066), _geo.quad(Vector2(0.364, 0.32)), poster)
-	var title: Label3D = _label(column, Vector3(0, 1.552, 0.07), theme.display_name, 0.063)
-	title.outline_size = 14
-	title.outline_modulate = Color("291632")
-	_label(column, Vector3(-0.108, 1.236, 0.07), "$%d" % theme.price, 0.076, WARM)
-	_box(column, Vector3(-0.038, 1.236, 0.068), Vector3(0.004, 0.051, 0.002), _steel)
-	var stock: Label3D = _label(column, Vector3(0.075, 1.236, 0.07), "", 0.044)
+
+	# 顶部样本卡槽：复刻实机上宽下窄的卡片展示袋结构。
+	if is_karrots:
+		_box(column, Vector3(0, 1.448, 0.066), Vector3(0.228, 0.346, 0.012), _rail, 0.004)
+		_box(column, Vector3(0, 1.448, 0.070), Vector3(0.212, 0.336, 0.006), _ink, 0.002)
+		_mesh(column, Vector3(0, 1.448, 0.075), _geo.quad(Vector2(0.204, 0.331)), poster)
+	else:
+		_box(column, Vector3(0, 1.448, 0.066), Vector3(0.326, 0.346, 0.012), _rail, 0.004)
+		_box(column, Vector3(0, 1.448, 0.070), Vector3(0.312, 0.332, 0.006), _ink, 0.002)
+		_mesh(column, Vector3(0, 1.448, 0.075), _geo.quad(Vector2(0.304, 0.322)), poster)
+		var title: Label3D = _label(column, Vector3(0, 1.560, 0.079), theme.display_name, 0.052)
+		title.outline_size = 12
+		title.outline_modulate = Color("291632")
+
+	# 透明竖向票仓：下方堆叠彩票，随出票逐张下降。
+	var mag_cap: int = KARROTS_MAGAZINE_SIZE if theme.total_tickets > 350 else theme.total_tickets
+	_mag_capacities.append(mag_cap)
+	_build_column_magazine(column, index, theme, mag_cap)
+
+	# 价格与余票信息条：左价右余，留足留白避免数字过长拥挤。
+	_box(column, Vector3(0, 0.976, 0.065), Vector3(0.366, 0.050, 0.004), _ink, 0.002)
+	_box(column, Vector3(0, 1.002, 0.066), Vector3(0.366, 0.002, 0.002), _steel, 0.0)
+	_label(column, Vector3(-0.132, 0.976, 0.072), "$%d" % theme.price, 0.050, WARM)
+	_box(column, Vector3(-0.078, 0.976, 0.070), Vector3(0.003, 0.034, 0.002), _steel, 0.0)
+	var stock: Label3D = _label(column, Vector3(0.048, 0.976, 0.072), "", 0.032, Color("edf2ff"))
 	_stocks.append(stock)
 	_show_stock(index)
-	_button(column, "Select", Vector2(0, 1.104), Vector2(0.31, 0.104),
-			"COLUMN %d" % (index + 1), 0.043, _select.bind(index, true))
+	_set_stack_ratio(index, _magazine_ratio(index, _pools[index].get_remaining_count()), false)
+
+	_button(column, "Select", Vector2(0, 0.892), Vector2(0.300, 0.066),
+			"COLUMN %d" % (index + 1), 0.036, _select.bind(index, true))
+
+
+func _build_column_magazine(column: Node3D, index: int, theme: TicketThemeData, mag_cap: int) -> void:
+	# 票仓背腔与左右透明导轨
+	_box(column, Vector3(0, 1.142, 0.056), Vector3(0.254, 0.252, 0.012), _ink, 0.002)
+	for side: int in [-1, 1]:
+		_box(column, Vector3(side * 0.106, 1.142, 0.068), Vector3(0.044, 0.254, 0.018), _rail, 0.004)
+		var rim_tint: Color = theme.primary_color.lightened(0.22)
+		_box(column, Vector3(side * 0.083, 1.142, 0.073), Vector3(0.004, 0.244, 0.006), _material(rim_tint, 0.45), 0.0)
+	_box(column, Vector3(0, 1.018, 0.071), Vector3(0.256, 0.014, 0.018), _steel, 0.003)
+
+	# 左侧刻度线与数字（仿实机料仓刻度）
+	var marks: Array[int] = [150, 100, 50]
+	if mag_cap != 200:
+		marks = [200, 100]
+	for mark: int in marks:
+		var y: float = CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H * (float(mark) / float(mag_cap))
+		_box(column, Vector3(-0.088, y, 0.078), Vector3(0.008, 0.0025, 0.001), _paper, 0.0)
+		var tick_label: Label3D = _label(column, Vector3(-0.094, y, 0.0785), str(mark), 0.016, Color("e6ecff"))
+		tick_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+
+	# 堆叠彩票本体（锚定底部，随出票收缩高度且纸层纹理由上至下平滑位移）
+	var stack_mat: StandardMaterial3D = _make_stack_edge_material(theme)
+	var stack_mesh: MeshInstance3D = _box(column, Vector3(0, CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H * 0.5, 0.062),
+			Vector3(0.160, CHUTE_STACK_MAX_H, 0.020), stack_mat, 0.0)
+	stack_mesh.name = "TicketStack"
+	_stack_meshes.append(stack_mesh)
+	_stack_mats.append(stack_mat)
+
+	# 顶部露出的最上面一张卡边缘（类似实机中票叠顶端露出的底色条）
+	var cap: Node3D = Node3D.new()
+	cap.name = "StackTopCap"
+	cap.position = Vector3(0, CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H, 0.062)
+	column.add_child(cap)
+	var top_stock: StandardMaterial3D = _material(Color("f4f1e6"))
+	top_stock.roughness = 0.72
+	_box(cap, Vector3(0, 0.002, 0.0), Vector3(0.160, 0.004, 0.020), top_stock, 0.0)
+	var peek_color: Color = Color("#ffe83b") if theme.theme_id == "karrots" else theme.primary_color.lightened(0.18)
+	var peek_mat: StandardMaterial3D = _material(peek_color, 0.12)
+	peek_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_mesh(cap, Vector3(0, 0.007, 0.0095), _geo.quad(Vector2(0.156, 0.012)), peek_mat)
+	_stack_caps.append(cap)
+	_stack_tweens.append(null)
+	_stack_ratios.append(1.0)
+
+	# 前方透明亚克力视窗
+	var glass_pane: MeshInstance3D = _mesh(column, Vector3(0, 1.143, 0.0775), _geo.quad(Vector2(0.168, 0.244)), _glass)
+	glass_pane.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func _build_controls() -> void:
-	_box(self, Vector3(-0.25, 0.755, 0.02), Vector3(0.78, 0.414, 0.07), _ink, 0.02)
-	_wallet = _label(self, Vector3(-0.45, 0.898, 0.061), "", 0.049, WARM)
-	_status = _label(self, Vector3(-0.073, 0.898, 0.061), "", 0.047, MINT)
-	_box(self, Vector3(-0.27, 0.899, 0.061), Vector3(0.004, 0.049, 0.005), _steel)
-	_button(self, "BuyOne", Vector2(-0.493, 0.716), Vector2(0.216, 0.173), "BUY 1", 0.058, _buy.bind(false))
-	_button(self, "PlayAll", Vector2(-0.128, 0.716), Vector2(0.426, 0.19), "PLAY ALL", 0.079, _buy.bind(true))
-	_halo(Vector3(-0.128, 0.716, 0.112), Vector2(0.68, 0.36), Color("ff1626"))
-	_box(self, Vector3(0.404, 0.755, 0.019), Vector3(0.476, 0.414, 0.078), _steel, 0.02)
-	_box(self, Vector3(0.404, 0.891, 0.061), Vector3(0.437, 0.108, 0.019), _ink)
-	_label(self, Vector3(0.329, 0.891, 0.074), "CREDIT: $", 0.049, MINT)
-	_digits = _mesh(self, Vector3(0.529, 0.891, 0.074), _geo.quad(Vector2(1, 1)), _material(MINT))
+	_box(self, Vector3(-0.25, 0.625, 0.02), Vector3(0.78, 0.360, 0.07), _ink, 0.02)
+	_wallet = _label(self, Vector3(-0.45, 0.755, 0.061), "", 0.045, WARM)
+	_status = _label(self, Vector3(-0.073, 0.755, 0.061), "", 0.044, MINT)
+	_box(self, Vector3(-0.27, 0.756, 0.061), Vector3(0.004, 0.044, 0.005), _steel)
+	_button(self, "BuyOne", Vector2(-0.493, 0.595), Vector2(0.216, 0.154), "BUY 1", 0.054, _buy.bind(false))
+	_button(self, "PlayAll", Vector2(-0.128, 0.595), Vector2(0.426, 0.168), "PLAY ALL", 0.074, _buy.bind(true))
+	_halo(Vector3(-0.128, 0.595, 0.112), Vector2(0.68, 0.34), Color("ff1626"))
+	_box(self, Vector3(0.404, 0.625, 0.019), Vector3(0.476, 0.360, 0.078), _steel, 0.02)
+	_box(self, Vector3(0.404, 0.748, 0.061), Vector3(0.437, 0.094, 0.019), _ink)
+	_label(self, Vector3(0.329, 0.748, 0.074), "CREDIT: $", 0.046, MINT)
+	_digits = _mesh(self, Vector3(0.529, 0.748, 0.074), _geo.quad(Vector2(1, 1)), _material(MINT))
 	_digits.name = "CreditDigits"
-	_label(self, Vector3(0.404, 0.791, 0.067), "INSERT BILL", 0.047, MINT)
-	var slot: MeshInstance3D = _box(self, NOTE_SLOT, Vector3(0.426, 0.069, 0.04), _material(MINT, 0.74))
+	_label(self, Vector3(0.404, 0.669, 0.067), "INSERT BILL", 0.042, MINT)
+	var slot: MeshInstance3D = _box(self, NOTE_SLOT, Vector3(0.426, 0.062, 0.04), _material(MINT, 0.74))
 	slot.name = "BillSlotRim"
-	_box(self, NOTE_SLOT + Vector3.BACK * 0.023, Vector3(0.398, 0.043, 0.01), _ink)
-	_halo(NOTE_SLOT + Vector3.BACK * 0.03, Vector2(0.59, 0.16), MINT)
-	_pickable(slot, "BillSlot", Vector2(0.43, 0.157), _insert.bind(10), 0.039)
+	_box(self, NOTE_SLOT + Vector3.BACK * 0.023, Vector3(0.398, 0.038, 0.01), _ink)
+	_halo(NOTE_SLOT + Vector3.BACK * 0.03, Vector2(0.59, 0.15), MINT)
+	_pickable(slot, "BillSlot", Vector2(0.43, 0.135), _insert.bind(10), 0.034)
 	for i: int in range(BILL_VALUES.size()):
 		var value: int = BILL_VALUES[i]
-		_button(self, "Bill%d" % value, Vector2(0.404 + (i - 1) * 0.151, 0.612),
-				Vector2(0.114, 0.074), "$%d" % value, 0.046, _insert.bind(value), true)
+		_button(self, "Bill%d" % value, Vector2(0.404 + (i - 1) * 0.151, 0.510),
+				Vector2(0.114, 0.066), "$%d" % value, 0.042, _insert.bind(value), true)
 
 
 func _build_chute() -> void:
 	var chute: Node3D = Node3D.new()
 	chute.name = "Chute"
 	add_child(chute)
-	_box(chute, Vector3(0, 0.392, 0.013), Vector3(1.194, 0.256, 0.056), _steel, 0.018)
-	_box(chute, Vector3(0, 0.392, 0.04), Vector3(1.158, 0.224, 0.032), _ink)
-	_box(chute, Vector3(0, 0.476, 0.06), Vector3(1.06, 0.009, 0.01), _active)
-	_box(chute, Vector3(0, 0.237, 0.18), Vector3(1.19, 0.042, 0.36), _metal, 0.015)
-	_box(chute, Vector3(0, 0.272, 0.35), Vector3(1.19, 0.076, 0.028), _steel)
-	_box(chute, Vector3(0, 0.307, 0.35), Vector3(1.18, 0.009, 0.03), _gold)
+	_box(chute, Vector3(0, 0.318, 0.013), Vector3(1.194, 0.208, 0.056), _steel, 0.018)
+	_box(chute, Vector3(0, 0.318, 0.04), Vector3(1.158, 0.180, 0.032), _ink)
+	_box(chute, Vector3(0, 0.390, 0.06), Vector3(1.06, 0.009, 0.01), _active)
+	_box(chute, Vector3(0, 0.194, 0.18), Vector3(1.19, 0.038, 0.36), _metal, 0.015)
+	_box(chute, Vector3(0, 0.226, 0.35), Vector3(1.19, 0.068, 0.028), _steel)
+	_box(chute, Vector3(0, 0.258, 0.35), Vector3(1.18, 0.009, 0.03), _gold)
 	for side: int in [-1, 1]:
-		_box(chute, Vector3(side * 0.58, 0.297, 0.18), Vector3(0.036, 0.101, 0.35), _steel)
+		_box(chute, Vector3(side * 0.58, 0.248, 0.18), Vector3(0.036, 0.092, 0.35), _steel)
 		for slope: int in [-1, 1]:
-			_box(chute, Vector3(side * 0.49 + slope * 0.02, 0.406, 0.062),
+			_box(chute, Vector3(side * 0.49 + slope * 0.02, 0.336, 0.062),
 					Vector3(0.052, 0.014, 0.01), _active).rotation.z = slope * 0.56
-	_chute_prompt = _label(chute, Vector3(0, 0.412, 0.066), "", 0.052, WARM)
+	_chute_prompt = _label(chute, Vector3(0, 0.340, 0.066), "", 0.048, WARM)
 	_chute_prompt.name = "PickupHint"
 	_chute_prompt.visible = false
 	_chute_pickup = Area3D.new()
 	_chute_pickup.name = "ChuteTickets"
-	_chute_pickup.position = Vector3(0, 0.285, 0.205)
+	_chute_pickup.position = Vector3(0, 0.238, 0.205)
 	_chute_pickup.collision_mask = 0
 	_chute_pickup.input_ray_pickable = false
 	var pickup_box: BoxShape3D = BoxShape3D.new()
@@ -302,6 +389,130 @@ func _poster(index: int, primary: Color) -> StandardMaterial3D:
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	return mat
 
+
+func _karrots_cover_material(theme: TicketThemeData) -> StandardMaterial3D:
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_color = Color(0.95, 0.95, 0.95)
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_chute_karrots_mat = StandardMaterial3D.new()
+	_chute_karrots_mat.albedo_color = Color(0.95, 0.95, 0.95)
+	_chute_karrots_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_chute_karrots_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+
+	var vp: SubViewport = SubViewport.new()
+	vp.size = Vector2i(1024, 1664)
+	vp.transparent_bg = false
+	vp.disable_3d = true
+	vp.gui_disable_input = true
+	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var sample: TicketData = TicketData.new(1, theme.theme_id, theme.price)
+	var plate: Control = KarrotsPrint.new(KarrotsPrint.Plate.COVER, sample, theme)
+	plate.position = Vector2.ZERO
+	plate.size = Vector2(vp.size)
+	vp.add_child(plate)
+	add_child(vp)
+	_karrots_bake_vp = vp
+	var live_tex: ViewportTexture = vp.get_texture()
+	mat.albedo_texture = live_tex
+	_chute_karrots_mat.albedo_texture = live_tex
+	_finalize_karrots_cover_bake(vp, mat, _chute_karrots_mat)
+	return mat
+
+
+func _finalize_karrots_cover_bake(vp: SubViewport, display_mat: StandardMaterial3D, chute_mat: StandardMaterial3D) -> void:
+	await RenderingServer.frame_post_draw
+	if not is_instance_valid(self) or not is_instance_valid(vp):
+		return
+	await RenderingServer.frame_post_draw
+	if not is_instance_valid(self) or not is_instance_valid(vp):
+		return
+	var tex: ViewportTexture = vp.get_texture()
+	if tex != null:
+		var img: Image = tex.get_image()
+		if img != null and not img.is_empty():
+			img.generate_mipmaps()
+			var baked: ImageTexture = ImageTexture.create_from_image(img)
+			display_mat.albedo_texture = baked
+			chute_mat.albedo_texture = baked
+	if _karrots_bake_vp == vp:
+		_karrots_bake_vp = null
+	vp.queue_free()
+
+
+func _make_stack_edge_material(theme: TicketThemeData) -> StandardMaterial3D:
+	var img: Image = Image.create(64, 256, false, Image.FORMAT_RGB8)
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = 9001 + theme.theme_id.hash()
+	var edge_a: Color
+	var edge_b: Color
+	var core: Color
+	match theme.theme_id:
+		"karrots":
+			edge_a = Color("#e35e4a")
+			edge_b = Color("#ef8148")
+			core = Color("#f0dfd0")
+		"gold_rush":
+			edge_a = Color("#cc8c1f")
+			edge_b = Color("#ebb946")
+			core = Color("#f3e8ce")
+		_:
+			edge_a = Color("#7444b8")
+			edge_b = Color("#a86be6")
+			core = Color("#ece2f5")
+
+	for y: int in range(256):
+		var layer: int = y % 4
+		var jitter: float = rng.randf_range(-0.06, 0.06)
+		var base_col: Color
+		if layer == 0:
+			base_col = edge_a.darkened(0.32)
+		elif layer == 1:
+			base_col = core.darkened(maxf(0.0, -jitter))
+		elif layer == 2:
+			base_col = edge_a.lerp(edge_b, rng.randf())
+		else:
+			base_col = edge_b.darkened(0.14)
+		for x: int in range(64):
+			var u: float = float(x) / 63.0
+			var side_shade: float = 0.76 + 0.24 * sin(PI * u)
+			var grain: float = rng.randf_range(-0.025, 0.025)
+			var c: Color = Color(
+				clampf(base_col.r * side_shade + grain, 0.0, 1.0),
+				clampf(base_col.g * side_shade + grain, 0.0, 1.0),
+				clampf(base_col.b * side_shade + grain, 0.0, 1.0)
+			)
+			img.set_pixel(x, y, c)
+	img.generate_mipmaps()
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_texture = ImageTexture.create_from_image(img)
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	mat.roughness = 0.68
+	mat.emission_enabled = true
+	mat.emission = edge_a
+	mat.emission_energy_multiplier = 0.14
+	return mat
+
+
+func _make_glass_material() -> StandardMaterial3D:
+	var img: Image = Image.create(64, 128, false, Image.FORMAT_RGBA8)
+	for y: int in range(128):
+		for x: int in range(64):
+			var u: float = float(x) / 63.0
+			var v: float = float(y) / 127.0
+			var streak: float = exp(-pow((u * 0.9 - v * 0.42 - 0.05) * 6.5, 2.0)) * 0.15
+			var edge_hi: float = (1.0 - smoothstep(0.0, 0.08, u)) * 0.12 + (1.0 - smoothstep(0.0, 0.08, 1.0 - u)) * 0.12
+			var alpha: float = clampf(0.06 + streak + edge_hi, 0.0, 0.28)
+			img.set_pixel(x, y, Color(0.84, 0.92, 1.0, alpha))
+	img.generate_mipmaps()
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_texture = ImageTexture.create_from_image(img)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	return mat
+
 # Viewport 会对可拾取的 Area3D 发出鼠标射线，命中范围固定，不随按键回弹。
 func _pickable(cap: MeshInstance3D, id: String, size: Vector2, action: Callable, offset: float = 0.0) -> void:
 	var area: Area3D = Area3D.new()
@@ -344,6 +555,8 @@ func _hover_chute() -> void:
 	_leave(_hovered)
 	_chute_hovered = true
 	_paper.emission_energy_multiplier = 1.15
+	if _chute_karrots_mat != null:
+		_chute_karrots_mat.albedo_color = Color(1.12, 1.12, 1.06)
 	_chute_prompt.modulate = MINT
 	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND)
 
@@ -353,6 +566,8 @@ func _leave_chute() -> void:
 		return
 	_chute_hovered = false
 	_paper.emission_energy_multiplier = 0.52
+	if _chute_karrots_mat != null:
+		_chute_karrots_mat.albedo_color = Color(0.95, 0.95, 0.95)
 	_chute_prompt.modulate = WARM
 	if _hovered == null:
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
@@ -408,8 +623,60 @@ func _select(index: int, play_sfx: bool = false) -> void:
 	_refresh_affordable()
 
 
-func _show_stock(index: int) -> void:
-	_stocks[index].text = "余 %d 张" % _pools[index].get_remaining_count()
+func _show_stock(index: int, remaining_override: int = -1) -> void:
+	var remaining: int = _pools[index].get_remaining_count() if remaining_override < 0 else remaining_override
+	_stocks[index].text = "余 %d 张" % remaining
+
+
+func _magazine_ratio(index: int, remaining: int) -> float:
+	if remaining <= 0:
+		return 0.0
+	var cap: int = _mag_capacities[index]
+	if cap <= 0:
+		return 0.0
+	if _themes[index].total_tickets <= cap:
+		return clampf(float(remaining) / float(cap), 0.0, 1.0)
+	var mod: int = remaining % cap
+	var in_mag: int = cap if mod == 0 else mod
+	return clampf(float(in_mag) / float(cap), 0.0, 1.0)
+
+
+func _apply_stack_ratio(index: int, ratio: float) -> void:
+	var clamped: float = clampf(ratio, 0.0, 1.0)
+	_stack_ratios[index] = clamped
+	var stack_mesh: MeshInstance3D = _stack_meshes[index]
+	var cap: Node3D = _stack_caps[index]
+	var visible_stack: bool = clamped > 0.002
+	stack_mesh.visible = visible_stack
+	cap.visible = visible_stack
+	if not visible_stack:
+		return
+	var h: float = CHUTE_STACK_MAX_H * clamped
+	stack_mesh.scale.y = clamped
+	stack_mesh.position.y = CHUTE_STACK_BOTTOM_Y + h * 0.5
+	cap.position.y = CHUTE_STACK_BOTTOM_Y + h
+	_stack_mats[index].uv1_scale = Vector3(1.0, maxf(clamped, 0.01), 1.0)
+
+
+func _set_stack_ratio(index: int, target_ratio: float, animate: bool) -> void:
+	var prev: Tween = _stack_tweens[index]
+	if prev != null and prev.is_valid():
+		prev.kill()
+	if not animate:
+		_apply_stack_ratio(index, target_ratio)
+		return
+	var start_ratio: float = _stack_ratios[index]
+	# 换装新的一整摞料仓时直接平滑补满，否则做干脆的向下沉降回弹。
+	var tw: Tween = create_tween()
+	_stack_tweens[index] = tw
+	if target_ratio > start_ratio + 0.25:
+		tw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.tween_method(_apply_stack_ratio.bind(index), start_ratio, target_ratio, 0.16)
+	else:
+		var dip: float = maxf(0.0, target_ratio - 0.012)
+		tw.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_method(_apply_stack_ratio.bind(index), start_ratio, dip, 0.032)
+		tw.tween_method(_apply_stack_ratio.bind(index), dip, target_ratio, 0.028)
 
 
 func _update_cash(cash: int, _delta: int) -> void:
@@ -488,25 +755,33 @@ func _buy(all_credit: bool) -> void:
 	_leave_chute()
 	_set_chute_pickable(false)
 	_chute_prompt.visible = false
-	var pool: DealPool = _pools[_selected]
+	var col_index: int = _selected
+	var pool: DealPool = _pools[col_index]
+	var before_remaining: int = pool.get_remaining_count()
 	var drawn: Array[TicketData] = pool.draw_tickets(affordable if all_credit else 1)
+	var after_remaining: int = pool.get_remaining_count()
+	var reset_happened: bool = before_remaining < drawn.size()
 	# 同一条时间线避免每张票等待下一帧造成累计误差，最后一张落定再整批结算。
 	var feed: Tween = create_tween()
 	for i: int in range(drawn.size()):
 		if i > 0:
 			feed.tween_interval(FEED_INTERVAL)
-		feed.tween_callback(_eject.bind(i, drawn.size()))
+		var visual_remaining: int = (after_remaining + (drawn.size() - 1 - i)) if reset_happened else (before_remaining - (i + 1))
+		feed.tween_callback(_eject.bind(i, drawn.size(), col_index, visual_remaining))
 	feed.tween_interval(FLIGHT_TIME + 0.12)
 	await feed.finished
 	_dispensing = false
 	if GameState.add_dispensed_tickets(drawn):
 		_chute_count += drawn.size()
-		_show_stock(_selected)
-		EventBus.deal_updated.emit(_selected, pool.get_remaining_count(), pool.get_remaining_jackpot_count())
+		_show_stock(col_index)
+		_set_stack_ratio(col_index, _magazine_ratio(col_index, pool.get_remaining_count()), false)
+		EventBus.deal_updated.emit(col_index, pool.get_remaining_count(), pool.get_remaining_jackpot_count())
 		_sync_chute_pickup()
 		_refresh_affordable()
 	else:
 		_status.text = "出票失败"
+		_show_stock(col_index)
+		_set_stack_ratio(col_index, _magazine_ratio(col_index, pool.get_remaining_count()), false)
 		if _chute_count == 0:
 			_clear_stack_immediately()
 		_sync_chute_pickup()
@@ -570,36 +845,48 @@ func _collect_chute_tickets() -> void:
 	EventBus.station_changed.emit("table")
 
 
-func _eject(index: int, count: int) -> void:
+func _eject(index: int, count: int, col_index: int, visual_remaining: int) -> void:
 	_status.text = "出票 %d/%d" % [index + 1, count]
+	_show_stock(col_index, visual_remaining)
+	_set_stack_ratio(col_index, _magazine_ratio(col_index, visual_remaining), true)
 	EventBus.sfx_requested.emit("dispense_clack", randf_range(0.95, 1.05))
-	# 只保留可见的上层纸片。大额购买时循环使用已经被盖住的票。
-	var ticket: Node3D
-	if _stack.size() < STACK_LIMIT:
-		ticket = _box(self, Vector3.ZERO, Vector3(0.256, 0.003, 0.171), _paper, 0)
-		var print_face: MeshInstance3D = _mesh(ticket, Vector3(-0.037, 0.002, 0),
-				_geo.plane(Vector2(0.156, 0.147)), _prints[_selected])
-		print_face.name = "Artwork"
-		for j: int in range(4):
-			_box(ticket, Vector3(0.078, 0.002, (j - 1.5) * 0.029), Vector3(0.048, 0.001, 0.012), _ink, 0)
-	else:
-		ticket = _stack.pop_front()
-		(ticket.get_node("Artwork") as MeshInstance3D).material_override = _prints[_selected]
+	# 只保留可见的上层纸片，超限时淘汰最底层已遮挡的票以保持对应票种的正确卡面与比例。
+	if _stack.size() >= STACK_LIMIT:
+		var oldest: Node3D = _stack.pop_front()
+		if is_instance_valid(oldest):
+			oldest.queue_free()
 		for old: Node3D in _stack:
-			old.position.y -= 0.004
-	var landing: Vector2 = Vector2(randf_range(-0.174, 0.174), randf_range(0.187, 0.223))
+			old.position.y -= 0.0035
+	var ticket: Node3D = _make_ejected_ticket(col_index)
+	var landing: Vector2 = Vector2(randf_range(-0.174, 0.174), randf_range(0.184, 0.214))
 	var yaw: float = randf_range(-0.24, 0.24)
-	ticket.position = Vector3(0, 0.412, -0.02)
+	ticket.position = Vector3(0, 0.340, -0.02)
 	ticket.rotation = Vector3.ZERO
 	# 用当前纸堆中的次序决定落点，连发超过堆高时，空中的几张也能逐层叠放。
 	_stack.append(ticket)
 	ticket.create_tween().tween_method(_flight.bind(ticket, landing, yaw), 0.0, 1.0, FLIGHT_TIME)
 
 
+func _make_ejected_ticket(col_index: int) -> Node3D:
+	if _themes[col_index].theme_id == "karrots":
+		var ticket: MeshInstance3D = _box(self, Vector3.ZERO, Vector3(0.132, 0.003, 0.214), _paper, 0)
+		var cover_face: MeshInstance3D = _mesh(ticket, Vector3(0.0, 0.0018, 0.0),
+				_geo.plane(Vector2(0.130, 0.212)), _chute_karrots_mat)
+		cover_face.name = "Artwork"
+		return ticket
+	var generic: MeshInstance3D = _box(self, Vector3.ZERO, Vector3(0.256, 0.003, 0.171), _paper, 0)
+	var print_face: MeshInstance3D = _mesh(generic, Vector3(-0.037, 0.002, 0),
+			_geo.plane(Vector2(0.156, 0.147)), _prints[col_index])
+	print_face.name = "Artwork"
+	for j: int in range(4):
+		_box(generic, Vector3(0.078, 0.002, (j - 1.5) * 0.029), Vector3(0.048, 0.001, 0.012), _ink, 0)
+	return generic
+
+
 func _flight(t: float, sheet: Node3D, landing: Vector2, yaw: float) -> void:
 	var progress: float = 1.0 - (1.0 - t) * (1.0 - t)
-	var height: float = 0.262 + _stack.find(sheet) * 0.004
-	sheet.position = Vector3(landing.x * progress, lerpf(0.412, height, t * t), lerpf(-0.02, landing.y, progress))
+	var height: float = 0.217 + _stack.find(sheet) * 0.0035
+	sheet.position = Vector3(landing.x * progress, lerpf(0.340, height, t * t), lerpf(-0.02, landing.y, progress))
 	sheet.rotation = Vector3(0.74 * sin(PI * t), yaw * progress, yaw * sin(TAU * t))
 
 
