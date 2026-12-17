@@ -34,6 +34,7 @@ var _big_win_pause: bool = false
 var _auto_settle_countdown: float = -1.0
 var _chain_rip_cooldown: float = 0.0
 var _chain_locked_until_space_release: bool = false
+var _auto_tear_enabled: bool = false
 
 var _closeup_transform: Transform3D = Transform3D.IDENTITY
 var _contact_plane: PlaneMesh
@@ -53,28 +54,24 @@ var _fibers: Array[AudioStreamPlayer] = []
 var _rip_index: int = 0
 var _fiber_index: int = 0
 
-# Compact table HUD
-var _hud_layer: CanvasLayer
-var _status_label: Label
-var _hint_label: Label
-var _quick_tear_btn: Button
-var _flip_btn: Button
-
 
 func _ready() -> void:
 	_init_themes()
 	_compute_closeup_transform()
 	_build_table_props()
-	_build_hud()
 	_build_sounds()
 
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.tickets_dispensed.connect(_on_tickets_dispensed)
 	EventBus.winning_tickets_cashed.connect(_on_winning_tickets_cashed)
 	EventBus.sfx_requested.connect(_on_sfx_requested)
+	EventBus.quick_tear_requested.connect(_on_quick_tear_requested)
+	EventBus.flip_ticket_requested.connect(_on_flip_ticket_requested)
+	EventBus.auto_tear_toggle_requested.connect(_on_auto_tear_toggle_requested)
+	EventBus.game_reset.connect(_on_game_reset)
 
 	_rebuild_deck_visuals()
-	_refresh_hud()
+	_sync_table_state()
 
 
 func _process(delta: float) -> void:
@@ -86,9 +83,9 @@ func _process(delta: float) -> void:
 		if _auto_settle_countdown <= 0.0:
 			_auto_settle_countdown = -1.0
 			if _active_ticket != null and _ticket_ready_to_settle and not _big_win_pause:
-				_settle_active_ticket(_is_chain_rip_held())
+				_settle_active_ticket(_is_chain_active())
 
-	if _is_chain_rip_held() and not _big_win_pause and not _chain_locked_until_space_release:
+	if _is_chain_active():
 		_chain_rip_cooldown -= delta
 		if _chain_rip_cooldown <= 0.0:
 			if _active_ticket != null and not _ticket_flying:
@@ -98,9 +95,13 @@ func _process(delta: float) -> void:
 				elif _ticket_ready_to_settle:
 					_settle_active_ticket(true)
 					_chain_rip_cooldown = 0.08
-			elif _active_ticket == null and not GameState.unopened_tickets.is_empty():
-				_draw_next_ticket(true)
-				_chain_rip_cooldown = CHAIN_DEAL_FLIGHT_TIME
+			elif _active_ticket == null:
+				if not GameState.unopened_tickets.is_empty():
+					_draw_next_ticket(true)
+					_chain_rip_cooldown = CHAIN_DEAL_FLIGHT_TIME
+				elif _auto_tear_enabled:
+					_auto_tear_enabled = false
+					_sync_table_state()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -137,7 +138,7 @@ func _trigger_quick_action() -> void:
 		return
 	if _active_ticket == null:
 		if not GameState.unopened_tickets.is_empty():
-			_draw_next_ticket(_is_chain_rip_held())
+			_draw_next_ticket(_is_chain_active())
 		return
 	if _ticket_flying:
 		return
@@ -145,11 +146,68 @@ func _trigger_quick_action() -> void:
 		_active_ticket.quick_tear_next()
 		return
 	if _ticket_ready_to_settle:
-		_settle_active_ticket(_is_chain_rip_held())
+		_settle_active_ticket(_is_chain_active())
 
 
 func _is_chain_rip_held() -> bool:
 	return _at_table and Input.is_key_pressed(KEY_SHIFT) and Input.is_key_pressed(KEY_SPACE)
+
+
+func _is_chain_active() -> bool:
+	if not _at_table or _big_win_pause:
+		return false
+	if _auto_tear_enabled:
+		return true
+	return _is_chain_rip_held() and not _chain_locked_until_space_release
+
+
+func _on_quick_tear_requested() -> void:
+	_trigger_quick_action()
+
+
+func _on_flip_ticket_requested() -> void:
+	if not _at_table or _active_ticket == null or _ticket_flying:
+		return
+	_active_ticket.toggle_flip()
+
+
+func _on_auto_tear_toggle_requested() -> void:
+	if not _at_table:
+		return
+	if _auto_tear_enabled:
+		_auto_tear_enabled = false
+		_sync_table_state()
+		return
+	if _active_ticket == null and GameState.unopened_tickets.is_empty():
+		EventBus.toast_requested.emit("桌面上没有可撕的彩票", "normal")
+		return
+	_auto_tear_enabled = true
+	_chain_rip_cooldown = 0.0
+	if _big_win_pause and _active_ticket != null and _ticket_ready_to_settle:
+		_settle_active_ticket(true)
+		return
+	_sync_table_state()
+
+
+func _on_game_reset() -> void:
+	if _active_ticket != null and is_instance_valid(_active_ticket):
+		_active_ticket.queue_free()
+	_active_ticket = null
+	for t: Ticket3D in _resting_tickets:
+		if is_instance_valid(t):
+			t.queue_free()
+	_resting_tickets.clear()
+	_win_contact.visible = false
+	_trash_contact.visible = false
+	_ticket_flying = false
+	_ticket_ready_to_settle = false
+	_big_win_pause = false
+	_auto_settle_countdown = -1.0
+	_chain_rip_cooldown = 0.0
+	_chain_locked_until_space_release = false
+	_auto_tear_enabled = false
+	_rebuild_deck_visuals()
+	_sync_table_state()
 
 
 func _on_station_changed(station_name: String) -> void:
@@ -157,7 +215,6 @@ func _on_station_changed(station_name: String) -> void:
 	if entering_table == _at_table:
 		return
 	_at_table = entering_table
-	_hud_layer.visible = _at_table
 	_inspect_light.visible = _at_table
 	_chain_locked_until_space_release = false
 
@@ -167,21 +224,23 @@ func _on_station_changed(station_name: String) -> void:
 			_lift_waiting_ticket()
 		elif not GameState.unopened_tickets.is_empty():
 			_draw_next_ticket(false)
-		_refresh_hud()
+		_sync_table_state()
 	else:
+		_auto_tear_enabled = false
 		_auto_settle_countdown = -1.0
 		if _active_ticket != null:
 			if _ticket_ready_to_settle:
 				_settle_active_ticket(true)
 			else:
 				_park_active_ticket()
+		_sync_table_state()
 
 
 func _on_tickets_dispensed(_tickets: Array) -> void:
 	_rebuild_deck_visuals()
 	if _at_table and _active_ticket == null and not GameState.unopened_tickets.is_empty():
 		_draw_next_ticket(false)
-	_refresh_hud()
+	_sync_table_state()
 
 
 func _on_winning_tickets_cashed(_total_amount: int, _ticket_count: int) -> void:
@@ -199,11 +258,11 @@ func _on_winning_tickets_cashed(_total_amount: int, _ticket_count: int) -> void:
 
 func _draw_next_ticket(fast: bool) -> void:
 	if _active_ticket != null or GameState.unopened_tickets.is_empty():
-		_refresh_hud()
+		_sync_table_state()
 		return
 	var data: TicketData = GameState.pop_next_ticket()
 	if data == null:
-		_refresh_hud()
+		_sync_table_state()
 		return
 	var theme: TicketThemeData = _get_theme(data.theme_id)
 	var ticket: Ticket3D = TICKET_SCENE.instantiate() as Ticket3D
@@ -228,7 +287,7 @@ func _draw_next_ticket(fast: bool) -> void:
 	ticket.transform = Transform3D(start_basis, start_pos)
 
 	_rebuild_deck_visuals()
-	_refresh_hud()
+	_sync_table_state()
 
 	EventBus.sfx_requested.emit("ticket_deal", randf_range(0.95, 1.07))
 
@@ -257,7 +316,7 @@ func _draw_next_ticket(fast: bool) -> void:
 		ticket.transform = _closeup_transform
 		_ticket_flying = false
 		ticket.set_interactive(_at_table)
-		_refresh_hud()
+		_sync_table_state()
 	)
 
 
@@ -288,7 +347,7 @@ func _lift_waiting_ticket() -> void:
 		ticket.transform = _closeup_transform
 		_ticket_flying = false
 		ticket.set_interactive(_at_table)
-		_refresh_hud()
+		_sync_table_state()
 	)
 
 
@@ -323,7 +382,7 @@ func _on_ticket_window_opened(window_index: int, window_payout: int, is_near_mis
 		var is_big: bool = window_payout >= data.price * 10
 		EventBus.sfx_requested.emit("win_big" if is_big else "win_small", randf_range(0.98, 1.04))
 		_add_camera_trauma(0.45 if is_big else 0.18)
-	_refresh_hud()
+	_sync_table_state()
 
 
 func _on_ticket_all_opened(data: TicketData) -> void:
@@ -339,10 +398,10 @@ func _on_ticket_all_opened(data: TicketData) -> void:
 		EventBus.toast_requested.emit("大奖命中！赢得 $%d！按 Space 键继续" % total_win, "jackpot")
 	else:
 		_big_win_pause = false
-		_auto_settle_countdown = CHAIN_SETTLE_DELAY if _is_chain_rip_held() else AUTO_SETTLE_DELAY
+		_auto_settle_countdown = CHAIN_SETTLE_DELAY if _is_chain_active() else AUTO_SETTLE_DELAY
 		if total_win > 0:
 			EventBus.toast_requested.emit("中奖 +$%d！" % total_win, "win")
-	_refresh_hud()
+	_sync_table_state()
 
 
 func _settle_active_ticket(fast: bool) -> void:
@@ -451,7 +510,9 @@ func _settle_active_ticket(fast: bool) -> void:
 	if _at_table and not GameState.unopened_tickets.is_empty():
 		_draw_next_ticket(fast)
 	else:
-		_refresh_hud()
+		if GameState.unopened_tickets.is_empty():
+			_auto_tear_enabled = false
+		_sync_table_state()
 
 
 func _layer_center(index: int) -> float:
@@ -610,102 +671,40 @@ func _rebuild_deck_visuals() -> void:
 			_deck_print.transform = _deck_cards.back().transform
 			_deck_print.position.y += HALF_CARD + 0.00008
 
-	_deck_label.text = "待撕 %d 张" % count if count > 0 else "已撕空"
+	_deck_label.visible = count > 0
+	if count > 0:
+		_deck_label.text = "待撕 %d 张" % count
 
 
-func _build_hud() -> void:
-	_hud_layer = CanvasLayer.new()
-	_hud_layer.name = "TableControlsHUD"
-	_hud_layer.layer = 5
-	_hud_layer.visible = false
-	add_child(_hud_layer)
-
-	var root: MarginContainer = MarginContainer.new()
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_theme_constant_override("margin_left", 24)
-	root.add_theme_constant_override("margin_right", 24)
-	root.add_theme_constant_override("margin_bottom", 20)
-	root.add_theme_constant_override("margin_top", 20)
-	_hud_layer.add_child(root)
-
-	var vbox: VBoxContainer = VBoxContainer.new()
-	vbox.alignment = BoxContainer.ALIGNMENT_END
-	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vbox.add_theme_constant_override("separation", 8)
-	root.add_child(vbox)
-
-	var bar: HBoxContainer = HBoxContainer.new()
-	bar.alignment = BoxContainer.ALIGNMENT_CENTER
-	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bar.add_theme_constant_override("separation", 12)
-	vbox.add_child(bar)
-
-	_status_label = Label.new()
-	_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_status_label.add_theme_font_size_override("font_size", 18)
-	_status_label.add_theme_color_override("font_color", Color("#ffe599"))
-	_status_label.add_theme_color_override("font_outline_color", Color("#120d1a"))
-	_status_label.add_theme_constant_override("outline_size", 5)
-	bar.add_child(_status_label)
-
-	_quick_tear_btn = Button.new()
-	_quick_tear_btn.text = "快撕 (Space)"
-	_quick_tear_btn.focus_mode = Control.FOCUS_NONE
-	_quick_tear_btn.custom_minimum_size = Vector2(156.0, 40.0)
-	_quick_tear_btn.pressed.connect(_trigger_quick_action)
-	bar.add_child(_quick_tear_btn)
-
-	_flip_btn = Button.new()
-	_flip_btn.text = "翻面 (右键)"
-	_flip_btn.focus_mode = Control.FOCUS_NONE
-	_flip_btn.custom_minimum_size = Vector2(124.0, 40.0)
-	_flip_btn.pressed.connect(func() -> void:
-		if _active_ticket != null and not _ticket_flying:
-			_active_ticket.toggle_flip()
-	)
-	bar.add_child(_flip_btn)
-
-	_hint_label = Label.new()
-	_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hint_label.text = "拖拽拉片慢撕  ·  Space / 双击快撕  ·  按住 Shift+Space 高速连撕  ·  右键翻看赔率表"
-	_hint_label.add_theme_font_size_override("font_size", 14)
-	_hint_label.add_theme_color_override("font_color", Color("#d8d0e5"))
-	_hint_label.add_theme_color_override("font_outline_color", Color("#120d1a"))
-	_hint_label.add_theme_constant_override("outline_size", 4)
-	vbox.add_child(_hint_label)
-
-
-func _refresh_hud() -> void:
-	if _status_label == null:
-		return
-	var remaining: int = GameState.unopened_tickets.size()
-	if _active_ticket == null:
-		_hint_label.text = ""
-		_status_label.text = "待撕 %d 张  ·  按 2 去售票机购票 / 按 3 兑奖" % remaining
-		_quick_tear_btn.text = "快撕 (Space)"
-		_quick_tear_btn.disabled = remaining == 0
-		_flip_btn.disabled = true
-		return
-
-	var data: TicketData = _active_ticket.ticket_data
-	var theme: TicketThemeData = _active_ticket.theme_data
-	var grip: String = "按住右侧向左撕" if data.theme_id == "karrots" else "按住左侧向右撕"
-	_hint_label.text = grip + "  ·  Space / 双击快撕  ·  按住 Shift+Space 高速连撕  ·  右键翻看赔率表"
-	var title: String = theme.display_name if theme != null else data.theme_id
-	if _big_win_pause:
-		_status_label.text = "★ 大奖 $%d！  ·  待撕 %d 张" % [data.total_payout, remaining]
-		_quick_tear_btn.text = "继续下一张 (Space)"
-	elif _ticket_ready_to_settle:
-		var win_txt: String = "中奖 $%d" % data.total_payout if data.total_payout > 0 else "未中奖"
-		_status_label.text = "%s (%s)  ·  待撕 %d 张" % [title, win_txt, remaining]
-		_quick_tear_btn.text = "下一张 (Space)"
-	else:
-		_status_label.text = "%s ($%d)  ·  牌叠余 %d 张" % [title, data.price, remaining]
-		_quick_tear_btn.text = "快撕 (Space)"
-	_quick_tear_btn.disabled = _ticket_flying
-	_flip_btn.disabled = _ticket_flying
+func _sync_table_state() -> void:
+	var has_active: bool = _active_ticket != null and _active_ticket.ticket_data != null
+	GameState.set_has_active_ticket(has_active)
+	var theme_id: String = ""
+	var title: String = ""
+	var price: int = 0
+	var total_payout: int = 0
+	var has_available_strip: bool = false
+	if has_active:
+		var data: TicketData = _active_ticket.ticket_data
+		var theme: TicketThemeData = _active_ticket.theme_data
+		theme_id = data.theme_id
+		title = theme.display_name if theme != null else data.theme_id
+		price = data.price
+		total_payout = data.total_payout
+		has_available_strip = _active_ticket.has_available_strip()
+	GameState.update_table_state({
+		"has_active": has_active,
+		"theme_id": theme_id,
+		"title": title,
+		"price": price,
+		"total_payout": total_payout,
+		"ticket_flying": _ticket_flying,
+		"ready_to_settle": _ticket_ready_to_settle,
+		"big_win_pause": _big_win_pause,
+		"has_available_strip": has_available_strip,
+		"auto_tear": _auto_tear_enabled,
+		"unopened_count": GameState.unopened_tickets.size(),
+	})
 
 
 func _init_themes() -> void:

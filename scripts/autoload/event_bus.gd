@@ -12,3 +12,19 @@ signal station_changed(station_name: String)
 ## normal, win, jackpot, meme
 signal toast_requested(message: String, style: String)
 signal sfx_requested(sfx_name: String, pitch_scale: float)
+
+## 售货机状态同步
+signal machine_dispensing_changed(is_dispensing: bool)
+
+## 撕票桌与废票堆状态同步/UI 指令
+signal active_ticket_changed(has_active: bool)
+signal table_state_changed(state: Dictionary)
+signal quick_tear_requested()
+signal flip_ticket_requested()
+signal auto_tear_toggle_requested()
+signal trash_clear_requested()
+signal trash_count_changed(count: int)
+
+## 兑奖台与全局重开
+signal cashout_requested()
+signal game_reset()

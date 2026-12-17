@@ -61,9 +61,6 @@ var _entries: Array[_TrashRecord] = []
 var _active_entries: Array[_TrashRecord] = []
 var _at_table: bool = false
 var _variant_cursor: int = 0
-
-var _hud_layer: CanvasLayer
-var _clear_btn: Button
 var _clear_sfx: AudioStreamPlayer
 
 
@@ -71,16 +68,17 @@ func _ready() -> void:
 	_init_shared_resources()
 	_compute_default_spawn_transform()
 	_build_table_guards()
-	_build_hud()
 	_build_sound()
 	_bake_realistic_templates()
 
 	EventBus.ticket_finished.connect(_on_ticket_finished)
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.sfx_requested.connect(_on_sfx_requested)
+	EventBus.trash_clear_requested.connect(clear_table)
+	EventBus.game_reset.connect(_on_game_reset)
 
 	set_physics_process(false)
-	_refresh_hud()
+	_sync_trash_count()
 
 
 func _physics_process(delta: float) -> void:
@@ -151,10 +149,20 @@ func clear_table() -> void:
 	_entries.clear()
 	_active_entries.clear()
 	set_physics_process(false)
-	_refresh_hud()
+	_sync_trash_count()
 	if cleared_count > 0:
 		EventBus.sfx_requested.emit("trash_clear", 1.0)
 		EventBus.toast_requested.emit("已清理桌面 %d 张废票" % cleared_count, "normal")
+
+
+func _on_game_reset() -> void:
+	for record: _TrashRecord in _entries:
+		if record != null and is_instance_valid(record.body):
+			record.body.queue_free()
+	_entries.clear()
+	_active_entries.clear()
+	set_physics_process(false)
+	_sync_trash_count()
 
 
 func get_trash_count() -> int:
@@ -167,7 +175,6 @@ func get_active_physics_count() -> int:
 
 func _on_station_changed(station_name: String) -> void:
 	_at_table = station_name == "table"
-	_refresh_hud()
 
 
 func _on_ticket_finished(ticket: TicketData) -> void:
@@ -211,7 +218,7 @@ func _spawn_trash_ticket(ticket: TicketData) -> void:
 	_entries.append(record)
 	_active_entries.append(record)
 	set_physics_process(true)
-	_refresh_hud()
+	_sync_trash_count()
 
 
 func _freeze_record(record: _TrashRecord) -> void:
@@ -553,36 +560,8 @@ func _get_cover_material(theme_id: String) -> StandardMaterial3D:
 	return fallback
 
 
-func _build_hud() -> void:
-	_hud_layer = CanvasLayer.new()
-	_hud_layer.name = "TrashPileHUD"
-	_hud_layer.layer = 6
-	_hud_layer.visible = false
-	add_child(_hud_layer)
-
-	var margin: MarginContainer = MarginContainer.new()
-	margin.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	margin.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	margin.add_theme_constant_override("margin_top", 18)
-	margin.add_theme_constant_override("margin_right", 22)
-	_hud_layer.add_child(margin)
-
-	_clear_btn = Button.new()
-	_clear_btn.name = "ClearTrashButton"
-	_clear_btn.text = "清理废票 (0) [C]"
-	_clear_btn.focus_mode = Control.FOCUS_NONE
-	_clear_btn.custom_minimum_size = Vector2(168.0, 38.0)
-	_clear_btn.pressed.connect(clear_table)
-	margin.add_child(_clear_btn)
-
-
-func _refresh_hud() -> void:
-	if _hud_layer == null or _clear_btn == null:
-		return
-	var count: int = _entries.size()
-	_clear_btn.text = "清理废票 (%d) [C]" % count
-	_hud_layer.visible = _at_table and count > 0
+func _sync_trash_count() -> void:
+	GameState.set_trash_count(_entries.size())
 
 
 func _build_sound() -> void:

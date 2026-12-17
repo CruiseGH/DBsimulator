@@ -66,7 +66,8 @@ func _ready() -> void:
 	_glass = _make_glass_material()
 	_build_cabinet()
 	for i: int in range(_themes.size()):
-		_pools.append(DealPool.new(_themes[i]))
+		var pool: DealPool = DealPool.new(_themes[i])
+		_pools.append(pool)
 		_build_column(i, _themes[i])
 	_build_controls()
 	_build_chute()
@@ -76,6 +77,7 @@ func _ready() -> void:
 	EventBus.machine_credit_changed.connect(_update_credit)
 	EventBus.money_changed.connect(_update_cash)
 	EventBus.station_changed.connect(_change_station)
+	EventBus.game_reset.connect(_on_game_reset)
 	_build_sounds()
 
 
@@ -239,7 +241,7 @@ func _build_controls() -> void:
 	_wallet = _label(self, Vector3(-0.45, 0.755, 0.061), "", 0.045, WARM)
 	_status = _label(self, Vector3(-0.073, 0.755, 0.061), "", 0.044, MINT)
 	_box(self, Vector3(-0.27, 0.756, 0.061), Vector3(0.004, 0.044, 0.005), _steel)
-	_button(self, "BuyOne", Vector2(-0.493, 0.595), Vector2(0.216, 0.154), "BUY 1", 0.054, _buy.bind(false))
+	_button(self, "BuyOne", Vector2(-0.493, 0.595), Vector2(0.216, 0.168), "BUY 1", 0.054, _buy.bind(false))
 	_button(self, "PlayAll", Vector2(-0.128, 0.595), Vector2(0.426, 0.168), "PLAY ALL", 0.074, _buy.bind(true))
 	_halo(Vector3(-0.128, 0.595, 0.112), Vector2(0.68, 0.34), Color("ff1626"))
 	_box(self, Vector3(0.404, 0.625, 0.019), Vector3(0.476, 0.360, 0.078), _steel, 0.02)
@@ -616,6 +618,11 @@ func _select(index: int, play_sfx: bool = false) -> void:
 	_refresh_affordable()
 
 
+func _set_dispensing(active: bool) -> void:
+	_dispensing = active
+	GameState.set_dispensing(active)
+
+
 func _show_stock(index: int, remaining_override: int = -1) -> void:
 	var shown: int = _in_current_magazine(index, _pools[index].get_remaining_count()) if remaining_override < 0 else remaining_override
 	_stocks[index].text = "余 %d 张" % shown
@@ -768,6 +775,8 @@ func _affordable_count() -> int:
 
 
 func _insert(amount: int) -> void:
+	if _dispensing:
+		return
 	if not GameState.insert_bill(amount):
 		_status.text = "现金不足"
 		EventBus.toast_requested.emit("现金不足，无法投入 $%d" % amount, "normal")
@@ -779,12 +788,37 @@ func _insert(amount: int) -> void:
 	var ink: StandardMaterial3D = _material(Color("185539"))
 	_box(bill, Vector3(0, 0.002, 0), Vector3(0.303, 0.001, 0.124), ink, 0)
 	_box(bill, Vector3(0, 0.003, 0), Vector3(0.293, 0.001, 0.113), bill.material_override as StandardMaterial3D, 0)
-	_mesh(bill, Vector3(0, 0.006, 0), _geo.lettering("$%d" % amount, 0.09), ink).rotation.x = -PI / 2
+	var bill_text: String = "$%d" % amount
+	var letter_size: float = 0.09 if bill_text.length() <= 3 else (0.068 if bill_text.length() == 4 else 0.052)
+	_mesh(bill, Vector3(0, 0.006, 0), _geo.lettering(bill_text, letter_size), ink).rotation.x = -PI / 2
 	var slide: Tween = bill.create_tween()
 	slide.tween_property(bill, "position", NOTE_SLOT + Vector3.BACK * 0.107, 0.19)
 	slide.parallel().tween_property(bill, "rotation:x", 0.0, 0.19)
 	slide.tween_property(bill, "position:z", 0.017, 0.18)
 	slide.tween_callback(bill.queue_free)
+
+
+func _on_game_reset() -> void:
+	_leave(_hovered)
+	_leave_chute()
+	_clear_stack_immediately()
+	_chute_count = 0
+	_set_chute_pickable(false)
+	_chute_prompt.visible = false
+	_set_dispensing(false)
+	for i: int in range(_pools.size()):
+		var prev_tw: Tween = _stack_tweens[i]
+		if prev_tw != null and prev_tw.is_valid():
+			prev_tw.kill()
+		_pools[i].reset_box()
+		_box_numbers[i] = 1
+		_show_stock(i)
+		_set_stack_ratio(i, _magazine_ratio(i, _pools[i].get_remaining_count()), false)
+		EventBus.deal_updated.emit(i, _pools[i].get_remaining_count(), _pools[i].get_remaining_jackpot_count())
+	_select(0, false)
+	_update_cash(GameState.cash, 0)
+	_update_credit(GameState.machine_credit)
+	_refresh_affordable()
 
 
 func _buy(all_credit: bool) -> void:
@@ -795,7 +829,7 @@ func _buy(all_credit: bool) -> void:
 		_status.text = "余额不足"
 		EventBus.toast_requested.emit("请先投钞或选择较低单价的票", "normal")
 		return
-	_dispensing = true
+	_set_dispensing(true)
 	_leave(_hovered)
 	_leave_chute()
 	_set_chute_pickable(false)
@@ -838,8 +872,9 @@ func _buy(all_credit: bool) -> void:
 		await _play_reload_animation(col_index)
 
 	await get_tree().create_timer(FLIGHT_TIME + 0.12).timeout
-	_dispensing = false
-	if GameState.add_dispensed_tickets(drawn):
+	var added: bool = GameState.add_dispensed_tickets(drawn)
+	_set_dispensing(false)
+	if added:
 		_chute_count += drawn.size()
 		_show_stock(col_index)
 		_set_stack_ratio(col_index, _magazine_ratio(col_index, pool.get_remaining_count()), false)

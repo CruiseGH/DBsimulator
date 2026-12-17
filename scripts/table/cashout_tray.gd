@@ -62,10 +62,6 @@ var _at_cashout: bool = false
 var _hovered: bool = false
 var _pulse_time: float = 0.0
 var _suppress_cashed_callback: bool = false
-
-var _hud_layer: CanvasLayer
-var _status_label: Label
-var _cashout_btn: Button
 var _sound_players: Dictionary = {}
 
 
@@ -73,18 +69,17 @@ func _ready() -> void:
 	_init_resources()
 	_build_tray_visuals()
 	_build_click_area()
-	_build_hud()
 	_build_sounds()
 
 	EventBus.ticket_finished.connect(_on_ticket_finished)
 	EventBus.winning_tickets_cashed.connect(_on_winning_tickets_cashed)
-	EventBus.money_changed.connect(_on_money_changed)
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.sfx_requested.connect(_on_sfx_requested)
+	EventBus.cashout_requested.connect(_on_cashout_requested)
+	EventBus.game_reset.connect(_on_game_reset)
 
 	_sync_from_existing_pending()
 	_refresh_visuals()
-	_refresh_hud()
 
 
 func _exit_tree() -> void:
@@ -139,7 +134,6 @@ func cash_out() -> int:
 	var display_amount: int = cashed_amount if cashed_amount > 0 else prev_pending
 	_pending_total = _sum_game_state_pending()
 	_refresh_visuals()
-	_refresh_hud()
 
 	EventBus.sfx_requested.emit("cash_register", 1.0)
 	_play_bills_fly_animation(display_amount, maxi(stacked_count, 1), origin_top_y)
@@ -168,11 +162,22 @@ func _on_station_changed(station_name: String) -> void:
 	_at_cashout = station_name == "cashout"
 	if not _at_cashout and _hovered:
 		_on_area_mouse_exited()
-	_refresh_hud()
 
 
-func _on_money_changed(_new_amount: int, _delta: int) -> void:
-	_refresh_hud()
+func _on_cashout_requested() -> void:
+	cash_out()
+
+
+func _on_game_reset() -> void:
+	_clear_ticket_stack()
+	if _bills_root != null:
+		for child: Node in _bills_root.get_children():
+			child.queue_free()
+	_pending_total = 0
+	if _hovered:
+		_hovered = false
+		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+	_refresh_visuals()
 
 
 func _on_ticket_finished(ticket: TicketData) -> void:
@@ -190,7 +195,6 @@ func _on_ticket_finished(ticket: TicketData) -> void:
 	EventBus.sfx_requested.emit("tray_win_big" if is_big else "tray_win_small", randf_range(0.97, 1.05))
 
 	_refresh_visuals()
-	_refresh_hud()
 
 
 func _on_winning_tickets_cashed(_total_amount: int, _ticket_count: int) -> void:
@@ -199,7 +203,6 @@ func _on_winning_tickets_cashed(_total_amount: int, _ticket_count: int) -> void:
 	_clear_ticket_stack()
 	_pending_total = _sum_game_state_pending()
 	_refresh_visuals()
-	_refresh_hud()
 
 
 func _sync_from_existing_pending() -> void:
@@ -613,89 +616,6 @@ func _refresh_visuals() -> void:
 	_pad_mat.emission_energy_multiplier = (0.30 if has_winnings else 0.14) + (0.15 if _hovered else 0.0)
 	_tray_light.light_color = active_tint
 	_tray_light.light_energy = (0.95 if has_winnings else 0.42) + (0.25 if _hovered else 0.0)
-
-
-func _build_hud() -> void:
-	_hud_layer = CanvasLayer.new()
-	_hud_layer.name = "CashoutHUD"
-	_hud_layer.layer = 5
-	_hud_layer.visible = false
-	add_child(_hud_layer)
-
-	var root: MarginContainer = MarginContainer.new()
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_theme_constant_override("margin_left", 24)
-	root.add_theme_constant_override("margin_right", 24)
-	root.add_theme_constant_override("margin_bottom", 20)
-	root.add_theme_constant_override("margin_top", 20)
-	_hud_layer.add_child(root)
-
-	var vbox: VBoxContainer = VBoxContainer.new()
-	vbox.alignment = BoxContainer.ALIGNMENT_END
-	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vbox.add_theme_constant_override("separation", 8)
-	root.add_child(vbox)
-
-	var bar: HBoxContainer = HBoxContainer.new()
-	bar.alignment = BoxContainer.ALIGNMENT_CENTER
-	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bar.add_theme_constant_override("separation", 12)
-	vbox.add_child(bar)
-
-	_status_label = Label.new()
-	_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_status_label.add_theme_font_size_override("font_size", 18)
-	_status_label.add_theme_color_override("font_color", Color("#ffe599"))
-	_status_label.add_theme_color_override("font_outline_color", Color("#120d1a"))
-	_status_label.add_theme_constant_override("outline_size", 5)
-	bar.add_child(_status_label)
-
-	_cashout_btn = Button.new()
-	_cashout_btn.name = "CashOutButton"
-	_cashout_btn.text = "兑现收钱 (E)"
-	_cashout_btn.focus_mode = Control.FOCUS_NONE
-	_cashout_btn.custom_minimum_size = Vector2(156.0, 40.0)
-	_cashout_btn.pressed.connect(cash_out)
-	bar.add_child(_cashout_btn)
-
-	var to_machine_btn: Button = Button.new()
-	to_machine_btn.text = "去售票机买票 (2)"
-	to_machine_btn.focus_mode = Control.FOCUS_NONE
-	to_machine_btn.custom_minimum_size = Vector2(156.0, 40.0)
-	to_machine_btn.pressed.connect(func() -> void:
-		EventBus.station_changed.emit("machine")
-	)
-	bar.add_child(to_machine_btn)
-
-	var to_table_btn: Button = Button.new()
-	to_table_btn.text = "回拆票桌 (1)"
-	to_table_btn.focus_mode = Control.FOCUS_NONE
-	to_table_btn.custom_minimum_size = Vector2(124.0, 40.0)
-	to_table_btn.pressed.connect(func() -> void:
-		EventBus.station_changed.emit("table")
-	)
-	bar.add_child(to_table_btn)
-
-	var hint: Label = Label.new()
-	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	hint.text = "点击托盘或按 E 兑现中奖票  ·  按 2 回售票机买票  ·  按 1 回拆票桌"
-	hint.add_theme_font_size_override("font_size", 14)
-	hint.add_theme_color_override("font_color", Color("#d8d0e5"))
-	hint.add_theme_color_override("font_outline_color", Color("#120d1a"))
-	hint.add_theme_constant_override("outline_size", 4)
-	vbox.add_child(hint)
-
-
-func _refresh_hud() -> void:
-	if _hud_layer == null or _status_label == null or _cashout_btn == null:
-		return
-	_hud_layer.visible = _at_cashout
-	var count: int = _stacked_tickets.size()
-	_status_label.text = "待兑奖: $%d (%d 张)  ·  当前现金: $%d" % [_pending_total, count, GameState.cash]
-	_cashout_btn.disabled = _pending_total <= 0 and count == 0 and GameState.pending_win_tickets.is_empty()
-	_cashout_btn.text = "兑现 $%d (E)" % _pending_total if _pending_total > 0 else "兑现收钱 (E)"
 
 
 func _init_resources() -> void:
