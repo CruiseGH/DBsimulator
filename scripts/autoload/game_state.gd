@@ -1,6 +1,7 @@
 extends Node
 
 const DEFAULT_STARTING_CASH: int = 100
+const PITY_TICKETS_REQUIRED: int = 20
 
 var cash: int = DEFAULT_STARTING_CASH
 var machine_credit: int = 0
@@ -14,6 +15,7 @@ var current_station: String = "machine"
 var has_active_ticket: bool = false
 var is_dispensing: bool = false
 var trash_count: int = 0
+var pity_tickets_required: int = PITY_TICKETS_REQUIRED
 var table_state: Dictionary = {}
 var is_muted: bool = false
 
@@ -102,6 +104,14 @@ func claim_bailout(amount: int = 20) -> void:
 		add_cash(amount)
 
 
+func claim_pity_rebate(cash_amount: int, consumed_tickets: int) -> void:
+	if cash_amount <= 0 or consumed_tickets <= 0:
+		return
+	total_won += cash_amount
+	add_cash(cash_amount)
+	EventBus.pity_rebate_claimed.emit(consumed_tickets, cash_amount)
+
+
 func get_net_profit() -> int:
 	return total_won - total_spent
 
@@ -163,6 +173,7 @@ func is_bankrupt() -> bool:
 		and pending_win_tickets.is_empty()
 		and not has_active_ticket
 		and not is_dispensing
+		and trash_count < maxi(1, pity_tickets_required)
 	)
 
 

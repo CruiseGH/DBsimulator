@@ -7,6 +7,7 @@ extends Node3D
 
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
+const PityBowlScript = preload("res://scripts/table/pity_bowl.gd")
 
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
@@ -269,13 +270,12 @@ func _build_table() -> void:
 			_box(_table, Vector3(x, -0.299, end * 0.205), Vector3(0.046, 0.489, 0.046), _steel).rotation.x = -end * 0.68
 	_box(_table, Vector3(0, -0.623, -0.362), Vector3(1.27, 0.05, 0.05), _steel)
 	_desk_lamp()
-	# 黄铜包边的小碟最左侧在 x = 0.546，完全位于桌垫外。
-	var dish: Vector3 = Vector3(0.643, -0.004, -0.196)
-	_turn(_table, dish, [Vector2(0, 0), Vector2(0.067, 0), Vector2(0.078, 0.004),
-		Vector2(0.093, 0.022), Vector2(0.095, 0.028), Vector2(0.09, 0.03),
-		Vector2(0.084, 0.025), Vector2(0.07, 0.009), Vector2(0, 0.009)], _steel, 48)
-	_turn(_table, dish, [Vector2(0.094, 0.023), Vector2(0.097, 0.026), Vector2(0.096, 0.031),
-		Vector2(0.092, 0.033), Vector2(0.087, 0.031), Vector2(0.085, 0.025)], _brass, 48)
+	# 黄铜包边的小碟改造为废票保底回收碗，最左侧在 x = 0.546，完全位于桌垫外。
+	var pity_bowl: PityBowlScript = PityBowlScript.new()
+	pity_bowl.name = "PityBowl"
+	pity_bowl.position = PityBowlScript.DEFAULT_BOWL_POS
+	pity_bowl.set_base_materials(_steel, _brass)
+	_table.add_child(pity_bowl)
 
 
 func _desk_lamp() -> void:
@@ -503,7 +503,7 @@ func _halo(parent: Node3D, pos: Vector3, size: Vector2, tint: Color) -> void:
 func _batch_repeats(root: Node3D) -> void:
 	var groups: Dictionary = {}
 	for child: Node in root.get_children():
-		if child.owner != null or child.name == &"PushButton":
+		if child.owner != null or child.name == &"PushButton" or child.name == &"PityBowl":
 			continue
 		if child is Node3D and not child is MeshInstance3D and child.get_child_count() > 0:
 			_batch_repeats(child as Node3D)

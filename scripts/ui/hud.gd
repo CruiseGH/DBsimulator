@@ -43,7 +43,6 @@ var _table_controls_panel: PanelContainer
 var _quick_tear_btn: Button
 var _auto_tear_btn: Button
 var _flip_btn: Button
-var _clear_trash_btn: Button
 
 var _cashout_bar: PanelContainer
 var _cashout_action_btn: Button
@@ -103,6 +102,7 @@ func _ready() -> void:
 	EventBus.active_ticket_changed.connect(_on_active_ticket_changed)
 	EventBus.table_state_changed.connect(_on_table_state_changed)
 	EventBus.trash_count_changed.connect(_on_trash_count_changed)
+	EventBus.pity_rebate_claimed.connect(_on_pity_rebate_claimed)
 	EventBus.game_reset.connect(_on_game_reset)
 	EventBus.audio_mute_changed.connect(_on_audio_mute_changed)
 
@@ -127,7 +127,7 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if _bankrupt_root != null and _bankrupt_root.visible:
-		if key.keycode in [KEY_1, KEY_KP_1, KEY_2, KEY_KP_2, KEY_3, KEY_KP_3, KEY_SPACE, KEY_E, KEY_C, KEY_ESCAPE]:
+		if key.keycode in [KEY_1, KEY_KP_1, KEY_2, KEY_KP_2, KEY_3, KEY_KP_3, KEY_SPACE, KEY_E, KEY_ESCAPE]:
 			get_viewport().set_input_as_handled()
 
 
@@ -311,14 +311,6 @@ func _build_table_bottom_bar(parent: CenterContainer) -> void:
 	)
 	hbox.add_child(_flip_btn)
 
-	_clear_trash_btn = _make_action_button("清桌 [C]", Vector2(108.0, 36.0), 14)
-	_apply_button_theme(_clear_trash_btn, Color(0.28, 0.06, 0.14, 0.94), COLOR_RED, Color("#ffd4dd"))
-	_clear_trash_btn.pressed.connect(func() -> void:
-		_play_button_click()
-		EventBus.trash_clear_requested.emit()
-	)
-	hbox.add_child(_clear_trash_btn)
-
 
 func _build_cashout_bottom_bar(parent: CenterContainer) -> void:
 	_cashout_bar = PanelContainer.new()
@@ -475,7 +467,12 @@ func _on_table_state_changed(state: Dictionary) -> void:
 
 
 func _on_trash_count_changed(_count: int) -> void:
-	_refresh_table_bar(GameState.table_state)
+	_schedule_bankruptcy_check()
+
+
+func _on_pity_rebate_claimed(_consumed_tickets: int, _cash_amount: int) -> void:
+	_refresh_stats()
+	_schedule_bankruptcy_check()
 
 
 func _on_audio_mute_changed(_muted: bool) -> void:
@@ -586,19 +583,15 @@ func _refresh_table_bar(state: Dictionary) -> void:
 	var has_active: bool = bool(state.get("has_active", false))
 	var unopened: int = GameState.unopened_tickets.size()
 	var has_tickets: bool = has_active or unopened > 0
-	var trash_count: int = GameState.trash_count
 
-	if not has_tickets and trash_count <= 0:
+	if not has_tickets:
 		_table_bar.visible = false
 		return
 
 	_table_bar.visible = true
-	_quick_tear_btn.visible = has_tickets
-	_auto_tear_btn.visible = has_tickets
+	_quick_tear_btn.visible = true
+	_auto_tear_btn.visible = true
 	_flip_btn.visible = has_active
-	_clear_trash_btn.visible = trash_count > 0
-	_clear_trash_btn.text = "清桌 (%d) [C]" % trash_count
-	_clear_trash_btn.disabled = trash_count <= 0
 
 	if not has_active:
 		_table_status_panel.visible = false

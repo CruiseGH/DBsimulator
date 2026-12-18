@@ -2,15 +2,19 @@ extends Node3D
 class_name TrashPile
 
 ## 桌面物理废票堆叠管理器：
-## 未中奖票在持票位置生成逼真已撕开外观的轻量 RigidBody3D，朝正前方抛落桌中自然堆叠，
-## 静止 2.5 秒后冻结为静态刚体，超过上限自动回收最早废票，零常驻 SubViewport。
+## 未中奖票在持票位置生成逼真已撕开外观的活跃 RigidBody3D，朝桌中自然抛落堆叠；
+## 静止后转为按网格/材质分组的 MultiMeshInstance3D 静态合批池与分层碰撞体，
+## 支持无上限“堆成山”并预留批量消耗与吸入动效接口，零常驻 SubViewport。
 
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
 
-@export var max_trash_count: int = 80
+## 废票数量上限；<= 0 表示无上限（允许无限堆成山），> 0 时按最早记录淘汰。
+@export var max_trash_count: int = 0
 @export var freeze_still_seconds: float = 2.5
+## 静态合批后保留精确卡片碰撞体的最大张数（深埋废票由底核支撑碰撞承托，防止穿透与塌陷）。
+@export var max_static_colliders: int = 96
 
 const TICKET_WIDTH: float = 0.090
 const TICKET_HEIGHT: float = 0.130
@@ -25,23 +29,79 @@ const CLOSEUP_VERTICAL_OFFSET: float = 0.010
 const STILL_LINEAR_SPEED_SQ: float = 0.004
 const STILL_ANGULAR_SPEED_SQ: float = 0.06
 const GUARD_COLLISION_LAYER: int = 8
+const GUARD_WALL_HEIGHT: float = 1.45
 const HAND_CLEAR_SECONDS: float = 0.09
+const MIN_FREEZE_AGE_SECONDS: float = 0.35
+const MAX_ACTIVE_SETTLE_AGE: float = 7.5
 
 const TABLE_HALF_W: float = 0.75
 const TABLE_HALF_D: float = 0.46
+const PILE_GRID_COLS: int = 10
+const PILE_GRID_ROWS: int = 6
+const COLLIDER_PRUNE_HYSTERESIS: int = 16
+const INITIAL_BATCH_CAPACITY: int = 64
+const MAX_CONSUME_VISUAL_SAMPLES: int = 16
+const CONSUME_ANIM_DURATION: float = 0.42
+
 const BAKE_TEX_SIZE: Vector2i = Vector2i(256, 416)
 const BREW_BAKE_TEX_SIZE: Vector2i = Vector2i(256, 512)
 const KARROTS_VARIANT_COUNT: int = 3
 
+const TOP_FACE_LOCAL_XFORM: Transform3D = Transform3D(
+	Basis.IDENTITY,
+	Vector3(0.0, CARD_VISUAL_THICKNESS * 0.5 + 0.00015, 0.0)
+)
+const BOTTOM_FACE_LOCAL_XFORM: Transform3D = Transform3D(
+	Basis(Vector3(-1.0, 0.0, 0.0), Vector3(0.0, -1.0, 0.0), Vector3(0.0, 0.0, 1.0)),
+	Vector3(0.0, -CARD_VISUAL_THICKNESS * 0.5 - 0.00015, 0.0)
+)
+
 
 class _TrashRecord extends RefCounted:
-	var body: RigidBody3D
+	var spawn_seq: int = 0
+	var theme_id: String = ""
+	var is_slim: bool = false
+	var reveal_variant_idx: int = -1
+	var body: RigidBody3D = null
+	var static_collider: StaticBody3D = null
+	var transform: Transform3D = Transform3D.IDENTITY
+	var flap_local_transforms: Array[Transform3D] = []
+	var batch_keys: PackedStringArray = PackedStringArray()
+	var batch_slot_indices: PackedInt32Array = PackedInt32Array()
+	var grid_cell: int = -1
 	var age: float = 0.0
 	var still_time: float = 0.0
 	var frozen: bool = false
+	var consumed: bool = false
 
-	func _init(rigid_body: RigidBody3D) -> void:
+	func _init(
+		seq: int,
+		ticket_theme_id: String,
+		slim: bool,
+		variant_idx: int,
+		rigid_body: RigidBody3D,
+		flaps: Array[Transform3D]
+	) -> void:
+		spawn_seq = seq
+		theme_id = ticket_theme_id
+		is_slim = slim
+		reveal_variant_idx = variant_idx
 		body = rigid_body
+		flap_local_transforms = flaps
+		if rigid_body != null:
+			transform = rigid_body.transform
+
+
+class _BatchBucket extends RefCounted:
+	var key: String = ""
+	var mesh: Mesh = null
+	var material: StandardMaterial3D = null
+	var node: MultiMeshInstance3D = null
+	var multimesh: MultiMesh = null
+	var capacity: int = 0
+	var slot_records: Array[_TrashRecord] = []
+	var slot_ref_indices: PackedInt32Array = PackedInt32Array()
+	var slot_transforms: Array[Transform3D] = []
 
 
 var _bold_font: SystemFont
@@ -68,22 +128,36 @@ var _card_shape: BoxShape3D
 var _brew_card_shape: BoxShape3D
 var _physics_mat: PhysicsMaterial
 
+var _batches_root: Node3D
+var _static_colliders_root: Node3D
+var _core_support_body: StaticBody3D
+var _fx_proxies_root: Node3D
+var _batch_buckets: Dictionary = {}
+var _core_support_shapes: Dictionary = {}
+var _fx_proxies: Array[Node3D] = []
+
 var _default_spawn_transform: Transform3D = Transform3D.IDENTITY
 var _entries: Array[_TrashRecord] = []
 var _active_entries: Array[_TrashRecord] = []
-var _at_table: bool = false
+var _cell_max_y: PackedFloat32Array = PackedFloat32Array()
+var _pile_peak_y: float = 0.0
+var _center_pile_y: float = 0.0
+var _batch_aabb_max_y: float = 2.4
+var _static_collider_count: int = 0
+var _spawn_counter: int = 0
 var _variant_cursor: int = 0
 
 
 func _ready() -> void:
 	_init_shared_resources()
+	_init_pile_containers()
 	_compute_default_spawn_transform()
 	_build_table_guards()
 	_bake_realistic_templates()
 
 	EventBus.ticket_finished.connect(_on_ticket_finished)
-	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.trash_clear_requested.connect(clear_table)
+	EventBus.pity_rebate_requested.connect(_on_pity_rebate_requested)
 	EventBus.game_reset.connect(_on_game_reset)
 
 	set_physics_process(false)
@@ -95,10 +169,14 @@ func _physics_process(delta: float) -> void:
 		set_physics_process(false)
 		return
 
+	var max_x: float = TABLE_HALF_W - 0.03
+	var max_z: float = TABLE_HALF_D - 0.03
+	var max_settle_y: float = maxf(0.65, _pile_peak_y + 0.45)
+
 	var i: int = _active_entries.size() - 1
 	while i >= 0:
 		var record: _TrashRecord = _active_entries[i]
-		if record == null or not is_instance_valid(record.body):
+		if record == null or record.consumed or not is_instance_valid(record.body):
 			_active_entries.remove_at(i)
 			i -= 1
 			continue
@@ -122,13 +200,32 @@ func _physics_process(delta: float) -> void:
 			body.linear_velocity = lv
 			body.angular_velocity *= 0.72
 
+		# 极端堆积挤压时的水平兜底防溢出约束，确保不会穿过护栏掉出世界。
+		if absf(body.position.x) > max_x or absf(body.position.z) > max_z:
+			body.position = Vector3(
+				clampf(body.position.x, -max_x, max_x),
+				maxf(body.position.y, MIN_CARD_Y),
+				clampf(body.position.z, -max_z, max_z)
+			)
+			var clamped_lv: Vector3 = body.linear_velocity
+			clamped_lv.x *= -0.2
+			clamped_lv.z *= -0.2
+			body.linear_velocity = clamped_lv
+
+		record.transform = body.transform
+
 		var is_settled_motion: bool = body.sleeping or (
 			body.linear_velocity.length_squared() < STILL_LINEAR_SPEED_SQ
 			and body.angular_velocity.length_squared() < STILL_ANGULAR_SPEED_SQ
 		)
-		if is_settled_motion and body.position.y < 0.50:
+		var force_settle: bool = (
+			record.age >= MAX_ACTIVE_SETTLE_AGE
+			and body.position.y < max_settle_y
+			and body.linear_velocity.length_squared() < 0.09
+		)
+		if (is_settled_motion and record.age >= MIN_FREEZE_AGE_SECONDS and body.position.y < max_settle_y) or force_settle:
 			record.still_time += delta
-			if record.still_time >= freeze_still_seconds:
+			if record.still_time >= freeze_still_seconds or force_settle:
 				_freeze_record(record)
 				_active_entries.remove_at(i)
 		else:
@@ -139,39 +236,132 @@ func _physics_process(delta: float) -> void:
 		set_physics_process(false)
 
 
-func _unhandled_key_input(event: InputEvent) -> void:
-	if not _at_table or _entries.is_empty():
-		return
-	var key: InputEventKey = event as InputEventKey
-	if key == null or not key.pressed or key.echo or key.get_modifiers_mask() != 0:
-		return
-	if key.keycode == KEY_C:
-		clear_table()
-		get_viewport().set_input_as_handled()
-
-
 func clear_table() -> void:
 	var cleared_count: int = _entries.size()
-	for record: _TrashRecord in _entries:
-		if record != null and is_instance_valid(record.body):
-			record.body.queue_free()
-	_entries.clear()
-	_active_entries.clear()
-	set_physics_process(false)
-	_sync_trash_count()
+	_clear_all_internal()
 	if cleared_count > 0:
 		EventBus.sfx_requested.emit("trash_clear", 1.0)
 		EventBus.toast_requested.emit("已清理桌面 %d 张废票" % cleared_count, "normal")
 
 
 func _on_game_reset() -> void:
+	_clear_all_internal()
+
+
+func _clear_all_internal() -> void:
 	for record: _TrashRecord in _entries:
-		if record != null and is_instance_valid(record.body):
+		if record == null:
+			continue
+		record.consumed = true
+		if is_instance_valid(record.body):
+			record.body.collision_layer = 0
+			record.body.collision_mask = 0
 			record.body.queue_free()
+		record.body = null
+		if is_instance_valid(record.static_collider):
+			record.static_collider.collision_layer = 0
+			record.static_collider.queue_free()
+		record.static_collider = null
+		record.batch_keys.clear()
+		record.batch_slot_indices.clear()
+
 	_entries.clear()
 	_active_entries.clear()
+	_static_collider_count = 0
+
+	if is_instance_valid(_static_colliders_root):
+		for child: Node in _static_colliders_root.get_children():
+			child.queue_free()
+
+	for key: Variant in _core_support_shapes.keys():
+		var cs: CollisionShape3D = _core_support_shapes[key] as CollisionShape3D
+		if is_instance_valid(cs):
+			cs.queue_free()
+	_core_support_shapes.clear()
+
+	for key: Variant in _batch_buckets.keys():
+		var bucket: _BatchBucket = _batch_buckets[key] as _BatchBucket
+		if bucket == null:
+			continue
+		bucket.slot_records.clear()
+		bucket.slot_ref_indices.clear()
+		bucket.slot_transforms.clear()
+		if bucket.multimesh != null:
+			bucket.multimesh.visible_instance_count = 0
+			bucket.multimesh.instance_count = 0
+		bucket.capacity = 0
+		if is_instance_valid(bucket.node):
+			bucket.node.visible = false
+
+	for proxy: Node3D in _fx_proxies:
+		if is_instance_valid(proxy):
+			proxy.queue_free()
+	_fx_proxies.clear()
+
+	_pile_peak_y = 0.0
+	_center_pile_y = 0.0
+	for c: int in range(_cell_max_y.size()):
+		_cell_max_y[c] = 0.0
+
 	set_physics_process(false)
 	_sync_trash_count()
+
+
+## 批量消耗桌面废票（供后续回收/保底机制调用）。
+## 优先从票山顶部移除，避免悬空票并同步更新 MultiMesh 与静态碰撞层；
+## 传入非零 target_local_pos 时，对代表样本播放向目标点吸入的 Tween 动画。
+func consume_trash_tickets(count: int, target_local_pos: Vector3 = Vector3.ZERO) -> int:
+	if count <= 0 or _entries.is_empty():
+		return 0
+
+	var actual_count: int = mini(count, _entries.size())
+	var candidates: Array[_TrashRecord] = []
+	candidates.assign(_entries)
+	if actual_count < candidates.size():
+		candidates.sort_custom(_sort_record_for_consume)
+
+	var removed: Array[_TrashRecord] = []
+	removed.resize(actual_count)
+	var had_frozen_removed: bool = false
+
+	for i: int in range(actual_count):
+		var rec: _TrashRecord = candidates[i]
+		rec.consumed = true
+		removed[i] = rec
+		if rec.frozen:
+			had_frozen_removed = true
+			_remove_record_from_batches(rec)
+			_detach_static_collider(rec)
+		elif is_instance_valid(rec.body):
+			rec.transform = rec.body.transform
+			rec.body.collision_layer = 0
+			rec.body.collision_mask = 0
+			rec.body.queue_free()
+			rec.body = null
+
+	var kept_entries: Array[_TrashRecord] = []
+	for rec: _TrashRecord in _entries:
+		if rec != null and not rec.consumed:
+			kept_entries.append(rec)
+	_entries = kept_entries
+
+	var kept_active: Array[_TrashRecord] = []
+	for rec: _TrashRecord in _active_entries:
+		if rec != null and not rec.consumed and is_instance_valid(rec.body):
+			kept_active.append(rec)
+	_active_entries = kept_active
+
+	if _active_entries.is_empty():
+		set_physics_process(false)
+
+	if had_frozen_removed:
+		_refresh_collision_hierarchy()
+
+	if not target_local_pos.is_zero_approx():
+		_spawn_consume_suction_fx(removed, target_local_pos)
+
+	_sync_trash_count()
+	return actual_count
 
 
 func get_trash_count() -> int:
@@ -182,8 +372,35 @@ func get_active_physics_count() -> int:
 	return _active_entries.size()
 
 
-func _on_station_changed(station_name: String) -> void:
-	_at_table = station_name == "table"
+func get_frozen_count() -> int:
+	return maxi(0, _entries.size() - _active_entries.size())
+
+
+func get_static_collider_count() -> int:
+	return _static_collider_count
+
+
+func get_core_support_count() -> int:
+	return _core_support_shapes.size()
+
+
+func get_batched_instance_count() -> int:
+	var total: int = 0
+	for key: Variant in _batch_buckets.keys():
+		var bucket: _BatchBucket = _batch_buckets[key] as _BatchBucket
+		if bucket != null and bucket.multimesh != null:
+			total += bucket.multimesh.visible_instance_count
+	return total
+
+
+func get_pile_center_height() -> float:
+	return _center_pile_y
+
+
+func _on_pity_rebate_requested(ticket_count: int, target_local_pos: Vector3) -> void:
+	if ticket_count <= 0:
+		return
+	consume_trash_tickets(ticket_count, target_local_pos)
 
 
 func _on_ticket_finished(ticket: TicketData) -> void:
@@ -193,26 +410,62 @@ func _on_ticket_finished(ticket: TicketData) -> void:
 
 
 func _spawn_trash_ticket(ticket: TicketData) -> void:
-	var limit: int = maxi(1, max_trash_count)
-	while _entries.size() >= limit:
-		var oldest: _TrashRecord = _entries.pop_front()
-		if oldest != null:
-			_active_entries.erase(oldest)
-			if is_instance_valid(oldest.body):
-				oldest.body.queue_free()
+	if max_trash_count > 0:
+		var need_refresh: bool = false
+		while _entries.size() >= max_trash_count:
+			var oldest: _TrashRecord = _entries.pop_front()
+			if oldest != null:
+				oldest.consumed = true
+				if oldest.frozen:
+					_remove_record_from_batches(oldest)
+					_detach_static_collider(oldest)
+					need_refresh = true
+				else:
+					_active_entries.erase(oldest)
+					if is_instance_valid(oldest.body):
+						oldest.body.collision_layer = 0
+						oldest.body.collision_mask = 0
+						oldest.body.queue_free()
+					oldest.body = null
+		if need_refresh:
+			_refresh_collision_hierarchy()
 
-	var body: RigidBody3D = _build_trash_rigidbody(ticket)
-	var spawn_xform: Transform3D = _resolve_spawn_transform(ticket)
+	var theme_id: String = ticket.theme_id
+	var is_slim: bool = _is_slim_theme(theme_id)
+	var variant_idx: int = _pick_reveal_variant_index(theme_id)
+	var flap_transforms: Array[Transform3D] = _generate_flap_local_transforms(theme_id, ticket.windows.size())
+	var body: RigidBody3D = _build_trash_rigidbody(ticket, is_slim, variant_idx, flap_transforms)
+
+	var base_spawn_xform: Transform3D = _resolve_spawn_transform(ticket)
+	var center_height: float = _estimate_effective_center_height()
+	var local_ground_y: float = _sample_pile_height_near(base_spawn_xform.origin)
+
+	var spawn_origin: Vector3 = base_spawn_xform.origin
+	if center_height > 0.08 or local_ground_y > 0.14:
+		var progressive_lift: float = maxf(0.0, center_height - 0.08) * 0.45
+		var clearance_y: float = maxf(local_ground_y + 0.14, center_height + 0.12)
+		spawn_origin.y = clampf(
+			maxf(spawn_origin.y + progressive_lift, clearance_y),
+			spawn_origin.y,
+			GUARD_WALL_HEIGHT - 0.12
+		)
+		if spawn_origin.y > 0.74:
+			var push_forward: float = clampf((spawn_origin.y - 0.74) * 0.35, 0.0, 0.22)
+			spawn_origin.z = minf(spawn_origin.z, 0.36 - push_forward)
+
 	# 将本地 XZ 平面卡面旋转至与 Ticket3D 持票 XY 平面一致。
-	var card_basis: Basis = spawn_xform.basis * Basis(Vector3.RIGHT, PI * 0.5)
-	body.transform = Transform3D(card_basis.orthonormalized(), spawn_xform.origin)
+	var card_basis: Basis = base_spawn_xform.basis * Basis(Vector3.RIGHT, PI * 0.5)
+	body.transform = Transform3D(card_basis.orthonormalized(), spawn_origin)
 	add_child(body)
 
-	# 朝正前方（-Z，桌垫中央）自然抛丢，附带轻微横向散落与翻滚角速度。
+	# 朝正前方（-Z，桌垫中央）自然抛丢，随票山增高适度抬升上抛分量与横向散落防止卡进山体。
+	var height_ratio: float = clampf(center_height, 0.0, 1.0)
+	var extra_up_v: float = clampf(maxf(0.0, center_height - 0.06) * 1.35, 0.0, 1.15)
+	var spread_x: float = 0.56 + height_ratio * 0.30
 	var local_velocity: Vector3 = Vector3(
-		randf_range(-0.56, 0.56),
-		randf_range(0.16, 0.38),
-		randf_range(-1.82, -1.16)
+		randf_range(-spread_x, spread_x),
+		randf_range(0.16, 0.38) + extra_up_v,
+		randf_range(-1.82 - height_ratio * 0.18, -1.16 + height_ratio * 0.12)
 	)
 	body.linear_velocity = global_transform.basis * local_velocity
 
@@ -223,7 +476,15 @@ func _spawn_trash_ticket(ticket: TicketData) -> void:
 	)
 	body.angular_velocity = global_transform.basis * local_spin
 
-	var record: _TrashRecord = _TrashRecord.new(body)
+	_spawn_counter += 1
+	var record: _TrashRecord = _TrashRecord.new(
+		_spawn_counter,
+		theme_id,
+		is_slim,
+		variant_idx,
+		body,
+		flap_transforms
+	)
 	_entries.append(record)
 	_active_entries.append(record)
 	set_physics_process(true)
@@ -231,17 +492,430 @@ func _spawn_trash_ticket(ticket: TicketData) -> void:
 
 
 func _freeze_record(record: _TrashRecord) -> void:
-	if record.frozen or not is_instance_valid(record.body):
+	if record.frozen or record.consumed or not is_instance_valid(record.body):
 		return
 	record.frozen = true
 	var body: RigidBody3D = record.body
-	body.linear_velocity = Vector3.ZERO
-	body.angular_velocity = Vector3.ZERO
-	body.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
-	body.freeze = true
+	record.transform = body.transform
+
+	# 1) 将卡纸边、正反面和翻折拉片合批写入 MultiMeshInstance3D 池
+	_add_record_to_batches(record)
+
+	# 2) 用轻量静态碰撞体无缝接管物理支撑，随后销毁原活跃 RigidBody3D 及其全部子 MeshInstance3D
+	_attach_static_collider(record)
+	body.collision_layer = 0
+	body.collision_mask = 0
+	body.queue_free()
+	record.body = null
+
+	# 3) O(1) 增量更新高度统计，并在超出精确碰撞配额时触发分层降级
+	var pos: Vector3 = record.transform.origin
+	var cell: int = _pos_to_grid_cell(pos)
+	record.grid_cell = cell
+	if pos.y > _cell_max_y[cell]:
+		_cell_max_y[cell] = pos.y
+	if pos.y > _pile_peak_y:
+		_pile_peak_y = pos.y
+		_update_batch_aabb_if_needed()
+	if _is_in_center_zone(pos) and pos.y > _center_pile_y:
+		_center_pile_y = pos.y
+
+	var budget: int = maxi(16, max_static_colliders)
+	if _static_collider_count > budget + COLLIDER_PRUNE_HYSTERESIS:
+		_refresh_collision_hierarchy()
 
 
-func _build_trash_rigidbody(ticket: TicketData) -> RigidBody3D:
+func _add_record_to_batches(record: _TrashRecord) -> void:
+	var xform: Transform3D = record.transform
+	var edge_key: String = "edge:slim" if record.is_slim else "edge:std"
+	var edge_mesh: Mesh = _brew_edge_mesh if record.is_slim else _edge_mesh
+	_batch_add_instance(_get_or_create_bucket(edge_key, edge_mesh, _edge_mat), record, xform)
+
+	var face_mesh: Mesh = _brew_face_mesh if record.is_slim else _face_mesh
+	var reveal_key: String = "reveal:%s:%d" % [record.theme_id, record.reveal_variant_idx]
+	var reveal_mat: StandardMaterial3D = _get_reveal_material_by_variant(record.theme_id, record.reveal_variant_idx)
+	_batch_add_instance(
+		_get_or_create_bucket(reveal_key, face_mesh, reveal_mat),
+		record,
+		xform * TOP_FACE_LOCAL_XFORM
+	)
+
+	var cover_key: String = "cover:%s" % record.theme_id
+	var cover_mat: StandardMaterial3D = _get_cover_material(record.theme_id)
+	_batch_add_instance(
+		_get_or_create_bucket(cover_key, face_mesh, cover_mat),
+		record,
+		xform * BOTTOM_FACE_LOCAL_XFORM
+	)
+
+	if not record.flap_local_transforms.is_empty():
+		var flap_key: String = _get_flap_batch_key(record.theme_id)
+		var flap_mesh: Mesh = _get_flap_mesh(record.theme_id)
+		var flap_mat: StandardMaterial3D = _get_flap_material(record.theme_id)
+		var flap_bucket: _BatchBucket = _get_or_create_bucket(flap_key, flap_mesh, flap_mat)
+		for local_flap: Transform3D in record.flap_local_transforms:
+			_batch_add_instance(flap_bucket, record, xform * local_flap)
+
+
+func _remove_record_from_batches(record: _TrashRecord) -> void:
+	var part_count: int = record.batch_keys.size()
+	for ref_idx: int in range(part_count):
+		var key: String = record.batch_keys[ref_idx]
+		var bucket: _BatchBucket = _batch_buckets.get(key, null) as _BatchBucket
+		if bucket == null:
+			continue
+		var slot_idx: int = record.batch_slot_indices[ref_idx]
+		var last_idx: int = bucket.slot_records.size() - 1
+		if slot_idx < 0 or slot_idx > last_idx:
+			continue
+		if slot_idx != last_idx:
+			var moved_record: _TrashRecord = bucket.slot_records[last_idx]
+			var moved_ref_idx: int = bucket.slot_ref_indices[last_idx]
+			var moved_xform: Transform3D = bucket.slot_transforms[last_idx]
+			bucket.slot_records[slot_idx] = moved_record
+			bucket.slot_ref_indices[slot_idx] = moved_ref_idx
+			bucket.slot_transforms[slot_idx] = moved_xform
+			if moved_record != null and moved_ref_idx >= 0 and moved_ref_idx < moved_record.batch_slot_indices.size():
+				moved_record.batch_slot_indices[moved_ref_idx] = slot_idx
+			bucket.multimesh.set_instance_transform(slot_idx, moved_xform)
+
+		bucket.slot_records.pop_back()
+		bucket.slot_ref_indices.resize(last_idx)
+		bucket.slot_transforms.pop_back()
+		bucket.multimesh.visible_instance_count = last_idx
+		if last_idx == 0:
+			bucket.node.visible = false
+
+	record.batch_keys.clear()
+	record.batch_slot_indices.clear()
+
+
+func _get_or_create_bucket(key: String, mesh: Mesh, material: StandardMaterial3D) -> _BatchBucket:
+	if _batch_buckets.has(key):
+		return _batch_buckets[key] as _BatchBucket
+
+	var bucket: _BatchBucket = _BatchBucket.new()
+	bucket.key = key
+	bucket.mesh = mesh
+	bucket.material = material
+
+	var mm: MultiMesh = MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = 0
+	mm.visible_instance_count = 0
+
+	var node: MultiMeshInstance3D = MultiMeshInstance3D.new()
+	node.name = "Batch_%s" % key.replace(":", "_")
+	node.multimesh = mm
+	node.material_override = material
+	node.custom_aabb = _make_batch_aabb()
+	node.visible = false
+	_batches_root.add_child(node)
+
+	bucket.multimesh = mm
+	bucket.node = node
+	_batch_buckets[key] = bucket
+	return bucket
+
+
+func _batch_add_instance(bucket: _BatchBucket, record: _TrashRecord, xform: Transform3D) -> void:
+	var slot_idx: int = bucket.slot_records.size()
+	var ref_idx: int = record.batch_keys.size()
+	bucket.slot_records.append(record)
+	bucket.slot_ref_indices.append(ref_idx)
+	bucket.slot_transforms.append(xform)
+	record.batch_keys.append(bucket.key)
+	record.batch_slot_indices.append(slot_idx)
+
+	var new_count: int = bucket.slot_records.size()
+	if new_count > bucket.capacity:
+		var new_cap: int = maxi(INITIAL_BATCH_CAPACITY, bucket.capacity * 2)
+		while new_cap < new_count:
+			new_cap *= 2
+		bucket.capacity = new_cap
+		bucket.multimesh.instance_count = new_cap
+		for idx: int in range(new_count):
+			bucket.multimesh.set_instance_transform(idx, bucket.slot_transforms[idx])
+	else:
+		bucket.multimesh.set_instance_transform(slot_idx, xform)
+
+	bucket.multimesh.visible_instance_count = new_count
+	if not bucket.node.visible:
+		bucket.node.visible = true
+
+
+func _attach_static_collider(record: _TrashRecord) -> void:
+	if record.static_collider != null and is_instance_valid(record.static_collider):
+		return
+	var static_body: StaticBody3D = StaticBody3D.new()
+	static_body.collision_layer = 1
+	static_body.collision_mask = 0
+	static_body.input_ray_pickable = false
+	static_body.physics_material_override = _physics_mat
+	static_body.transform = record.transform
+
+	var cs: CollisionShape3D = CollisionShape3D.new()
+	cs.shape = _brew_card_shape if record.is_slim else _card_shape
+	static_body.add_child(cs)
+
+	_static_colliders_root.add_child(static_body)
+	record.static_collider = static_body
+	_static_collider_count += 1
+
+
+func _detach_static_collider(record: _TrashRecord) -> void:
+	if record.static_collider == null:
+		return
+	if is_instance_valid(record.static_collider):
+		record.static_collider.collision_layer = 0
+		record.static_collider.queue_free()
+	record.static_collider = null
+	_static_collider_count = maxi(0, _static_collider_count - 1)
+
+
+func _refresh_collision_hierarchy() -> void:
+	var cell_count: int = PILE_GRID_COLS * PILE_GRID_ROWS
+	var cell_records: Array[Array] = []
+	cell_records.resize(cell_count)
+	for c: int in range(cell_count):
+		cell_records[c] = []
+		_cell_max_y[c] = 0.0
+
+	var frozen_records: Array[_TrashRecord] = []
+	var peak_y: float = 0.0
+	var center_y: float = 0.0
+
+	for record: _TrashRecord in _entries:
+		if record == null or record.consumed or not record.frozen:
+			continue
+		frozen_records.append(record)
+		var pos: Vector3 = record.transform.origin
+		var cell: int = _pos_to_grid_cell(pos)
+		record.grid_cell = cell
+		(cell_records[cell] as Array).append(record)
+		if pos.y > _cell_max_y[cell]:
+			_cell_max_y[cell] = pos.y
+		if pos.y > peak_y:
+			peak_y = pos.y
+		if _is_in_center_zone(pos) and pos.y > center_y:
+			center_y = pos.y
+
+	_pile_peak_y = peak_y
+	_center_pile_y = center_y
+	_update_batch_aabb_if_needed()
+
+	var budget: int = maxi(16, max_static_colliders)
+	var keep_map: Dictionary = {}
+
+	if frozen_records.size() <= budget:
+		for record: _TrashRecord in frozen_records:
+			keep_map[record] = true
+	else:
+		# 第一轮：每个有票的格子优先保留最顶层 1 张精确静态碰撞体，稳固整桌表层斜面轮廓。
+		var top_per_cell: Array[_TrashRecord] = []
+		var leftovers: Array[_TrashRecord] = []
+		for c: int in range(cell_count):
+			var bucket_list: Array = cell_records[c]
+			if bucket_list.is_empty():
+				continue
+			bucket_list.sort_custom(_sort_record_by_y_desc)
+			top_per_cell.append(bucket_list[0] as _TrashRecord)
+			for idx: int in range(1, bucket_list.size()):
+				leftovers.append(bucket_list[idx] as _TrashRecord)
+
+		if top_per_cell.size() > budget:
+			top_per_cell.sort_custom(_sort_record_by_y_desc)
+		var take_top: int = mini(budget, top_per_cell.size())
+		for idx: int in range(take_top):
+			keep_map[top_per_cell[idx]] = true
+
+		# 第二轮：剩余精确碰撞名额按全局高度降序补足山峰表层厚度。
+		if keep_map.size() < budget and not leftovers.is_empty():
+			leftovers.sort_custom(_sort_record_by_y_desc)
+			var remain: int = budget - keep_map.size()
+			var take_more: int = mini(remain, leftovers.size())
+			for idx: int in range(take_more):
+				keep_map[leftovers[idx]] = true
+
+	var buried_max_y: PackedFloat32Array = PackedFloat32Array()
+	buried_max_y.resize(cell_count)
+	var buried_counts: PackedInt32Array = PackedInt32Array()
+	buried_counts.resize(cell_count)
+	var lowest_exact_y: PackedFloat32Array = PackedFloat32Array()
+	lowest_exact_y.resize(cell_count)
+	for c: int in range(cell_count):
+		buried_max_y[c] = 0.0
+		buried_counts[c] = 0
+		lowest_exact_y[c] = INF
+
+	for record: _TrashRecord in frozen_records:
+		var c: int = record.grid_cell
+		var y: float = record.transform.origin.y
+		if keep_map.has(record):
+			_attach_static_collider(record)
+			if y < lowest_exact_y[c]:
+				lowest_exact_y[c] = y
+		else:
+			_detach_static_collider(record)
+			buried_counts[c] += 1
+			if y > buried_max_y[c]:
+				buried_max_y[c] = y
+
+	_rebuild_core_support_shapes(buried_max_y, buried_counts, lowest_exact_y)
+
+
+func _rebuild_core_support_shapes(
+	buried_max_y: PackedFloat32Array,
+	buried_counts: PackedInt32Array,
+	lowest_exact_y: PackedFloat32Array
+) -> void:
+	var cell_w: float = (TABLE_HALF_W * 2.0) / float(PILE_GRID_COLS)
+	var cell_d: float = (TABLE_HALF_D * 2.0) / float(PILE_GRID_ROWS)
+	var box_w: float = cell_w * 0.88
+	var box_d: float = cell_d * 0.88
+	var cell_count: int = PILE_GRID_COLS * PILE_GRID_ROWS
+
+	for c: int in range(cell_count):
+		var count: int = buried_counts[c]
+		var cap_y: float = buried_max_y[c]
+		if lowest_exact_y[c] < INF:
+			cap_y = minf(cap_y, lowest_exact_y[c])
+		var support_h: float = cap_y - CARD_COLLIDER_THICKNESS
+		var need_support: bool = count >= 2 and support_h >= 0.008
+
+		if not need_support:
+			if _core_support_shapes.has(c):
+				var old_cs: CollisionShape3D = _core_support_shapes[c] as CollisionShape3D
+				if is_instance_valid(old_cs):
+					old_cs.queue_free()
+				_core_support_shapes.erase(c)
+			continue
+
+		var col: int = c % PILE_GRID_COLS
+		var row: int = c / PILE_GRID_COLS
+		var cx: float = -TABLE_HALF_W + (float(col) + 0.5) * cell_w
+		var cz: float = -TABLE_HALF_D + (float(row) + 0.5) * cell_d
+
+		var cs: CollisionShape3D = _core_support_shapes.get(c, null) as CollisionShape3D
+		if cs == null or not is_instance_valid(cs):
+			cs = CollisionShape3D.new()
+			cs.name = "CoreCell_%d" % c
+			var box: BoxShape3D = BoxShape3D.new()
+			box.margin = 0.002
+			cs.shape = box
+			_core_support_body.add_child(cs)
+			_core_support_shapes[c] = cs
+
+		var shape_box: BoxShape3D = cs.shape as BoxShape3D
+		shape_box.size = Vector3(box_w, support_h, box_d)
+		cs.position = Vector3(cx, support_h * 0.5, cz)
+
+
+func _spawn_consume_suction_fx(removed: Array[_TrashRecord], target_local_pos: Vector3) -> void:
+	if removed.is_empty() or not is_inside_tree():
+		return
+
+	var total: int = removed.size()
+	var sample_count: int = mini(total, MAX_CONSUME_VISUAL_SAMPLES)
+	for k: int in range(sample_count):
+		var src_idx: int = 0
+		if sample_count > 1:
+			src_idx = int(floor(float(k) * float(total - 1) / float(sample_count - 1)))
+		var rec: _TrashRecord = removed[src_idx]
+		if rec == null:
+			continue
+
+		var proxy: Node3D = _build_visual_proxy(rec)
+		var start_xform: Transform3D = rec.transform
+		var start_pos: Vector3 = start_xform.origin
+		var start_basis: Basis = start_xform.basis.orthonormalized()
+		proxy.transform = Transform3D(start_basis, start_pos)
+		_fx_proxies_root.add_child(proxy)
+		_fx_proxies.append(proxy)
+
+		var mid_pos: Vector3 = start_pos.lerp(target_local_pos, 0.45) + Vector3(
+			randf_range(-0.07, 0.07),
+			randf_range(0.12, 0.24),
+			randf_range(-0.07, 0.07)
+		)
+		var raw_axis: Vector3 = Vector3(
+			randf_range(-1.0, 1.0),
+			randf_range(-1.0, 1.0),
+			randf_range(-1.0, 1.0)
+		)
+		var spin_axis: Vector3 = raw_axis.normalized() if raw_axis.length_squared() > 0.001 else Vector3.UP
+		var spin_angle: float = randf_range(3.5, 7.0)
+		var delay: float = float(k) * 0.015
+
+		var tween: Tween = proxy.create_tween()
+		if delay > 0.0:
+			tween.tween_interval(delay)
+		tween.tween_method(
+			func(t: float) -> void:
+				if not is_instance_valid(proxy):
+					return
+				var inv: float = 1.0 - t
+				var pos: Vector3 = (
+					inv * inv * start_pos
+					+ 2.0 * inv * t * mid_pos
+					+ t * t * target_local_pos
+				)
+				var sc: float = lerpf(1.0, 0.16, t * t)
+				var rot_basis: Basis = Basis(spin_axis, spin_angle * t) * start_basis
+				proxy.transform = Transform3D(rot_basis.scaled(Vector3(sc, sc, sc)), pos),
+			0.0,
+			1.0,
+			CONSUME_ANIM_DURATION
+		).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		tween.tween_callback(_finish_visual_proxy.bind(proxy))
+
+
+func _finish_visual_proxy(proxy: Node3D) -> void:
+	_fx_proxies.erase(proxy)
+	if is_instance_valid(proxy):
+		proxy.queue_free()
+
+
+func _build_visual_proxy(record: _TrashRecord) -> Node3D:
+	var root: Node3D = Node3D.new()
+
+	var edge: MeshInstance3D = MeshInstance3D.new()
+	edge.mesh = _brew_edge_mesh if record.is_slim else _edge_mesh
+	edge.material_override = _edge_mat
+	root.add_child(edge)
+
+	var top_face: MeshInstance3D = MeshInstance3D.new()
+	top_face.mesh = _brew_face_mesh if record.is_slim else _face_mesh
+	top_face.material_override = _get_reveal_material_by_variant(record.theme_id, record.reveal_variant_idx)
+	top_face.transform = TOP_FACE_LOCAL_XFORM
+	root.add_child(top_face)
+
+	var bottom_face: MeshInstance3D = MeshInstance3D.new()
+	bottom_face.mesh = _brew_face_mesh if record.is_slim else _face_mesh
+	bottom_face.material_override = _get_cover_material(record.theme_id)
+	bottom_face.transform = BOTTOM_FACE_LOCAL_XFORM
+	root.add_child(bottom_face)
+
+	if not record.flap_local_transforms.is_empty():
+		var flap_mesh: Mesh = _get_flap_mesh(record.theme_id)
+		var flap_mat: StandardMaterial3D = _get_flap_material(record.theme_id)
+		for local_flap: Transform3D in record.flap_local_transforms:
+			var flap: MeshInstance3D = MeshInstance3D.new()
+			flap.mesh = flap_mesh
+			flap.material_override = flap_mat
+			flap.transform = local_flap
+			root.add_child(flap)
+
+	return root
+
+
+func _build_trash_rigidbody(
+	ticket: TicketData,
+	is_slim: bool,
+	variant_idx: int,
+	flap_transforms: Array[Transform3D]
+) -> RigidBody3D:
 	var body: RigidBody3D = RigidBody3D.new()
 	body.name = "TrashTicket_%d" % ticket.ticket_uid
 	body.mass = 1.0
@@ -253,8 +927,6 @@ func _build_trash_rigidbody(ticket: TicketData) -> RigidBody3D:
 	body.physics_material_override = _physics_mat
 	body.collision_layer = 0
 	body.collision_mask = 1 | GUARD_COLLISION_LAYER
-
-	var is_slim: bool = ticket.theme_id == "brew_pub_joe" or ticket.theme_id == "one_nation_one_flag"
 
 	var collider: CollisionShape3D = CollisionShape3D.new()
 	collider.shape = _brew_card_shape if is_slim else _card_shape
@@ -271,8 +943,8 @@ func _build_trash_rigidbody(ticket: TicketData) -> RigidBody3D:
 	var top_face: MeshInstance3D = MeshInstance3D.new()
 	top_face.name = "RevealFace"
 	top_face.mesh = _brew_face_mesh if is_slim else _face_mesh
-	top_face.material_override = _get_reveal_material(ticket.theme_id)
-	top_face.position = Vector3(0.0, CARD_VISUAL_THICKNESS * 0.5 + 0.00015, 0.0)
+	top_face.material_override = _get_reveal_material_by_variant(ticket.theme_id, variant_idx)
+	top_face.transform = TOP_FACE_LOCAL_XFORM
 	body.add_child(top_face)
 
 	# 底面：真实封面印刷面（翻面落桌时同样呈现完整真票外观）
@@ -280,76 +952,209 @@ func _build_trash_rigidbody(ticket: TicketData) -> RigidBody3D:
 	bottom_face.name = "CoverFace"
 	bottom_face.mesh = _brew_face_mesh if is_slim else _face_mesh
 	bottom_face.material_override = _get_cover_material(ticket.theme_id)
-	bottom_face.position = Vector3(0.0, -CARD_VISUAL_THICKNESS * 0.5 - 0.00015, 0.0)
-	bottom_face.rotation.z = PI
+	bottom_face.transform = BOTTOM_FACE_LOCAL_XFORM
 	body.add_child(bottom_face)
 
-	# 还原真实撕开后的翻折拉片形态
-	if ticket.theme_id == "karrots":
+	# 还原真实撕开后的翻折拉片形态（与静态合批使用完全一致的本地变换）
+	var flap_mesh: Mesh = _get_flap_mesh(ticket.theme_id)
+	var flap_mat: StandardMaterial3D = _get_flap_material(ticket.theme_id)
+	for idx: int in range(flap_transforms.size()):
+		var flap: MeshInstance3D = MeshInstance3D.new()
+		flap.name = "TornFlap_%d" % idx
+		flap.mesh = flap_mesh
+		flap.material_override = flap_mat
+		flap.transform = flap_transforms[idx]
+		body.add_child(flap)
+
+	return body
+
+
+func _generate_flap_local_transforms(theme_id: String, window_count: int) -> Array[Transform3D]:
+	var flaps: Array[Transform3D] = []
+	if theme_id == "karrots":
 		# Karrots 单窗从右向左撕开，在左侧边缘留下深灰反折纸页
-		var hinge: Node3D = Node3D.new()
-		hinge.name = "TornFlapHinge"
-		hinge.position = Vector3(-TICKET_WIDTH * 0.42, CARD_VISUAL_THICKNESS * 0.5 + 0.0004, 0.002)
-		hinge.rotation = Vector3(0.0, randf_range(-0.04, 0.04), randf_range(-0.18, -0.05))
-		body.add_child(hinge)
-
-		var flap: MeshInstance3D = MeshInstance3D.new()
-		flap.name = "TornFlap"
-		flap.mesh = _karrots_flap_mesh
-		flap.material_override = _karrots_flap_mat
-		flap.position = Vector3(-0.025, 0.0, 0.0)
-		hinge.add_child(flap)
-	elif ticket.theme_id == "one_nation_one_flag":
+		var hinge_pos: Vector3 = Vector3(-TICKET_WIDTH * 0.42, CARD_VISUAL_THICKNESS * 0.5 + 0.0004, 0.002)
+		var hinge_rot: Vector3 = Vector3(0.0, randf_range(-0.04, 0.04), randf_range(-0.18, -0.05))
+		var hinge_xform: Transform3D = Transform3D(Basis.from_euler(hinge_rot), hinge_pos)
+		flaps.append(hinge_xform * Transform3D(Basis.IDENTITY, Vector3(-0.025, 0.0, 0.0)))
+	elif theme_id == "one_nation_one_flag":
 		# One Nation, One Flag 单窗从右向左撕开，细长 1:2 卡体左侧留下整页深灰反折拉片。
-		var hinge: Node3D = Node3D.new()
-		hinge.name = "TornFlapHinge"
-		hinge.position = Vector3(-BREW_TICKET_WIDTH * 0.42, CARD_VISUAL_THICKNESS * 0.5 + 0.0004, 0.001)
-		hinge.rotation = Vector3(0.0, randf_range(-0.04, 0.04), randf_range(-0.18, -0.05))
-		body.add_child(hinge)
-
-		var flap: MeshInstance3D = MeshInstance3D.new()
-		flap.name = "TornFlap"
-		flap.mesh = _one_nation_flap_mesh
-		flap.material_override = _karrots_flap_mat
-		flap.position = Vector3(-0.021, 0.0, 0.0)
-		hinge.add_child(flap)
-	elif ticket.theme_id == "brew_pub_joe":
+		var hinge_pos: Vector3 = Vector3(-BREW_TICKET_WIDTH * 0.42, CARD_VISUAL_THICKNESS * 0.5 + 0.0004, 0.001)
+		var hinge_rot: Vector3 = Vector3(0.0, randf_range(-0.04, 0.04), randf_range(-0.18, -0.05))
+		var hinge_xform: Transform3D = Transform3D(Basis.from_euler(hinge_rot), hinge_pos)
+		flaps.append(hinge_xform * Transform3D(Basis.IDENTITY, Vector3(-0.021, 0.0, 0.0)))
+	elif theme_id == "brew_pub_joe":
 		# Brew Pub Joe 5 窗从右向左撕开，左侧边缘留出 5 条深灰反折拉片（1:2 细长卡体）。
 		for idx: int in range(BrewPubJoePrint.WINDOW_COUNT):
 			var z_off: float = (float(idx) - 2.0) * 0.0244
-			var hinge: Node3D = Node3D.new()
-			hinge.name = "TornFlapHinge_%d" % idx
-			hinge.position = Vector3(-BREW_TICKET_WIDTH * 0.42, CARD_VISUAL_THICKNESS * 0.5 + 0.0005, z_off)
-			hinge.rotation = Vector3(randf_range(-0.06, 0.06), randf_range(-0.08, 0.08), randf_range(-0.34, -0.10))
-			body.add_child(hinge)
-
-			var flap: MeshInstance3D = MeshInstance3D.new()
-			flap.name = "TornFlap_%d" % idx
-			flap.mesh = _brew_flap_mesh
-			flap.material_override = _karrots_flap_mat
-			flap.position = Vector3(-0.019, 0.0, 0.0)
-			hinge.add_child(flap)
+			var hinge_pos: Vector3 = Vector3(-BREW_TICKET_WIDTH * 0.42, CARD_VISUAL_THICKNESS * 0.5 + 0.0005, z_off)
+			var hinge_rot: Vector3 = Vector3(
+				randf_range(-0.06, 0.06),
+				randf_range(-0.08, 0.08),
+				randf_range(-0.34, -0.10)
+			)
+			var hinge_xform: Transform3D = Transform3D(Basis.from_euler(hinge_rot), hinge_pos)
+			flaps.append(hinge_xform * Transform3D(Basis.IDENTITY, Vector3(-0.019, 0.0, 0.0)))
 	else:
-		# 其他多窗票（Royal Five）从左向右撕开，在右侧留出多条微翘纸条
-		var count: int = clampi(ticket.windows.size(), 1, 5)
+		# 其他多窗票从左向右撕开，在右侧留出多条微翘纸条
+		var count: int = clampi(window_count, 1, 5)
 		var visible_flaps: int = mini(count, 3)
 		for idx: int in range(visible_flaps):
 			var z_off: float = 0.0
 			if visible_flaps > 1:
 				z_off = (float(idx) - float(visible_flaps - 1) * 0.5) * 0.027
-			var flap: MeshInstance3D = MeshInstance3D.new()
-			flap.name = "TornStrip_%d" % idx
-			flap.mesh = _strip_flap_mesh
-			flap.material_override = _strip_flap_mat
-			flap.position = Vector3(TICKET_WIDTH * 0.49, CARD_VISUAL_THICKNESS * 0.5 + 0.0018, z_off)
-			flap.rotation = Vector3(
+			var flap_pos: Vector3 = Vector3(TICKET_WIDTH * 0.49, CARD_VISUAL_THICKNESS * 0.5 + 0.0018, z_off)
+			var flap_rot: Vector3 = Vector3(
 				randf_range(-0.08, 0.08),
 				randf_range(-0.10, 0.10),
 				randf_range(0.16, 0.36)
 			)
-			body.add_child(flap)
+			flaps.append(Transform3D(Basis.from_euler(flap_rot), flap_pos))
+	return flaps
 
-	return body
+
+func _is_slim_theme(theme_id: String) -> bool:
+	return theme_id == "brew_pub_joe" or theme_id == "one_nation_one_flag"
+
+
+func _get_flap_batch_key(theme_id: String) -> String:
+	if theme_id == "karrots":
+		return "flap:karrots"
+	if theme_id == "one_nation_one_flag":
+		return "flap:one_nation"
+	if theme_id == "brew_pub_joe":
+		return "flap:brew"
+	return "flap:strip"
+
+
+func _get_flap_mesh(theme_id: String) -> Mesh:
+	if theme_id == "karrots":
+		return _karrots_flap_mesh
+	if theme_id == "one_nation_one_flag":
+		return _one_nation_flap_mesh
+	if theme_id == "brew_pub_joe":
+		return _brew_flap_mesh
+	return _strip_flap_mesh
+
+
+func _get_flap_material(theme_id: String) -> StandardMaterial3D:
+	if theme_id == "karrots" or theme_id == "one_nation_one_flag" or theme_id == "brew_pub_joe":
+		return _karrots_flap_mat
+	return _strip_flap_mat
+
+
+func _pos_to_grid_cell(pos: Vector3) -> int:
+	var nx: float = (pos.x + TABLE_HALF_W) / (TABLE_HALF_W * 2.0)
+	var nz: float = (pos.z + TABLE_HALF_D) / (TABLE_HALF_D * 2.0)
+	var col: int = clampi(int(floor(nx * float(PILE_GRID_COLS))), 0, PILE_GRID_COLS - 1)
+	var row: int = clampi(int(floor(nz * float(PILE_GRID_ROWS))), 0, PILE_GRID_ROWS - 1)
+	return row * PILE_GRID_COLS + col
+
+
+func _is_in_center_zone(pos: Vector3) -> bool:
+	return absf(pos.x) <= TABLE_HALF_W * 0.55 and absf(pos.z) <= TABLE_HALF_D * 0.65
+
+
+func _estimate_effective_center_height() -> float:
+	var h: float = _center_pile_y
+	for rec: _TrashRecord in _active_entries:
+		if rec == null or rec.consumed or not is_instance_valid(rec.body):
+			continue
+		if rec.age < 0.30:
+			continue
+		var pos: Vector3 = rec.body.position
+		if _is_in_center_zone(pos) and pos.y > h:
+			h = pos.y
+	return h
+
+
+func _sample_pile_height_near(pos: Vector3) -> float:
+	var nx: float = (pos.x + TABLE_HALF_W) / (TABLE_HALF_W * 2.0)
+	var nz: float = (pos.z + TABLE_HALF_D) / (TABLE_HALF_D * 2.0)
+	var base_col: int = clampi(int(floor(nx * float(PILE_GRID_COLS))), 0, PILE_GRID_COLS - 1)
+	var base_row: int = clampi(int(floor(nz * float(PILE_GRID_ROWS))), 0, PILE_GRID_ROWS - 1)
+	var max_y: float = 0.0
+	for dr: int in range(-1, 2):
+		var r: int = base_row + dr
+		if r < 0 or r >= PILE_GRID_ROWS:
+			continue
+		for dc: int in range(-1, 2):
+			var c: int = base_col + dc
+			if c < 0 or c >= PILE_GRID_COLS:
+				continue
+			var cell_y: float = _cell_max_y[r * PILE_GRID_COLS + c]
+			if cell_y > max_y:
+				max_y = cell_y
+	return max_y
+
+
+func _get_record_y(record: _TrashRecord) -> float:
+	if record.frozen:
+		return record.transform.origin.y
+	if is_instance_valid(record.body):
+		return record.body.position.y
+	return record.transform.origin.y
+
+
+func _sort_record_by_y_desc(a: _TrashRecord, b: _TrashRecord) -> bool:
+	var ay: float = a.transform.origin.y
+	var by: float = b.transform.origin.y
+	if not is_equal_approx(ay, by):
+		return ay > by
+	return a.spawn_seq > b.spawn_seq
+
+
+func _sort_record_for_consume(a: _TrashRecord, b: _TrashRecord) -> bool:
+	var ay: float = _get_record_y(a)
+	var by: float = _get_record_y(b)
+	if not is_equal_approx(ay, by):
+		return ay > by
+	return a.spawn_seq > b.spawn_seq
+
+
+func _make_batch_aabb() -> AABB:
+	var pad: float = 0.30
+	return AABB(
+		Vector3(-TABLE_HALF_W - pad, -0.10, -TABLE_HALF_D - pad),
+		Vector3((TABLE_HALF_W + pad) * 2.0, _batch_aabb_max_y + 0.10, (TABLE_HALF_D + pad) * 2.0)
+	)
+
+
+func _update_batch_aabb_if_needed() -> void:
+	if _pile_peak_y + 0.50 <= _batch_aabb_max_y:
+		return
+	_batch_aabb_max_y = _pile_peak_y + 1.0
+	var aabb: AABB = _make_batch_aabb()
+	for key: Variant in _batch_buckets.keys():
+		var bucket: _BatchBucket = _batch_buckets[key] as _BatchBucket
+		if bucket != null and is_instance_valid(bucket.node):
+			bucket.node.custom_aabb = aabb
+
+
+func _init_pile_containers() -> void:
+	_cell_max_y.resize(PILE_GRID_COLS * PILE_GRID_ROWS)
+	for c: int in range(_cell_max_y.size()):
+		_cell_max_y[c] = 0.0
+
+	_batches_root = Node3D.new()
+	_batches_root.name = "FrozenBatches"
+	add_child(_batches_root)
+
+	_static_colliders_root = Node3D.new()
+	_static_colliders_root.name = "FrozenColliders"
+	add_child(_static_colliders_root)
+
+	_core_support_body = StaticBody3D.new()
+	_core_support_body.name = "PileCoreSupport"
+	_core_support_body.collision_layer = 1
+	_core_support_body.collision_mask = 0
+	_core_support_body.input_ray_pickable = false
+	_core_support_body.physics_material_override = _physics_mat
+	add_child(_core_support_body)
+
+	_fx_proxies_root = Node3D.new()
+	_fx_proxies_root.name = "ConsumeFxProxies"
+	add_child(_fx_proxies_root)
 
 
 func _resolve_spawn_transform(ticket: TicketData) -> Transform3D:
@@ -386,7 +1191,7 @@ func _compute_default_spawn_transform() -> void:
 
 
 func _build_table_guards() -> void:
-	# 仅对废票生效的隐形桌沿护栏（第 4 碰撞层），避免废票堆高后滑落桌外掉出世界。
+	# 仅对废票生效的加高隐形桌沿护栏（第 4 碰撞层），避免高堆废票从桌边滑出世界。
 	var guard_body: StaticBody3D = StaticBody3D.new()
 	guard_body.name = "TableEdgeGuards"
 	guard_body.collision_layer = GUARD_COLLISION_LAYER
@@ -394,8 +1199,8 @@ func _build_table_guards() -> void:
 	guard_body.input_ray_pickable = false
 	add_child(guard_body)
 
-	var wall_h: float = 0.42
-	var wall_t: float = 0.06
+	var wall_h: float = GUARD_WALL_HEIGHT
+	var wall_t: float = 0.08
 	var wall_y: float = wall_h * 0.5 - 0.04
 	var specs: Array[Array] = [
 		[Vector3(-TABLE_HALF_W - wall_t * 0.5, wall_y, 0.0), Vector3(wall_t, wall_h, TABLE_HALF_D * 2.0 + wall_t * 2.0)],
@@ -633,19 +1438,29 @@ func _create_fallback_cover_texture(theme: TicketThemeData) -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 
-func _get_reveal_material(theme_id: String) -> StandardMaterial3D:
+func _pick_reveal_variant_index(theme_id: String) -> int:
 	if theme_id == "karrots" and not _karrots_reveal_variants.is_empty():
-		var mat: StandardMaterial3D = _karrots_reveal_variants[_variant_cursor % _karrots_reveal_variants.size()]
+		var idx: int = _variant_cursor % _karrots_reveal_variants.size()
 		_variant_cursor += 1
-		return mat
+		return idx
 	if theme_id == "brew_pub_joe" and not _brew_reveal_variants.is_empty():
-		var mat: StandardMaterial3D = _brew_reveal_variants[_variant_cursor % _brew_reveal_variants.size()]
+		var idx: int = _variant_cursor % _brew_reveal_variants.size()
 		_variant_cursor += 1
-		return mat
+		return idx
 	if theme_id == "one_nation_one_flag" and not _one_nation_reveal_variants.is_empty():
-		var mat: StandardMaterial3D = _one_nation_reveal_variants[_variant_cursor % _one_nation_reveal_variants.size()]
+		var idx: int = _variant_cursor % _one_nation_reveal_variants.size()
 		_variant_cursor += 1
-		return mat
+		return idx
+	return -1
+
+
+func _get_reveal_material_by_variant(theme_id: String, variant_idx: int) -> StandardMaterial3D:
+	if theme_id == "karrots" and variant_idx >= 0 and variant_idx < _karrots_reveal_variants.size():
+		return _karrots_reveal_variants[variant_idx]
+	if theme_id == "brew_pub_joe" and variant_idx >= 0 and variant_idx < _brew_reveal_variants.size():
+		return _brew_reveal_variants[variant_idx]
+	if theme_id == "one_nation_one_flag" and variant_idx >= 0 and variant_idx < _one_nation_reveal_variants.size():
+		return _one_nation_reveal_variants[variant_idx]
 	if _reveal_materials.has(theme_id):
 		return _reveal_materials[theme_id] as StandardMaterial3D
 	var fallback: StandardMaterial3D = _make_paper_material(_create_fallback_reveal_texture(DefaultThemes.create_karrots()))

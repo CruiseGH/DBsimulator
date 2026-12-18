@@ -25,6 +25,10 @@ signal auto_tear_toggle_requested()
 signal trash_clear_requested()
 signal trash_count_changed(count: int)
 
+## 废票保底回收（黄铜碗）
+signal pity_rebate_requested(ticket_count: int, target_local_pos: Vector3)
+signal pity_rebate_claimed(consumed_tickets: int, cash_amount: int)
+
 ## 兑奖台与全局重开
 signal cashout_requested()
 signal game_reset()
