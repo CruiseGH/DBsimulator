@@ -45,12 +45,83 @@ func acrylic_sheen(size: Vector2i = Vector2i(128, 256), diagonal_strength: float
 	return tex
 
 
-## 街机/售货机透光亚克力按帽纹理：中心背光透亮、边缘内阴影压暗、顶部微弱高光边。
-func button_cap_gradient(size: Vector2i = Vector2i(128, 128)) -> ImageTexture:
-	var key: Array = [&"button_cap_gradient", size]
+## 复古街机透光亚克力按帽纹理（双区防拉伸布局）：
+## - 上方正面区 v ∈ [0.0, 0.875]：内部暖亮 LED 中心径向漫射 + 圆角通透压暗 + 柔和圆角内沿高光 + 弧形表层清漆反光带；
+## - 底部侧壁区 v ∈ [0.875, 1.0]：独立透光亚克力侧壁垂向渐变，与正面完全隔离，杜绝倒角与侧壁拉出黑边。
+func button_cap_gradient(size: Vector2i = Vector2i(256, 256)) -> ImageTexture:
+	var key: Array = [&"button_cap_gradient_v2", size]
 	if _overlays.has(key):
 		return _overlays[key] as ImageTexture
 	var img: Image = Image.create(size.x, size.y, false, Image.FORMAT_RGB8)
+	var inv_x: float = 1.0 / float(maxi(1, size.x - 1))
+	var inv_y: float = 1.0 / float(maxi(1, size.y - 1))
+	for y: int in range(size.y):
+		var v_tex: float = float(y) * inv_y
+		if v_tex >= 0.875:
+			# 专用透光侧壁带：上部受内部背光透亮、下部随深入沉孔自然压暗
+			var t_wall: float = clampf((v_tex - 0.895) / 0.090, 0.0, 1.0)
+			var wall_grad: float = lerpf(0.76, 0.44, smoothstep(0.0, 1.0, t_wall))
+			var shoulder_catch: float = exp(-pow((t_wall - 0.06) * 12.0, 2.0)) * 0.07
+			var w_val: float = clampf(wall_grad + shoulder_catch, 0.38, 0.90)
+			var wall_col: Color = Color(w_val * 0.99, w_val * 0.96, w_val * 0.96)
+			for x: int in range(size.x):
+				img.set_pixel(x, y, wall_col)
+			continue
+
+		var v: float = clampf((v_tex - 0.015) / 0.840, 0.0, 1.0)
+		var dy: float = (v - 0.5) * 2.0
+		var dy_bulb: float = dy + 0.07
+		for x: int in range(size.x):
+			var u_tex: float = float(x) * inv_x
+			var u: float = clampf((u_tex - 0.015) / 0.970, 0.0, 1.0)
+			var dx: float = (u - 0.5) * 2.0
+
+			# 1) 内部 LED 灯泡中心暖亮径向漫射（偏上微聚光 + 宽域亚克力散射）
+			var r2: float = dx * dx * 0.62 + dy_bulb * dy_bulb * 0.90
+			var bulb_core: float = exp(-r2 * 1.65) * 0.24
+			var bulb_scatter: float = exp(-r2 * 0.45) * 0.16
+
+			# 2) 平滑圆角矩形 SDF 距离场（避免生硬直角黑框，保留饱满透光边缘压暗）
+			var qx: float = maxf(absf(dx) - 0.70, 0.0)
+			var qy: float = maxf(absf(dy) - 0.70, 0.0)
+			var round_dist: float = clampf(sqrt(qx * qx + qy * qy) / 0.30, 0.0, 1.15)
+			var radial_edge: float = smoothstep(0.32, 1.02, round_dist)
+			var translucent_rim_shade: float = radial_edge * 0.27
+
+			# 3) 柔和的圆角内沿折射高光（贴合倒角肩部，上方受顶灯照射更亮）
+			var inner_rim_catch: float = exp(-pow((round_dist - 0.78) * 7.2, 2.0)) * 0.085
+			inner_rim_catch *= 1.0 + clampf(-dy, 0.0, 1.0) * 0.65
+
+			# 4) 顶部偏上自然弧形清漆反光带（Clearcoat Specular Sweep）
+			var arch_v: float = 0.21 + dx * dx * 0.075
+			var sweep_mask: float = smoothstep(0.94, 0.50, round_dist)
+			var top_sweep: float = exp(-pow((v - arch_v) * 10.5, 2.0)) * sweep_mask * 0.15
+
+			# 5) 底部柔和垂向压暗，增强立体厚度感
+			var bottom_shade: float = smoothstep(0.42, 1.0, v) * 0.095
+
+			var lum: float = clampf(
+				0.74 + bulb_core + bulb_scatter - translucent_rim_shade + inner_rim_catch + top_sweep - bottom_shade,
+				0.48, 1.0
+			)
+			# 中心灯泡处带极轻暖色高光偏移，边缘保持纯净通透饱和色
+			var warm_shift: float = bulb_core * 0.22
+			var cool_edge: float = radial_edge * 0.03
+			var r_ch: float = clampf(lum + warm_shift - cool_edge * 0.4, 0.0, 1.0)
+			var g_ch: float = clampf(lum + warm_shift * 0.72 - cool_edge * 0.2, 0.0, 1.0)
+			var b_ch: float = clampf(lum + top_sweep * 0.12 + cool_edge * 0.25, 0.0, 1.0)
+			img.set_pixel(x, y, Color(r_ch, g_ch, b_ch))
+	var tex: ImageTexture = _texture(img)
+	_overlays[key] = tex
+	return tex
+
+
+## 透明亚克力按帽表层清漆高光护片（叠在 Label3D 字标前方，营造字标丝印于亚克力罩内侧的封装质感）。
+func button_acrylic_lens(size: Vector2i = Vector2i(128, 128)) -> ImageTexture:
+	var key: Array = [&"button_acrylic_lens", size]
+	if _overlays.has(key):
+		return _overlays[key] as ImageTexture
+	var img: Image = Image.create(size.x, size.y, false, Image.FORMAT_RGBA8)
 	var inv_x: float = 1.0 / float(maxi(1, size.x - 1))
 	var inv_y: float = 1.0 / float(maxi(1, size.y - 1))
 	for y: int in range(size.y):
@@ -59,14 +130,20 @@ func button_cap_gradient(size: Vector2i = Vector2i(128, 128)) -> ImageTexture:
 		for x: int in range(size.x):
 			var u: float = float(x) * inv_x
 			var dx: float = (u - 0.5) * 2.0
-			var r2: float = dx * dx * 0.78 + dy * dy * 1.15
-			var center_glow: float = exp(-r2 * 0.85) * 0.30
-			var edge_vignette: float = clampf(maxf(absf(dx), absf(dy)), 0.0, 1.0)
-			var inner_shadow: float = smoothstep(0.68, 1.0, edge_vignette) * 0.42
-			var top_rim: float = exp(-pow((v - 0.09) * 14.0, 2.0)) * (1.0 - smoothstep(0.78, 1.0, absf(dx))) * 0.16
-			var bottom_shade: float = smoothstep(0.72, 1.0, v) * 0.14
-			var val: float = clampf(0.82 + center_glow - inner_shadow + top_rim - bottom_shade, 0.34, 1.0)
-			img.set_pixel(x, y, Color(val, val, val))
+			var qx: float = maxf(absf(dx) - 0.68, 0.0)
+			var qy: float = maxf(absf(dy) - 0.68, 0.0)
+			var round_dist: float = sqrt(qx * qx + qy * qy) / 0.32
+			# 外沿平滑衰减至完全透明，避免出现任何可见矩形边线
+			var edge_fade: float = 1.0 - smoothstep(0.76, 1.02, round_dist)
+			# 顶部弧形清漆反光带（自然掠过字标上半部分，增强亚克力封装感）
+			var arch_v: float = 0.24 + dx * dx * 0.085
+			var main_sweep: float = exp(-pow((v - arch_v) * 10.0, 2.0)) * 0.23
+			# 细微上沿微镜面反光与轻柔斜向光泽
+			var top_lip: float = exp(-pow((v - 0.08) * 16.0, 2.0)) * (1.0 - smoothstep(0.60, 0.98, absf(dx))) * 0.14
+			var soft_sheen: float = exp(-pow((u * 0.72 - v * 0.48 - 0.08) * 5.8, 2.0)) * 0.065
+			var base_coat: float = 0.028 * (1.0 - smoothstep(0.15, 0.95, v))
+			var alpha: float = clampf((base_coat + main_sweep + top_lip + soft_sheen) * edge_fade, 0.0, 0.30)
+			img.set_pixel(x, y, Color(0.97, 0.98, 1.0, alpha))
 	var tex: ImageTexture = _texture(img)
 	_overlays[key] = tex
 	return tex
