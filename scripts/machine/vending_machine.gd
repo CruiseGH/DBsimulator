@@ -487,11 +487,10 @@ func _build_controls() -> void:
 
 	# 一体化商业纸币校验器模块（紧凑收束、上下留足呼吸空间，严保 y = 0.625 畅通入钞通道）
 	_box(self, Vector3(0.404, 0.635, 0.063), Vector3(0.432, 0.136, 0.018), _polymer, 0.007)
-	# 顶部集成面额铭条 + 双枚微型状态 LED
+	# 顶部集成铭条 + 双枚微型状态 LED
 	_box(self, Vector3(0.382, 0.678, 0.072), Vector3(0.342, 0.034, 0.004), _ink, 0.002)
 	_box(self, Vector3(0.382, 0.695, 0.073), Vector3(0.342, 0.002, 0.002), _chrome, 0.0)
-	_label(self, Vector3(0.382, 0.684, 0.076), "INSERT BILL", 0.022, MINT)
-	_label(self, Vector3(0.382, 0.667, 0.076), "ACCEPTS $10 · $20 · $50", 0.0135, WARM)
+	_label(self, Vector3(0.382, 0.678, 0.076), "INSERT BILL", 0.025, MINT)
 	for led_i: int in range(2):
 		var lx: float = 0.578 + led_i * 0.022
 		var ly: float = 0.678

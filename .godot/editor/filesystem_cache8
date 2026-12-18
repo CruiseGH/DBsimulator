@@ -1,13 +1,13 @@
 ea4bc82a6ad023ab7ee23ee620429895
-::res://::1797618054
+::res://::1797619533
 AGENTS.md::TextFile::-1::1797379814::0::1::::<><>::
 debug.log::TextFile::-1::1797387132::0::1::::<><>::
 ::res://assets/::1797438452
 ::res://assets/audio/::1797437188
 paper_rips.res::AudioStreamWAV::-1::1797524454::0::1::::<><>::
 ::res://assets/shaders/::1797434124
-pull_tab_peel.gdshader::Shader::-1::1797435081::0::1::::<><>::
-ticket_paper.gdshader::Shader::-1::1797439373::0::1::::<><>::
+pull_tab_peel.gdshader::Shader::-1::1797619011::0::1::::<><>::
+ticket_paper.gdshader::Shader::-1::1797618780::0::1::::<><>::
 ::res://assets/textures/::1797528927
 ::res://assets/textures/brew_pub_joe/::1797525285
 beer_barrel.png::CompressedTexture2D::4904633253591544237::1797525131::1797525285::1::::<><>::
@@ -29,8 +29,8 @@ flag_crest.png::CompressedTexture2D::8178700696563268533::1797528929::1797529231
 header.png::CompressedTexture2D::9006442187407028928::1797528927::1797529231::1::::<><>::
 liberty_bell.png::CompressedTexture2D::2192511631165395627::1797528932::1797529231::1::::<><>::
 star_medal.png::CompressedTexture2D::3426032329906037677::1797528933::1797529231::1::::<><>::
-::res://scenes/::1797616846
-main.tscn::PackedScene::8671499563255535090::1797616846::0::1::::<><>::res://scripts/main.gd<>res://scripts/camera/station_camera.gd<>res://scenes/vending_machine.tscn<>res://scripts/ticket/ticket_controller.gd<>res://scripts/table/trash_pile.gd<>res://scripts/table/cashout_tray.gd<>res://scenes/ui/hud.tscn<>res://scripts/audio/sfx_manager.gd<>res://scripts/effects/win_fx_controller.gd
+::res://scenes/::1797619236
+main.tscn::PackedScene::8671499563255535090::1797619236::0::1::::<><>::res://scripts/main.gd<>res://scripts/camera/station_camera.gd<>res://scenes/vending_machine.tscn<>res://scripts/ticket/ticket_controller.gd<>res://scripts/table/trash_pile.gd<>res://scripts/table/cashout_tray.gd<>res://scenes/ui/hud.tscn<>res://scripts/audio/sfx_manager.gd<>res://scripts/effects/win_fx_controller.gd
 ticket_3d.tscn::PackedScene::-1::1797431865::0::1::::<><>::res://scripts/ticket/ticket_3d.gd
 vending_machine.tscn::PackedScene::-1::1797422056::0::1::::<><>::res://scripts/machine/vending_machine.gd
 ::res://scenes/ui/::1797518262
@@ -54,7 +54,7 @@ ticket_theme.gd::GDScript::-1::1797380902::0::1::::TicketThemeData<>Resource<>::
 ::res://scripts/effects/::1797522951
 win_fx_controller.gd::GDScript::-1::1797524969::0::1::::WinFxController<>Node3D<>::
 ::res://scripts/machine/::1797422056
-vending_machine.gd::GDScript::-1::1797617927::0::1::::<>Node3D<>::
+vending_machine.gd::GDScript::-1::1797619483::0::1::::<>Node3D<>::
 ::res://scripts/scene/::1797385724
 procedural_mesh_helper.gd::GDScript::-1::1797617854::0::1::::<>RefCounted<>::
 procedural_textures.gd::GDScript::-1::1797616658::0::1::::<>RefCounted<>::
@@ -67,8 +67,8 @@ brew_pub_joe_print.gd::GDScript::-1::1797525950::0::1::::<>Control<>::
 karrots_print.gd::GDScript::-1::1797439439::0::1::::<>Control<>::
 one_nation_print.gd::GDScript::-1::1797529323::0::1::::<>Control<>::
 paper_sound.gd::GDScript::-1::1797524485::0::1::::<>RefCounted<>::
-pull_tab_strip.gd::GDScript::-1::1797437305::0::1::::PullTabStrip<>Node3D<>::
-ticket_3d.gd::GDScript::-1::1797529032::0::1::::Ticket3D<>Node3D<>::
+pull_tab_strip.gd::GDScript::-1::1797618883::0::1::::PullTabStrip<>Node3D<>::
+ticket_3d.gd::GDScript::-1::1797618971::0::1::::Ticket3D<>Node3D<>::
 ticket_controller.gd::GDScript::-1::1797529106::0::1::::TicketController<>Node3D<>::
 ::res://scripts/ui/::1797520584
 feedback_toast.gd::GDScript::-1::1797521906::0::1::::FeedbackToast<>Control<>::

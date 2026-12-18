@@ -21,6 +21,17 @@ const FACE_TEX_SIZE: Vector2i = Vector2i(512, 832)
 const KARROTS_BAKE_SCALE: int = 2
 const STRIP_TEX_SIZE: Vector2i = Vector2i(512, 128)
 const FLIP_DURATION: float = 0.28
+const MAX_SHADOW_WINDOWS: int = 5
+const PULL_TILT_MAX_YAW_DEG: float = 2.35
+const PULL_TILT_MAX_ROLL_DEG: float = 1.65
+const PULL_TILT_MAX_PITCH_DEG: float = 1.05
+const PULL_SHIFT_MAX_X: float = 0.0021
+const PULL_SHIFT_MAX_Y: float = 0.00075
+const PULL_SHIFT_MAX_Z: float = 0.0011
+const TILT_SPRING_OMEGA_DRAG: float = 28.0
+const TILT_SPRING_ZETA_DRAG: float = 1.0
+const TILT_SPRING_OMEGA_RECOIL: float = 34.0
+const TILT_SPRING_ZETA_RECOIL: float = 0.62
 
 const SYMBOL_LABELS: Dictionary = {
 	"pickle": "酸黄瓜",
@@ -96,12 +107,34 @@ var _flip_tween: Tween
 var _pulse_tween: Tween
 var _active_bakers: Array[SubViewport] = []
 var _all_emitted: bool = false
+var _flatness_amount: float = 0.0
+var _shadow_window_count: int = 0
+var _shadow_rects: Array[Vector4] = []
+var _shadow_states: Array[Vector4] = []
+var _active_drag_window: int = -1
+var _tilt_rot: Vector3 = Vector3.ZERO
+var _tilt_rot_vel: Vector3 = Vector3.ZERO
+var _tilt_target_rot: Vector3 = Vector3.ZERO
+var _tilt_pos: Vector3 = Vector3.ZERO
+var _tilt_pos_vel: Vector3 = Vector3.ZERO
+var _tilt_target_pos: Vector3 = Vector3.ZERO
+var _tilt_recoil_mode: bool = false
+var _tilt_active: bool = false
 
 
 func _ready() -> void:
 	_ensure_fonts()
+	_init_shadow_arrays()
 	if _card_pivot == null:
 		_build_card_shell()
+
+
+func _process(delta: float) -> void:
+	if not _tilt_active or _card_pivot == null:
+		return
+	if is_showing_front or _is_flipping():
+		return
+	_step_pull_tilt_spring(clampf(delta, 0.0001, 0.033))
 
 
 static func get_ticket_dimensions(theme_id: String) -> Vector2:
@@ -125,10 +158,13 @@ func setup(data: TicketData, theme: TicketThemeData) -> void:
 	_card_size = get_ticket_dimensions(theme.theme_id)
 	_face_tex_size = BrewPubJoePrint.BASE_SIZE if (_brew_pub_joe or _one_nation) else FACE_TEX_SIZE
 	_apply_card_geometry()
-	_back_mat.set_shader_parameter("single_window", _karrots or _one_nation)
-	_back_mat.set_shader_parameter("shade_progress", 0.0)
+	_init_shadow_arrays()
+	_shadow_window_count = 0
+	_flatness_amount = 0.0
+	_sync_shadow_uniforms(true)
 	is_showing_front = false
 	_all_emitted = false
+	_reset_pull_feedback(true)
 	_card_pivot.rotation = Vector3.ZERO
 	_card_pivot.position = Vector3.ZERO
 	_card_pivot.scale = Vector3.ONE
@@ -156,6 +192,7 @@ func set_showing_front(front: bool, animate: bool = true) -> void:
 	if is_showing_front == front and (_flip_tween == null or not _flip_tween.is_valid()):
 		return
 	is_showing_front = front
+	_reset_pull_feedback(false)
 	set_interactive(_interactive)
 	flip_changed.emit(is_showing_front)
 	if _flip_tween != null and _flip_tween.is_valid():
@@ -303,13 +340,22 @@ func _paper_edge(width: float, height: float) -> ArrayMesh:
 
 
 func set_flatness(amount: float) -> void:
-	var bow: float = BOW * (1.0 - amount)
+	_flatness_amount = clampf(amount, 0.0, 1.0)
+	var bow: float = BOW * (1.0 - _flatness_amount)
 	_edge_mat.set_shader_parameter("bow", bow)
 	_back_mat.set_shader_parameter("bow", bow)
 	_front_mat.set_shader_parameter("bow", -bow)
 	for strip: PullTabStrip in _strips:
-		strip.position.z = TICKET_THICKNESS * 0.5 + lerpf(LIP, 0.00004, amount)
-		strip.set_paper_shape(bow, amount)
+		strip.position.z = TICKET_THICKNESS * 0.5 + lerpf(LIP, 0.00004, _flatness_amount)
+		strip.set_paper_shape(bow, _flatness_amount)
+	if _shadow_window_count > 0:
+		for i: int in range(_shadow_window_count):
+			var st: Vector4 = _shadow_states[i]
+			_shadow_states[i] = Vector4(st.x, st.y, st.z, _flatness_amount)
+		_sync_shadow_uniforms(false)
+	if _flatness_amount > 0.5 and _tilt_active:
+		_tilt_target_rot = Vector3.ZERO
+		_tilt_target_pos = Vector3.ZERO
 
 
 func prepare_for_pile() -> void:
@@ -317,9 +363,10 @@ func prepare_for_pile() -> void:
 		_pulse_tween.kill()
 	if _flip_tween != null:
 		_flip_tween.kill()
+	_reset_pull_feedback(true)
 	_card_pivot.scale = Vector3.ONE
 	_card_pivot.position = Vector3.ZERO
-	_card_pivot.rotation.y = 0.0
+	_card_pivot.rotation = Vector3.ZERO
 	is_showing_front = false
 
 
@@ -416,10 +463,22 @@ func _build_strips() -> void:
 		)
 		strip.setup(i, local_size, strip_tex, is_custom_print)
 		_strips_root.add_child(strip)
-		if _karrots or _one_nation:
-			strip.progress_changed.connect(_on_peel_progress)
+		if i < MAX_SHADOW_WINDOWS:
+			_shadow_rects[i] = Vector4(
+				clampf(strip_rect.position.x / float(_face_tex_size.x), 0.0, 1.0),
+				clampf(strip_rect.end.x / float(_face_tex_size.x), 0.0, 1.0),
+				clampf(strip_rect.position.y / float(_face_tex_size.y), 0.0, 1.0),
+				clampf(strip_rect.end.y / float(_face_tex_size.y), 0.0, 1.0)
+			)
+			_shadow_states[i] = Vector4(0.0, 1.0 if is_custom_print else -1.0, 0.5, _flatness_amount)
+		strip.peel_updated.connect(_on_strip_peel_updated)
+		strip.drag_ended.connect(_on_strip_drag_ended)
+		strip.rip_breakthrough.connect(_on_strip_rip_breakthrough)
 		strip.strip_opened.connect(_on_strip_opened)
 		_strips.append(strip)
+
+	_shadow_window_count = mini(count, MAX_SHADOW_WINDOWS)
+	_sync_shadow_uniforms(true)
 
 	if strip_tex == null:
 		if _karrots:
@@ -435,8 +494,166 @@ func _build_strips() -> void:
 			_bake_strip_texture(_StripCoverCanvas.new(theme_data, _bold_font), cache_key)
 
 
-func _on_peel_progress(progress: float) -> void:
-	_back_mat.set_shader_parameter("shade_progress", progress)
+func _init_shadow_arrays() -> void:
+	if _shadow_rects.size() != MAX_SHADOW_WINDOWS:
+		_shadow_rects.resize(MAX_SHADOW_WINDOWS)
+	if _shadow_states.size() != MAX_SHADOW_WINDOWS:
+		_shadow_states.resize(MAX_SHADOW_WINDOWS)
+	for i: int in range(MAX_SHADOW_WINDOWS):
+		_shadow_rects[i] = Vector4.ZERO
+		_shadow_states[i] = Vector4.ZERO
+
+
+func _sync_shadow_uniforms(sync_rects: bool = false) -> void:
+	if _back_mat == null:
+		return
+	_back_mat.set_shader_parameter("shadow_window_count", _shadow_window_count)
+	if sync_rects:
+		_back_mat.set_shader_parameter("shadow_rects", _shadow_rects)
+	_back_mat.set_shader_parameter("shadow_states", _shadow_states)
+
+
+func _is_flipping() -> bool:
+	return _flip_tween != null and _flip_tween.is_valid()
+
+
+func _compute_strip_lever_y(strip: PullTabStrip, grab_y: float) -> float:
+	if strip == null:
+		return clampf((0.5 - grab_y) * 2.0, -1.0, 1.0)
+	var grab_local_y: float = strip.position.y + (0.5 - grab_y) * strip.strip_size.y
+	return clampf(grab_local_y / maxf(_card_size.y * 0.45, 0.01), -1.0, 1.0)
+
+
+func _on_strip_peel_updated(
+	window_index: int,
+	progress: float,
+	velocity: float,
+	grab_y: float,
+	is_dragging_now: bool
+) -> void:
+	if window_index >= 0 and window_index < _shadow_window_count:
+		var prev: Vector4 = _shadow_states[window_index]
+		_shadow_states[window_index] = Vector4(progress, prev.y, grab_y, _flatness_amount)
+		_sync_shadow_uniforms(false)
+
+	if not is_dragging_now or is_showing_front or _flatness_amount >= 0.5 or _is_flipping():
+		return
+
+	var strip: PullTabStrip = get_strip(window_index)
+	var pull_sign: float = -1.0 if (strip != null and strip.right_grip) else 1.0
+	var lever_y: float = _compute_strip_lever_y(strip, grab_y)
+	var tension: float = clampf(progress * 0.85 + minf(velocity * 0.12, 0.32), 0.0, 1.0)
+
+	_active_drag_window = window_index
+	_tilt_recoil_mode = false
+	_tilt_active = true
+	_tilt_target_rot = Vector3(
+		lever_y * deg_to_rad(PULL_TILT_MAX_PITCH_DEG) * tension,
+		pull_sign * deg_to_rad(PULL_TILT_MAX_YAW_DEG) * tension,
+		-pull_sign * lever_y * deg_to_rad(PULL_TILT_MAX_ROLL_DEG) * tension
+	)
+	_tilt_target_pos = Vector3(
+		pull_sign * PULL_SHIFT_MAX_X * tension,
+		lever_y * PULL_SHIFT_MAX_Y * tension,
+		PULL_SHIFT_MAX_Z * tension
+	)
+
+
+func _on_strip_drag_ended(window_index: int) -> void:
+	if _active_drag_window != window_index:
+		return
+	_active_drag_window = -1
+	_tilt_target_rot = Vector3.ZERO
+	_tilt_target_pos = Vector3.ZERO
+
+
+func _on_strip_rip_breakthrough(window_index: int, velocity: float, grab_y: float) -> void:
+	if is_showing_front or _flatness_amount >= 0.5 or _is_flipping():
+		return
+	var strip: PullTabStrip = get_strip(window_index)
+	var pull_sign: float = -1.0 if (strip != null and strip.right_grip) else 1.0
+	var lever_y: float = _compute_strip_lever_y(strip, grab_y)
+	var kick: float = clampf(0.55 + velocity * 0.14, 0.65, 1.25)
+
+	_active_drag_window = -1
+	_tilt_target_rot = Vector3.ZERO
+	_tilt_target_pos = Vector3.ZERO
+	_tilt_recoil_mode = true
+	_tilt_active = true
+	_tilt_rot_vel += Vector3(
+		-lever_y * 0.20 * kick,
+		-pull_sign * 0.54 * kick,
+		pull_sign * lever_y * 0.32 * kick
+	)
+	_tilt_pos_vel += Vector3(
+		-pull_sign * 0.028 * kick,
+		-lever_y * 0.009 * kick,
+		-0.015 * kick
+	)
+
+
+func _step_pull_tilt_spring(dt: float) -> void:
+	var omega: float = TILT_SPRING_OMEGA_RECOIL if _tilt_recoil_mode else TILT_SPRING_OMEGA_DRAG
+	var zeta: float = TILT_SPRING_ZETA_RECOIL if _tilt_recoil_mode else TILT_SPRING_ZETA_DRAG
+	var substeps: int = 2
+	var sub_dt: float = dt / float(substeps)
+	var omega_sq: float = omega * omega
+	var damp: float = 2.0 * zeta * omega
+
+	for _s: int in range(substeps):
+		var acc_rot: Vector3 = (_tilt_target_rot - _tilt_rot) * omega_sq - _tilt_rot_vel * damp
+		_tilt_rot_vel += acc_rot * sub_dt
+		_tilt_rot += _tilt_rot_vel * sub_dt
+
+		var acc_pos: Vector3 = (_tilt_target_pos - _tilt_pos) * omega_sq - _tilt_pos_vel * damp
+		_tilt_pos_vel += acc_pos * sub_dt
+		_tilt_pos += _tilt_pos_vel * sub_dt
+
+	var max_rot: float = deg_to_rad(3.2)
+	_tilt_rot = Vector3(
+		clampf(_tilt_rot.x, -max_rot, max_rot),
+		clampf(_tilt_rot.y, -max_rot, max_rot),
+		clampf(_tilt_rot.z, -max_rot, max_rot)
+	)
+	_tilt_pos = Vector3(
+		clampf(_tilt_pos.x, -0.004, 0.004),
+		clampf(_tilt_pos.y, -0.003, 0.003),
+		clampf(_tilt_pos.z, -0.003, 0.003)
+	)
+
+	_card_pivot.rotation = _tilt_rot
+	_card_pivot.position = _tilt_pos
+
+	if (
+		_active_drag_window == -1
+		and _tilt_rot.length_squared() < 0.00000004
+		and _tilt_rot_vel.length_squared() < 0.000004
+		and _tilt_pos.length_squared() < 0.0000000004
+		and _tilt_pos_vel.length_squared() < 0.00000004
+	):
+		_reset_pull_feedback(true)
+
+
+func _reset_pull_feedback(reset_all_axes: bool) -> void:
+	_active_drag_window = -1
+	_tilt_rot = Vector3.ZERO
+	_tilt_rot_vel = Vector3.ZERO
+	_tilt_target_rot = Vector3.ZERO
+	_tilt_pos = Vector3.ZERO
+	_tilt_pos_vel = Vector3.ZERO
+	_tilt_target_pos = Vector3.ZERO
+	_tilt_recoil_mode = false
+	_tilt_active = false
+	if _card_pivot == null:
+		return
+	if reset_all_axes:
+		_card_pivot.rotation = Vector3.ZERO
+		_card_pivot.position = Vector3.ZERO
+	else:
+		_card_pivot.rotation.x = 0.0
+		_card_pivot.rotation.z = 0.0
+		_card_pivot.position.x = 0.0
+		_card_pivot.position.y = 0.0
 
 
 func _bake_canvas_to_material(
