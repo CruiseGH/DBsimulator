@@ -170,3 +170,153 @@ func plane(size: Vector2) -> PlaneMesh:
 		surface.size = size
 		_meshes[key] = surface
 	return _meshes[key] as PlaneMesh
+
+
+## 倒角斜坡遮光檐口/引导壳体，顶面与底面可在前端向内收窄并下倾。
+func visor(width: float, height: float, depth: float, front_drop: float = 0.0, front_width_inset: float = 0.0) -> ArrayMesh:
+	var key: Array = [&"visor", width, height, depth, front_drop, front_width_inset]
+	if _meshes.has(key):
+		return _meshes[key] as ArrayMesh
+	var hw_b: float = width * 0.5
+	var hw_f: float = maxf(0.004, hw_b - front_width_inset)
+	var hh: float = height * 0.5
+	var hd: float = depth * 0.5
+	var btl: Vector3 = Vector3(-hw_b, hh, -hd)
+	var btr: Vector3 = Vector3(hw_b, hh, -hd)
+	var bbl: Vector3 = Vector3(-hw_b, -hh, -hd)
+	var bbr: Vector3 = Vector3(hw_b, -hh, -hd)
+	var ftl: Vector3 = Vector3(-hw_f, hh - front_drop, hd)
+	var ftr: Vector3 = Vector3(hw_f, hh - front_drop, hd)
+	var fbl: Vector3 = Vector3(-hw_f, -hh - front_drop, hd)
+	var fbr: Vector3 = Vector3(hw_f, -hh - front_drop, hd)
+	var tool: SurfaceTool = SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_quad_face(tool, ftl, ftr, fbr, fbl) # front
+	_quad_face(tool, btr, btl, bbl, bbr) # back
+	_quad_face(tool, btl, btr, ftr, ftl) # top
+	_quad_face(tool, fbl, fbr, bbr, bbl) # bottom
+	_quad_face(tool, btl, ftl, fbl, bbl) # left
+	_quad_face(tool, ftr, btr, bbr, fbr) # right
+	tool.generate_normals()
+	tool.generate_tangents()
+	_meshes[key] = tool.commit()
+	return _meshes[key] as ArrayMesh
+
+
+func _quad_face(tool: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> void:
+	tool.set_uv(Vector2(0.0, 0.0))
+	tool.add_vertex(a)
+	tool.set_uv(Vector2(1.0, 0.0))
+	tool.add_vertex(b)
+	tool.set_uv(Vector2(1.0, 1.0))
+	tool.add_vertex(c)
+	tool.set_uv(Vector2(0.0, 0.0))
+	tool.add_vertex(a)
+	tool.set_uv(Vector2(1.0, 1.0))
+	tool.add_vertex(c)
+	tool.set_uv(Vector2(0.0, 1.0))
+	tool.add_vertex(d)
+
+
+## 半球/椭圆灯珠与铆钉穹顶，底面在 y = 0，穹顶朝向 +Y。
+func dome(radius: float, height: float, sides: int = 16, rings: int = 6) -> ArrayMesh:
+	var key: Array = [&"dome", radius, height, sides, rings]
+	if _meshes.has(key):
+		return _meshes[key] as ArrayMesh
+	var profile: PackedVector2Array = PackedVector2Array()
+	profile.append(Vector2(0.0, 0.0))
+	for i: int in range(rings + 1):
+		var a: float = float(i) / float(rings) * (PI * 0.5)
+		profile.append(Vector2(cos(a) * radius, sin(a) * height))
+	var mesh: ArrayMesh = lathe(profile, sides)
+	_meshes[key] = mesh
+	return mesh
+
+
+## 内凹倒角法兰框（四边斜切内收，适合投钞口外壳与铭牌外框）。
+func beveled_frame(outer: Vector2, inner: Vector2, depth: float, front_inset: float = 0.008) -> ArrayMesh:
+	var key: Array = [&"beveled_frame", outer, inner, depth, front_inset]
+	if _meshes.has(key):
+		return _meshes[key] as ArrayMesh
+	var ox: float = outer.x * 0.5
+	var oy: float = outer.y * 0.5
+	var ix: float = minf(inner.x * 0.5, ox - 0.003)
+	var iy: float = minf(inner.y * 0.5, oy - 0.003)
+	var fox: float = maxf(ix + 0.002, ox - front_inset)
+	var foy: float = maxf(iy + 0.002, oy - front_inset)
+	var z0: float = -depth * 0.5
+	var z1: float = depth * 0.5
+	var ob: Array[Vector3] = [
+		Vector3(-ox, oy, z0), Vector3(ox, oy, z0),
+		Vector3(ox, -oy, z0), Vector3(-ox, -oy, z0)
+	]
+	var of: Array[Vector3] = [
+		Vector3(-fox, foy, z1), Vector3(fox, foy, z1),
+		Vector3(fox, -foy, z1), Vector3(-fox, -foy, z1)
+	]
+	var inf: Array[Vector3] = [
+		Vector3(-ix, iy, z1), Vector3(ix, iy, z1),
+		Vector3(ix, -iy, z1), Vector3(-ix, -iy, z1)
+	]
+	var inb: Array[Vector3] = [
+		Vector3(-ix, iy, z0), Vector3(ix, iy, z0),
+		Vector3(ix, -iy, z0), Vector3(-ix, -iy, z0)
+	]
+	var tool: SurfaceTool = SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i: int in range(4):
+		var n: int = (i + 1) % 4
+		_quad_face(tool, ob[i], ob[n], of[n], of[i]) # outer chamfer side
+		_quad_face(tool, of[i], of[n], inf[n], inf[i]) # front face
+		_quad_face(tool, inf[i], inf[n], inb[n], inb[i]) # inner bore wall
+		_quad_face(tool, inb[i], inb[n], ob[n], ob[i]) # back face
+	tool.generate_normals()
+	tool.generate_tangents()
+	_meshes[key] = tool.commit()
+	return _meshes[key] as ArrayMesh
+
+
+## 六角柱（工业六角螺栓/内六角紧固件头部，按参数缓存便于合批）。
+func hex_prism(radius: float, height: float) -> CylinderMesh:
+	var key: Array = [&"hex_prism", radius, height]
+	if not _meshes.has(key):
+		var shape: CylinderMesh = CylinderMesh.new()
+		shape.radial_segments = 6
+		shape.rings = 1
+		shape.top_radius = radius
+		shape.bottom_radius = radius
+		shape.height = height
+		_meshes[key] = shape
+	return _meshes[key] as CylinderMesh
+
+
+## 端头倒角斜切肋条（底宽顶收、前后斜坡收头，适合托盘钢肋与滑轨）。
+func chamfered_bar(size: Vector3, end_taper: float = 0.012, top_inset: float = 0.002) -> ArrayMesh:
+	var key: Array = [&"chamfered_bar", size, end_taper, top_inset]
+	if _meshes.has(key):
+		return _meshes[key] as ArrayMesh
+	var hx: float = size.x * 0.5
+	var hy: float = size.y * 0.5
+	var hz: float = size.z * 0.5
+	var tx: float = maxf(0.001, hx - top_inset)
+	var tz: float = maxf(0.002, hz - end_taper)
+	var btl: Vector3 = Vector3(-tx, hy, -tz)
+	var btr: Vector3 = Vector3(tx, hy, -tz)
+	var bbl: Vector3 = Vector3(-hx, -hy, -hz)
+	var bbr: Vector3 = Vector3(hx, -hy, -hz)
+	var ftl: Vector3 = Vector3(-tx, hy, tz)
+	var ftr: Vector3 = Vector3(tx, hy, tz)
+	var fbl: Vector3 = Vector3(-hx, -hy, hz)
+	var fbr: Vector3 = Vector3(hx, -hy, hz)
+	var tool: SurfaceTool = SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_quad_face(tool, ftl, ftr, fbr, fbl) # front slope
+	_quad_face(tool, btr, btl, bbl, bbr) # back slope
+	_quad_face(tool, btl, btr, ftr, ftl) # top
+	_quad_face(tool, fbl, fbr, bbr, bbl) # bottom
+	_quad_face(tool, btl, ftl, fbl, bbl) # left slope
+	_quad_face(tool, ftr, btr, bbr, fbr) # right slope
+	tool.generate_normals()
+	tool.generate_tangents()
+	_meshes[key] = tool.commit()
+	return _meshes[key] as ArrayMesh

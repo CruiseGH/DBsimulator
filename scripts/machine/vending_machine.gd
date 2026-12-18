@@ -1,6 +1,7 @@
 extends Node3D
 
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
+const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
@@ -46,25 +47,53 @@ var _chute_count: int = 0
 var _hovered: MeshInstance3D
 var _stack: Array[Node3D] = []
 var _geo: Geometry = Geometry.new()
+var _surfaces: Surfaces = Surfaces.new()
 var _font: SystemFont = SystemFont.new()
 var _ink: StandardMaterial3D = _material(Color("0b0c18"))
 var _steel: StandardMaterial3D = _material(Color("555876"))
+var _chrome: StandardMaterial3D = _material(Color("c6cee4"))
 var _metal: StandardMaterial3D = _material(Color("32314b"))
+var _polymer: StandardMaterial3D = _material(Color("1c1d28"))
+var _rubber_mat: StandardMaterial3D = _material(Color("1c1d26"))
 var _rail: StandardMaterial3D = _material(Color("7b7a9e"))
-var _gold: StandardMaterial3D = _material(Color("da9750"), 0.28)
+var _gold: StandardMaterial3D = _material(Color("da9750"), 0.22)
 var _active: StandardMaterial3D = _material(WARM, 1.2)
+var _amber_led: StandardMaterial3D = _material(Color("ffad3b"), 1.35)
+var _green_led: StandardMaterial3D = _material(Color("3dff9c"), 1.35)
 var _paper: StandardMaterial3D = _material(Color("fff4cd"), 0.52)
 var _glass: StandardMaterial3D
+var _pouch_glass: StandardMaterial3D
+var _flap_mat: StandardMaterial3D
+var _cap_grad_tex: ImageTexture
 
 
 func _ready() -> void:
 	_font.font_names = PackedStringArray(["Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", "Arial"])
 	_font.font_weight = 800
-	_steel.metallic = 0.5
-	_metal.metallic = 0.32
-	_rail.metallic = 0.35
-	_rail.roughness = 0.34
+	_steel.metallic = 0.52
+	_steel.roughness = 0.36
+	_surfaces.apply(_steel, &"brushed", 0.12)
+	_chrome.metallic = 0.88
+	_chrome.roughness = 0.19
+	_surfaces.apply(_chrome, &"chrome", 0.06)
+	_metal.metallic = 0.30
+	_metal.roughness = 0.44
+	_surfaces.apply(_metal, &"powder", 0.10)
+	_polymer.metallic = 0.04
+	_polymer.roughness = 0.68
+	_surfaces.apply(_polymer, &"polymer", 0.18)
+	_rubber_mat.metallic = 0.0
+	_rubber_mat.roughness = 0.86
+	_surfaces.apply(_rubber_mat, &"rubber_rib", 0.32)
+	_gold.metallic = 0.58
+	_gold.roughness = 0.32
+	_surfaces.apply(_gold, &"brushed", 0.09)
+	_rail.metallic = 0.38
+	_rail.roughness = 0.32
 	_glass = _make_glass_material()
+	_pouch_glass = _make_pouch_glass_material()
+	_flap_mat = _make_chute_flap_material()
+	_cap_grad_tex = _surfaces.button_cap_gradient(Vector2i(128, 128))
 	_build_cabinet()
 	for i: int in range(_themes.size()):
 		var pool: DealPool = DealPool.new(_themes[i])
@@ -72,6 +101,7 @@ func _ready() -> void:
 		_build_column(i, _themes[i])
 	_build_controls()
 	_build_chute()
+	_batch_static_parts(self)
 	_select(0)
 	_update_cash(GameState.cash, 0)
 	_update_credit(GameState.machine_credit)
@@ -135,22 +165,128 @@ func _halo(pos: Vector3, size: Vector2, color: Color) -> void:
 	_mesh(self, pos, _geo.quad(size), mat)
 
 
+func _rod(parent: Node3D, a: Vector3, b: Vector3, radius: float, mat: StandardMaterial3D) -> MeshInstance3D:
+	var delta: Vector3 = b - a
+	var part: MeshInstance3D = _mesh(parent, (a + b) * 0.5, _geo.cylinder(radius, snappedf(delta.length(), 0.00001)), mat)
+	part.quaternion = Quaternion(Vector3.UP, delta.normalized())
+	return part
+
+
+func _screw_cross(parent: Node3D, pos: Vector3, radius: float = 0.006, axis: Vector3 = Vector3.BACK) -> void:
+	var rot: Quaternion = Quaternion(Vector3.BACK, axis)
+	_rod(parent, pos - axis * 0.001, pos + axis * 0.0022, radius * 1.12, _steel)
+	_rod(parent, pos + axis * 0.0012, pos + axis * 0.0036, radius * 0.85, _chrome)
+	var slot_a: MeshInstance3D = _box(parent, pos + axis * 0.0040, Vector3(radius * 1.12, radius * 0.24, 0.0014), _ink, 0.0)
+	slot_a.quaternion = rot * Quaternion(Vector3.BACK, 0.4)
+	var slot_b: MeshInstance3D = _box(parent, pos + axis * 0.0040, Vector3(radius * 0.24, radius * 1.12, 0.0014), _ink, 0.0)
+	slot_b.quaternion = rot * Quaternion(Vector3.BACK, 0.4)
+
+
 func _build_cabinet() -> void:
 	# 前门接在主场景的金属柜体与灯箱下方，局部 z = 0 是门板表面。
 	_box(self, Vector3(0, 0.90, -0.10), Vector3(1.38, 1.515, 0.20), _metal, 0.029)
 	_box(self, Vector3(0, 1.235, 0.001), Vector3(1.318, 0.822, 0.029), _ink, 0.012)
+
+	# 机身正面不锈钢竖向压边饰条、列间立柱与区隔横档
+	_box(self, Vector3(0, 1.651, 0.012), Vector3(1.348, 0.014, 0.036), _chrome, 0.004)
+	_box(self, Vector3(0, 0.818, 0.014), Vector3(1.306, 0.012, 0.036), _chrome, 0.003)
+	_box(self, Vector3(0, 0.436, 0.014), Vector3(1.306, 0.011, 0.034), _chrome, 0.003)
+	_box(self, Vector3(0, 0.148, 0.012), Vector3(1.348, 0.014, 0.036), _steel, 0.004)
+	for mullion_x: float in [-0.2135, 0.2135]:
+		_box(self, Vector3(mullion_x, 1.235, 0.032), Vector3(0.014, 0.814, 0.038), _chrome, 0.003)
+		for sy: float in [0.865, 1.235, 1.605]:
+			_screw_cross(self, Vector3(mullion_x, sy, 0.052), 0.0042)
+	for side_trim: int in [-1, 1]:
+		_box(self, Vector3(side_trim * 0.648, 0.902, 0.018), Vector3(0.012, 1.494, 0.044), _chrome, 0.003)
+
+	# 左侧全高霓虹导轨 + 左侧重型门轴铰链；右侧霓虹导轨在腰部断开嵌入实体 T-Handle 安全门锁。
 	for side: int in [-1, 1]:
 		var tint: Color = Color("c85bff") if side < 0 else Color("509fff")
 		var rail: Vector3 = Vector3(0.686 * side, 0.91, 0)
 		_box(self, rail, Vector3(0.064, 1.49, 0.076), _steel, 0.016)
-		_box(self, rail + Vector3.BACK * 0.037, Vector3(0.036, 1.39, 0.014), _ink)
-		_box(self, rail + Vector3.BACK * 0.046, Vector3(0.016, 1.375, 0.013), _material(tint, 1.5))
-		_halo(rail + Vector3.BACK * 0.055, Vector2(0.135, 2.0), tint)
-		for y: float in [0.2, 0.98, 1.618]:
-			var pin: Vector3 = Vector3(rail.x, y, 0.056)
-			_box(self, pin, Vector3(0.065, 0.044, 0.024), _steel)
-			_mesh(self, pin + Vector3.BACK * 0.014, _geo.cylinder(0.012, 0.005), _gold).rotation.x = PI / 2
-			_box(self, pin + Vector3.BACK * 0.018, Vector3(0.017, 0.004, 0.002), _ink).rotation.z = 0.65
+		_box(self, rail + Vector3(side * 0.032, 0.0, 0.004), Vector3(0.006, 1.475, 0.056), _chrome, 0.002)
+		if side < 0:
+			_box(self, rail + Vector3.BACK * 0.037, Vector3(0.036, 1.39, 0.014), _ink)
+			_box(self, rail + Vector3.BACK * 0.046, Vector3(0.016, 1.375, 0.013), _material(tint, 1.5))
+			_halo(rail + Vector3.BACK * 0.055, Vector2(0.135, 2.0), tint)
+			for y: float in [0.2, 0.98, 1.618]:
+				var pin: Vector3 = Vector3(rail.x, y, 0.056)
+				_box(self, pin, Vector3(0.065, 0.042, 0.024), _steel, 0.005)
+				_box(self, pin + Vector3(0, 0, 0.011), Vector3(0.056, 0.006, 0.004), _chrome, 0.001)
+				_screw_cross(self, pin + Vector3.BACK * 0.013, 0.0075)
+		else:
+			# 右侧霓虹分上下两段，中间留出 T-Handle 嵌入式门锁腔
+			var upper_center: Vector3 = Vector3(rail.x, 1.285, 0.0)
+			var lower_center: Vector3 = Vector3(rail.x, 0.455, 0.0)
+			_box(self, upper_center + Vector3.BACK * 0.037, Vector3(0.036, 0.64, 0.014), _ink)
+			_box(self, upper_center + Vector3.BACK * 0.046, Vector3(0.016, 0.625, 0.013), _material(tint, 1.5))
+			_halo(upper_center + Vector3.BACK * 0.055, Vector2(0.135, 0.88), tint)
+			_box(self, lower_center + Vector3.BACK * 0.037, Vector3(0.036, 0.50, 0.014), _ink)
+			_box(self, lower_center + Vector3.BACK * 0.046, Vector3(0.016, 0.485, 0.013), _material(tint, 1.5))
+			_halo(lower_center + Vector3.BACK * 0.055, Vector2(0.135, 0.72), tint)
+			for y: float in [0.2, 1.618]:
+				var pin: Vector3 = Vector3(rail.x, y, 0.056)
+				_box(self, pin, Vector3(0.065, 0.042, 0.024), _steel, 0.005)
+				_box(self, pin + Vector3(0, 0, 0.011), Vector3(0.056, 0.006, 0.004), _chrome, 0.001)
+				_screw_cross(self, pin + Vector3.BACK * 0.013, 0.0075)
+
+	_build_door_hinges()
+	_build_t_handle_lock()
+
+
+func _build_door_hinges() -> void:
+	# 左侧三组重型不锈钢筒式门轴铰链（带多节轴套、铜销帽与固定耳板）
+	for hy: float in [0.34, 0.92, 1.48]:
+		var hinge: Node3D = Node3D.new()
+		hinge.name = "DoorHinge_%d" % roundi(hy * 100.0)
+		hinge.position = Vector3(-0.720, hy, -0.012)
+		add_child(hinge)
+		# 铰链固定耳板贴合门边与箱体
+		_box(hinge, Vector3(0.016, 0.0, 0.024), Vector3(0.026, 0.118, 0.010), _steel, 0.002)
+		_box(hinge, Vector3(0.004, 0.0, -0.024), Vector3(0.012, 0.118, 0.044), _steel, 0.002)
+		# 三节交错圆柱轴套
+		for k: int in range(-1, 2):
+			var mat_knuckle: StandardMaterial3D = _chrome if k == 0 else _steel
+			_rod(hinge, Vector3(-0.004, k * 0.036 - 0.016, 0.004), Vector3(-0.004, k * 0.036 + 0.016, 0.004), 0.013, mat_knuckle)
+		# 上下黄铜铰链销轴帽
+		for cap_s: float in [-1.0, 1.0]:
+			_rod(hinge, Vector3(-0.004, cap_s * 0.054, 0.004), Vector3(-0.004, cap_s * 0.062, 0.004), 0.010, _gold)
+		# 铰链紧固铆钉
+		for ry: float in [-0.038, 0.038]:
+			var riv: MeshInstance3D = _mesh(hinge, Vector3(0.020, ry, 0.030), _geo.dome(0.0045, 0.003, 10, 4), _chrome)
+			riv.rotation.x = PI * 0.5
+
+
+func _build_t_handle_lock() -> void:
+	# 机门右侧实体 T-Handle 嵌入式安全门锁（镀铬凹槽 + T型折柄 + 梅花锁芯 + 锁舌标识）
+	var lock_root: Node3D = Node3D.new()
+	lock_root.name = "THandleSecurityLock"
+	lock_root.position = Vector3(0.686, 0.835, 0.042)
+	add_child(lock_root)
+	# 外层不锈钢防撬锁座面板与倒角外框
+	_box(lock_root, Vector3(0, 0, -0.004), Vector3(0.072, 0.186, 0.024), _steel, 0.006)
+	_mesh(lock_root, Vector3(0, 0, 0.012), _geo.beveled_frame(Vector2(0.068, 0.178), Vector2(0.048, 0.146), 0.014, 0.004), _chrome)
+	# 内部深凹槽腔体
+	_box(lock_root, Vector3(0, 0, 0.007), Vector3(0.048, 0.146, 0.010), _ink, 0.002)
+	# 嵌入式镀铬 T-Handle 折合拉柄（立柄 + 横把 + 中心轴座）
+	_box(lock_root, Vector3(0.0, 0.022, 0.018), Vector3(0.017, 0.088, 0.013), _chrome, 0.004)
+	_box(lock_root, Vector3(0.0, 0.056, 0.020), Vector3(0.042, 0.016, 0.014), _chrome, 0.004)
+	_box(lock_root, Vector3(0.0, -0.002, 0.014), Vector3(0.024, 0.024, 0.008), _steel, 0.003)
+	# 中心圆柱梅花锁芯（外铜环 + 镀铬筒体 + 深色圆环锁孔 + 定位缺口）
+	_rod(lock_root, Vector3(0, 0.008, 0.021), Vector3(0, 0.008, 0.030), 0.0135, _gold)
+	_rod(lock_root, Vector3(0, 0.008, 0.027), Vector3(0, 0.008, 0.033), 0.0105, _chrome)
+	_rod(lock_root, Vector3(0, 0.008, 0.032), Vector3(0, 0.008, 0.035), 0.0062, _ink)
+	_rod(lock_root, Vector3(0, 0.008, 0.033), Vector3(0, 0.008, 0.0355), 0.0028, _chrome)
+	_box(lock_root, Vector3(0, 0.0145, 0.0345), Vector3(0.0022, 0.004, 0.002), _ink, 0.0)
+	# 下方锁舌状态窗与 LOCK 标识牌
+	_box(lock_root, Vector3(0, -0.048, 0.014), Vector3(0.038, 0.024, 0.006), _steel, 0.002)
+	_box(lock_root, Vector3(-0.011, -0.048, 0.018), Vector3(0.008, 0.008, 0.003), _amber_led, 0.001)
+	_box(lock_root, Vector3(0.007, -0.048, 0.018), Vector3(0.016, 0.006, 0.003), _gold, 0.001)
+	_label(lock_root, Vector3(0, -0.066, 0.017), "LOCK", 0.011, Color("e6c989"))
+	# 四角防拆沉头螺丝
+	for sx: float in [-0.026, 0.026]:
+		for sy: float in [-0.080, 0.080]:
+			_screw_cross(lock_root, Vector3(sx, sy, 0.018), 0.004)
 
 
 func _build_column(index: int, theme: TicketThemeData) -> void:
@@ -165,22 +301,48 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 	var poster: StandardMaterial3D = _printed_cover_material(theme) if is_printed else _poster(index, theme.primary_color)
 	_prints.append(poster)
 
-	# 顶部样本卡槽：复刻实机上宽下窄的卡片展示袋结构（Brew Pub Joe / One Nation 采用细长 1:2 卡槽）。
+	# 顶部样本卡槽：复刻实机透明亚克力插袋（折边感 + 金属压扣 + 顶口微凹槽 + 细腻反光膜）
+	var card_w: float = 0.172
+	var card_h: float = 0.344
+	var holder_w: float = 0.194
+	var holder_h: float = 0.358
 	if _is_slim_theme(theme.theme_id):
-		_box(column, Vector3(0, 1.448, 0.066), Vector3(0.194, 0.358, 0.012), _rail, 0.004)
-		_box(column, Vector3(0, 1.448, 0.070), Vector3(0.180, 0.349, 0.006), _ink, 0.002)
-		_mesh(column, Vector3(0, 1.448, 0.075), _geo.quad(Vector2(0.172, 0.344)), poster)
+		card_w = 0.172
+		card_h = 0.344
+		holder_w = 0.194
+		holder_h = 0.358
 	elif is_printed:
-		_box(column, Vector3(0, 1.448, 0.066), Vector3(0.228, 0.346, 0.012), _rail, 0.004)
-		_box(column, Vector3(0, 1.448, 0.070), Vector3(0.212, 0.336, 0.006), _ink, 0.002)
-		_mesh(column, Vector3(0, 1.448, 0.075), _geo.quad(Vector2(0.204, 0.331)), poster)
+		card_w = 0.204
+		card_h = 0.331
+		holder_w = 0.228
+		holder_h = 0.346
 	else:
-		_box(column, Vector3(0, 1.448, 0.066), Vector3(0.326, 0.346, 0.012), _rail, 0.004)
-		_box(column, Vector3(0, 1.448, 0.070), Vector3(0.312, 0.332, 0.006), _ink, 0.002)
-		_mesh(column, Vector3(0, 1.448, 0.075), _geo.quad(Vector2(0.304, 0.322)), poster)
+		card_w = 0.304
+		card_h = 0.322
+		holder_w = 0.326
+		holder_h = 0.346
+
+	_box(column, Vector3(0, 1.448, 0.066), Vector3(holder_w, holder_h, 0.012), _rail, 0.004)
+	_box(column, Vector3(0, 1.448, 0.070), Vector3(card_w + 0.008, card_h + 0.006, 0.006), _ink, 0.002)
+	_mesh(column, Vector3(0, 1.448, 0.075), _geo.quad(Vector2(card_w, card_h)), poster)
+	if not is_printed:
 		var title: Label3D = _label(column, Vector3(0, 1.560, 0.079), theme.display_name, 0.052)
 		title.outline_size = 12
 		title.outline_modulate = Color("291632")
+	# 透明插袋折边与微反光亚克力护膜
+	var pouch_cover: MeshInstance3D = _mesh(column, Vector3(0, 1.448, 0.0772), _geo.quad(Vector2(card_w + 0.008, card_h + 0.008)), _pouch_glass)
+	pouch_cover.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for side: int in [-1, 1]:
+		# 左右折边压条与金属定位卡扣
+		_box(column, Vector3(side * (card_w * 0.5 + 0.007), 1.448, 0.075), Vector3(0.006, card_h + 0.008, 0.008), _chrome, 0.002)
+		_box(column, Vector3(side * (card_w * 0.5 + 0.009), 1.592, 0.077), Vector3(0.014, 0.018, 0.007), _steel, 0.002)
+		_box(column, Vector3(side * (card_w * 0.5 + 0.009), 1.304, 0.077), Vector3(0.014, 0.018, 0.007), _steel, 0.002)
+		# 顶部左右折唇（中间留出取卡拇指豁口）
+		var lip_w: float = card_w * 0.34
+		_box(column, Vector3(side * (card_w * 0.5 - lip_w * 0.5), 1.448 + card_h * 0.5 + 0.004, 0.076),
+				Vector3(lip_w, 0.007, 0.007), _chrome, 0.002)
+	# 底部承卡折边托槽
+	_box(column, Vector3(0, 1.448 - card_h * 0.5 - 0.006, 0.076), Vector3(holder_w + 0.004, 0.010, 0.012), _chrome, 0.003)
 
 	# 透明竖向票仓：下方堆叠彩票，随出票逐张下降（Karrots 每次装填 200 张一摞，从母池分批补仓）。
 	var mag_cap: int = KARROTS_MAGAZINE_SIZE if theme.total_tickets > 350 else theme.total_tickets
@@ -188,11 +350,12 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 	_box_numbers.append(1)
 	_build_column_magazine(column, index, theme)
 
-	# 价格与余票信息条：左价右余，留足留白避免数字过长拥挤。
-	_box(column, Vector3(0, 0.976, 0.065), Vector3(0.366, 0.050, 0.004), _ink, 0.002)
-	_box(column, Vector3(0, 1.002, 0.066), Vector3(0.366, 0.002, 0.002), _steel, 0.0)
+	# 价格与余票信息条：凹嵌深色玻璃窗 + 金属细边 + 左价右余清晰分区
+	_box(column, Vector3(0, 0.976, 0.065), Vector3(0.368, 0.050, 0.005), _ink, 0.002)
+	_box(column, Vector3(0, 1.001, 0.067), Vector3(0.368, 0.003, 0.003), _chrome, 0.0)
+	_box(column, Vector3(0, 0.951, 0.067), Vector3(0.368, 0.003, 0.003), _steel, 0.0)
 	_label(column, Vector3(-0.132, 0.976, 0.072), "$%d" % theme.price, 0.050, WARM)
-	_box(column, Vector3(-0.078, 0.976, 0.070), Vector3(0.003, 0.034, 0.002), _steel, 0.0)
+	_box(column, Vector3(-0.078, 0.976, 0.070), Vector3(0.003, 0.034, 0.002), _chrome, 0.0)
 	var stock: Label3D = _label(column, Vector3(0.048, 0.976, 0.072), "", 0.032, Color("edf2ff"))
 	_stocks.append(stock)
 	_show_stock(index)
@@ -202,7 +365,7 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 			"COLUMN %d" % (index + 1), 0.036, _select.bind(index, true))
 
 
-func _build_column_magazine(column: Node3D, _index: int, theme: TicketThemeData) -> void:
+func _build_column_magazine(column: Node3D, index: int, theme: TicketThemeData) -> void:
 	var is_slim: bool = _is_slim_theme(theme.theme_id)
 	var stack_w: float = 0.132 if is_slim else 0.160
 	var rail_x: float = 0.092 if is_slim else 0.106
@@ -210,13 +373,32 @@ func _build_column_magazine(column: Node3D, _index: int, theme: TicketThemeData)
 	var back_w: float = 0.226 if is_slim else 0.254
 	var glass_w: float = 0.140 if is_slim else 0.168
 
-	# 票仓背腔与左右透明导轨（移除数字刻度线，保留直观余量视窗）
+	# 票仓背腔与左右精密金属导轨（含内侧导光边与机械滑槽筋）
 	_box(column, Vector3(0, 1.142, 0.056), Vector3(back_w, 0.252, 0.012), _ink, 0.002)
 	for side: int in [-1, 1]:
 		_box(column, Vector3(side * rail_x, 1.142, 0.068), Vector3(0.044, 0.254, 0.018), _rail, 0.004)
+		# 外缘镀铬压条与内槽纹理
+		_box(column, Vector3(side * (rail_x + 0.018), 1.142, 0.075), Vector3(0.007, 0.252, 0.008), _chrome, 0.002)
+		_box(column, Vector3(side * (rail_x + 0.004), 1.142, 0.0775), Vector3(0.003, 0.236, 0.002), _ink, 0.0)
 		var rim_tint: Color = theme.primary_color.lightened(0.22)
 		_box(column, Vector3(side * rim_x, 1.142, 0.073), Vector3(0.004, 0.244, 0.006), _material(rim_tint, 0.45), 0.0)
-	_box(column, Vector3(0, 1.018, 0.071), Vector3(back_w + 0.002, 0.014, 0.018), _steel, 0.003)
+		# 亚克力视窗上下金属压条卡扣与微螺丝（严格位于票叠外侧 z >= 0.078，零穿模）
+		for cy: float in [1.044, 1.240]:
+			_box(column, Vector3(side * (rim_x + 0.010), cy, 0.079), Vector3(0.022, 0.015, 0.006), _chrome, 0.002)
+			_screw_cross(column, Vector3(side * (rim_x + 0.015), cy, 0.0825), 0.0035)
+	# 票仓顶部与底部金属压框
+	_box(column, Vector3(0, 1.266, 0.076), Vector3(back_w + 0.006, 0.010, 0.012), _steel, 0.002)
+	_box(column, Vector3(0, 1.018, 0.071), Vector3(back_w + 0.006, 0.016, 0.020), _steel, 0.003)
+	_box(column, Vector3(0, 1.026, 0.079), Vector3(glass_w + 0.008, 0.003, 0.005), _chrome, 0.001)
+
+	# 底部微型金属编号铭牌（CHUTE 01 / 02 / 03）
+	var badge_pos: Vector3 = Vector3(0, 1.016, 0.082)
+	_box(column, badge_pos, Vector3(0.122, 0.017, 0.003), _gold, 0.001)
+	_box(column, badge_pos + Vector3(0, 0, 0.0012), Vector3(0.115, 0.013, 0.002), _ink, 0.0)
+	_label(column, badge_pos + Vector3(0, 0, 0.0028), "CHUTE 0%d" % (index + 1), 0.013, Color("ffe8a6"))
+	for rx: float in [-0.054, 0.054]:
+		var riv: MeshInstance3D = _mesh(column, badge_pos + Vector3(rx, 0, 0.0018), _geo.dome(0.0024, 0.0018, 8, 3), _chrome)
+		riv.rotation.x = PI * 0.5
 
 	# 堆叠彩票本体（锚定底部，随出票收缩高度且纸层纹理由上至下平滑位移）
 	var stack_mat: StandardMaterial3D = _make_stack_edge_material(theme)
@@ -248,29 +430,95 @@ func _build_column_magazine(column: Node3D, _index: int, theme: TicketThemeData)
 	_stack_tweens.append(null)
 	_stack_ratios.append(1.0)
 
-	# 前方透明亚克力视窗
-	var glass_pane: MeshInstance3D = _mesh(column, Vector3(0, 1.143, 0.0775), _geo.quad(Vector2(glass_w, 0.244)), _glass)
+	# 前方透明亚克力视窗（带斜纹反光与边缘高光）
+	var glass_pane: MeshInstance3D = _mesh(column, Vector3(0, 1.143, 0.0778), _geo.quad(Vector2(glass_w, 0.244)), _glass)
 	glass_pane.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func _build_controls() -> void:
-	_box(self, Vector3(-0.25, 0.625, 0.02), Vector3(0.78, 0.360, 0.07), _ink, 0.02)
-	_wallet = _label(self, Vector3(-0.45, 0.755, 0.061), "", 0.045, WARM)
-	_status = _label(self, Vector3(-0.073, 0.755, 0.061), "", 0.044, MINT)
-	_box(self, Vector3(-0.27, 0.756, 0.061), Vector3(0.004, 0.044, 0.005), _steel)
+	# 左侧购票控制区：金属外框 + 顶部凹嵌状态玻璃条 + 高质感街机发光按键
+	_box(self, Vector3(-0.25, 0.625, 0.018), Vector3(0.794, 0.368, 0.066), _steel, 0.018)
+	_box(self, Vector3(-0.25, 0.625, 0.022), Vector3(0.774, 0.352, 0.068), _ink, 0.016)
+	_box(self, Vector3(-0.25, 0.755, 0.056), Vector3(0.736, 0.066, 0.008), _steel, 0.004)
+	_box(self, Vector3(-0.25, 0.755, 0.058), Vector3(0.722, 0.054, 0.008), _ink, 0.002)
+	_wallet = _label(self, Vector3(-0.45, 0.755, 0.064), "", 0.044, WARM)
+	_status = _label(self, Vector3(-0.073, 0.755, 0.064), "", 0.043, MINT)
+	_box(self, Vector3(-0.27, 0.756, 0.063), Vector3(0.004, 0.040, 0.004), _chrome, 0.0)
+	var info_glass: MeshInstance3D = _mesh(self, Vector3(-0.25, 0.755, 0.066), _geo.quad(Vector2(0.718, 0.052)), _pouch_glass)
+	info_glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for sx: float in [-0.628, 0.128]:
+		for sy: float in [0.464, 0.786]:
+			_screw_cross(self, Vector3(sx, sy, 0.057), 0.0048)
+
 	_button(self, "BuyOne", Vector2(-0.493, 0.595), Vector2(0.216, 0.168), "BUY 1", 0.054, _buy.bind(false))
 	_button(self, "PlayAll", Vector2(-0.128, 0.595), Vector2(0.426, 0.168), "PLAY ALL", 0.074, _buy.bind(true))
 	_halo(Vector3(-0.128, 0.595, 0.112), Vector2(0.68, 0.34), Color("ff1626"))
-	_box(self, Vector3(0.404, 0.625, 0.019), Vector3(0.476, 0.360, 0.078), _steel, 0.02)
-	_box(self, Vector3(0.404, 0.748, 0.061), Vector3(0.437, 0.094, 0.019), _ink)
-	_label(self, Vector3(0.329, 0.748, 0.074), "CREDIT: $", 0.046, MINT)
+
+	# 右侧纸币校验器面板（MEI / ICT 商业样式：磨砂工程塑料进钞导槽 + 防钓鱼挡舌 + 发光导引箭头 + 面额铭条 + 状态 LED）
+	_box(self, Vector3(0.404, 0.625, 0.019), Vector3(0.478, 0.364, 0.078), _steel, 0.018)
+	for sx: float in [0.184, 0.624]:
+		for sy: float in [0.462, 0.788]:
+			_screw_cross(self, Vector3(sx, sy, 0.059), 0.0048)
+
+	# 顶部信用额七段数码管视窗（加镀铬细框与透明亚克力护窗）
+	_box(self, Vector3(0.404, 0.748, 0.059), Vector3(0.442, 0.098, 0.016), _chrome, 0.004)
+	_box(self, Vector3(0.404, 0.748, 0.062), Vector3(0.432, 0.088, 0.016), _ink, 0.003)
+	_label(self, Vector3(0.329, 0.748, 0.074), "CREDIT: $", 0.045, MINT)
 	_digits = _mesh(self, Vector3(0.529, 0.748, 0.074), _geo.quad(Vector2(1, 1)), _material(MINT))
 	_digits.name = "CreditDigits"
-	_label(self, Vector3(0.404, 0.669, 0.067), "INSERT BILL", 0.042, MINT)
-	var slot: MeshInstance3D = _box(self, NOTE_SLOT, Vector3(0.426, 0.062, 0.04), _material(MINT, 0.74))
+	var credit_lens: MeshInstance3D = _mesh(self, Vector3(0.404, 0.748, 0.077), _geo.quad(Vector2(0.426, 0.082)), _pouch_glass)
+	credit_lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	# 黑色磨砂工程塑料纸币校验器模块主体（严格保留 y ∈ [0.588, 0.616], x ∈ [0.215, 0.593] 畅通进钞通道）
+	_box(self, Vector3(0.404, 0.624, 0.064), Vector3(0.448, 0.130, 0.022), _polymer, 0.008)
+	# 上方微型面额标识条 + 运行状态 LED 指示灯珠
+	_box(self, Vector3(0.382, 0.665, 0.075), Vector3(0.362, 0.036, 0.006), _ink, 0.002)
+	_box(self, Vector3(0.382, 0.683, 0.076), Vector3(0.362, 0.003, 0.003), _chrome, 0.0)
+	_label(self, Vector3(0.382, 0.671, 0.080), "INSERT BILL", 0.024, MINT)
+	_label(self, Vector3(0.382, 0.651, 0.080), "ACCEPTS $10 · $20 · $50", 0.015, WARM)
+	# 右上角两枚运行状态指示 LED（绿灯常亮运行 / 琥珀灯诊断）
+	for led_i: int in range(2):
+		var lx: float = 0.586 + led_i * 0.024
+		var ly: float = 0.665
+		_rod(self, Vector3(lx, ly, 0.074), Vector3(lx, ly, 0.079), 0.0072, _chrome)
+		var led_dome: MeshInstance3D = _mesh(self, Vector3(lx, ly, 0.079),
+				_geo.dome(0.0048, 0.0045, 12, 4), _green_led if led_i == 0 else _amber_led)
+		led_dome.rotation.x = PI * 0.5
+
+	# 立体进钞导槽（上斜坡罩檐 + 下斜坡承钞舌 + 防钓鱼暗色斜坡挡舌 + 左右金属防偏导颊）
+	var upper_hood: MeshInstance3D = _mesh(self, Vector3(0.404, 0.626, 0.095),
+			_geo.visor(0.436, 0.014, 0.044, 0.005, 0.014), _polymer)
+	upper_hood.name = "BillUpperHood"
+	var lower_tray: MeshInstance3D = _mesh(self, Vector3(0.404, 0.577, 0.098),
+			_geo.visor(0.436, 0.014, 0.050, 0.009, 0.012), _polymer)
+	lower_tray.name = "BillLowerGuide"
+	# 防钓鱼内部斜坡挡舌（位于进钞口上沿内侧，不阻挡 y = 0.602 水平入钞动画）
+	var baffle: MeshInstance3D = _box(self, Vector3(0.404, 0.616, 0.092), Vector3(0.366, 0.006, 0.022), _ink, 0.001)
+	baffle.rotation.x = 0.28
+	# 左右侧立体导颊与发光绿色/琥珀色导引箭头灯
+	for side: int in [-1, 1]:
+		var gx: float = 0.404 + side * 0.211
+		_box(self, Vector3(gx, 0.602, 0.088), Vector3(0.024, 0.062, 0.046), _polymer, 0.005)
+		_box(self, Vector3(gx - side * 0.011, 0.602, 0.094), Vector3(0.004, 0.036, 0.030), _chrome, 0.001)
+		# 两侧面向玩家的竖列发光绿/琥珀双箭头指示灯
+		var arrow_mat: StandardMaterial3D = _green_led if side < 0 else _amber_led
+		for slope: int in [-1, 1]:
+			var bar: MeshInstance3D = _box(self, Vector3(gx, 0.602 + slope * 0.008, 0.112),
+					Vector3(0.014, 0.0045, 0.004), arrow_mat, 0.001)
+			bar.rotation.z = side * slope * 0.62
+	# 下方承钞斜舌表面的双组居中发光导引箭头（指向入钞缝，贴合导槽顶面无穿模）
+	for gx_off: float in [-0.082, 0.082]:
+		for slope: int in [-1, 1]:
+			var chev: MeshInstance3D = _box(self, Vector3(0.404 + gx_off + slope * 0.011, 0.5845, 0.111),
+					Vector3(0.024, 0.0036, 0.004), _green_led, 0.001)
+			chev.rotation.z = -slope * 0.48
+			chev.rotation.x = -0.18
+
+	# 保留原 BillSlotRim 节点名、位置与拾取碰撞盒，确保悬停高亮与点击投钞 100% 精准无遮挡
+	var slot: MeshInstance3D = _box(self, NOTE_SLOT, Vector3(0.408, 0.044, 0.034), _material(MINT, 0.74), 0.005)
 	slot.name = "BillSlotRim"
-	_box(self, NOTE_SLOT + Vector3.BACK * 0.023, Vector3(0.398, 0.038, 0.01), _ink)
-	_halo(NOTE_SLOT + Vector3.BACK * 0.03, Vector2(0.59, 0.15), MINT)
+	_box(self, NOTE_SLOT + Vector3.BACK * 0.019, Vector3(0.376, 0.024, 0.010), _ink, 0.002)
+	_halo(NOTE_SLOT + Vector3.BACK * 0.03, Vector2(0.56, 0.14), MINT)
 	_pickable(slot, "BillSlot", Vector2(0.43, 0.135), _insert.bind(10), 0.034)
 	for i: int in range(BILL_VALUES.size()):
 		var value: int = BILL_VALUES[i]
@@ -282,18 +530,56 @@ func _build_chute() -> void:
 	var chute: Node3D = Node3D.new()
 	chute.name = "Chute"
 	add_child(chute)
-	_box(chute, Vector3(0, 0.318, 0.013), Vector3(1.194, 0.208, 0.056), _steel, 0.018)
-	_box(chute, Vector3(0, 0.318, 0.04), Vector3(1.158, 0.180, 0.032), _ink)
-	_box(chute, Vector3(0, 0.390, 0.06), Vector3(1.06, 0.009, 0.01), _active)
-	_box(chute, Vector3(0, 0.194, 0.18), Vector3(1.19, 0.038, 0.36), _metal, 0.015)
-	_box(chute, Vector3(0, 0.226, 0.35), Vector3(1.19, 0.068, 0.028), _steel)
-	_box(chute, Vector3(0, 0.258, 0.35), Vector3(1.18, 0.009, 0.03), _gold)
+	# 出票仓金属主体与防刮不锈钢包边
+	_box(chute, Vector3(0, 0.318, 0.013), Vector3(1.198, 0.212, 0.056), _steel, 0.016)
+	_box(chute, Vector3(0, 0.318, 0.040), Vector3(1.158, 0.180, 0.032), _ink, 0.004)
+	_box(chute, Vector3(0, 0.418, 0.046), Vector3(1.196, 0.014, 0.026), _chrome, 0.004)
+	_box(chute, Vector3(0, 0.404, 0.060), Vector3(1.08, 0.007, 0.010), _active, 0.002)
+
+	# 托盘底座与金属防刮护边（前唇加厚镀铬防撞条 + 黄铜顶边 + 角部护块）
+	_box(chute, Vector3(0, 0.194, 0.18), Vector3(1.194, 0.038, 0.362), _metal, 0.014)
+	_box(chute, Vector3(0, 0.226, 0.352), Vector3(1.194, 0.068, 0.030), _steel, 0.008)
+	_box(chute, Vector3(0, 0.259, 0.354), Vector3(1.186, 0.010, 0.034), _gold, 0.004)
+	_box(chute, Vector3(0, 0.205, 0.366), Vector3(1.178, 0.012, 0.008), _chrome, 0.003)
+
+	# 底部耐磨防滑橡胶纹垫（顶面 y = 0.2145，严格低于落地票底面 y = 0.2155）
+	_box(chute, Vector3(0, 0.2132, 0.188), Vector3(1.118, 0.0025, 0.304), _rubber_mat, 0.001)
+	_box(chute, Vector3(0, 0.2135, 0.034), Vector3(1.118, 0.003, 0.006), _chrome, 0.0)
+	_box(chute, Vector3(0, 0.2135, 0.340), Vector3(1.118, 0.003, 0.006), _chrome, 0.0)
+
+	# 内壁竖向导流肋条（后壁 9 道 + 左右侧壁斜向导流筋，静态合批）
+	for i: int in range(9):
+		var rx: float = lerpf(-0.48, 0.48, float(i) / 8.0)
+		_box(chute, Vector3(rx, 0.304, 0.056), Vector3(0.011, 0.162, 0.008), _steel, 0.002)
 	for side: int in [-1, 1]:
-		_box(chute, Vector3(side * 0.58, 0.248, 0.18), Vector3(0.036, 0.092, 0.35), _steel)
+		_box(chute, Vector3(side * 0.580, 0.248, 0.180), Vector3(0.038, 0.094, 0.354), _steel, 0.008)
+		# 侧壁顶部金属防刮包边与前端护角
+		_box(chute, Vector3(side * 0.580, 0.296, 0.180), Vector3(0.040, 0.010, 0.354), _chrome, 0.003)
+		_box(chute, Vector3(side * 0.582, 0.258, 0.354), Vector3(0.044, 0.028, 0.036), _chrome, 0.005)
+		_screw_cross(chute, Vector3(side * 0.582, 0.258, 0.373), 0.0045)
+		# 内侧导流护肋
+		for rib_i: int in range(3):
+			var rz: float = 0.10 + rib_i * 0.085
+			_box(chute, Vector3(side * 0.558, 0.244, rz), Vector3(0.008, 0.058, 0.016), _chrome, 0.002)
+		# 左右内壁发光下导箭头
 		for slope: int in [-1, 1]:
-			_box(chute, Vector3(side * 0.49 + slope * 0.02, 0.336, 0.062),
-					Vector3(0.052, 0.014, 0.01), _active).rotation.z = slope * 0.56
-	_chute_prompt = _label(chute, Vector3(0, 0.340, 0.066), "", 0.048, WARM)
+			_box(chute, Vector3(side * 0.49 + slope * 0.02, 0.312, 0.062),
+					Vector3(0.046, 0.011, 0.008), _active, 0.002).rotation.z = slope * 0.56
+
+	# 半透明防盗内翻挡板视觉件（悬挂于出票口上沿 y = 0.346..0.402，严格避让 y = 0.340 -> 0.217 出票轨迹）
+	_rod(chute, Vector3(-0.565, 0.402, 0.064), Vector3(0.565, 0.402, 0.064), 0.0065, _chrome)
+	for side: int in [-1, 1]:
+		_box(chute, Vector3(side * 0.555, 0.402, 0.062), Vector3(0.024, 0.020, 0.020), _steel, 0.003)
+	var flap_pivot: Node3D = Node3D.new()
+	flap_pivot.name = "AntiTheftFlap"
+	flap_pivot.position = Vector3(0, 0.402, 0.064)
+	flap_pivot.rotation.x = -0.22
+	chute.add_child(flap_pivot)
+	var flap_sheet: MeshInstance3D = _mesh(flap_pivot, Vector3(0, -0.028, 0.002), _geo.quad(Vector2(1.11, 0.054)), _flap_mat)
+	flap_sheet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(flap_pivot, Vector3(0, -0.054, 0.002), Vector3(1.11, 0.006, 0.006), _chrome, 0.002)
+
+	_chute_prompt = _label(chute, Vector3(0, 0.318, 0.088), "", 0.048, WARM)
 	_chute_prompt.name = "PickupHint"
 	_chute_prompt.visible = false
 	_chute_pickup = Area3D.new()
@@ -316,12 +602,34 @@ func _build_chute() -> void:
 func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption: String,
 		height: float, action: Callable, bill: bool = false) -> void:
 	var pos: Vector3 = Vector3(center.x, center.y, 0.071)
-	_box(parent, pos, Vector3(size.x + 0.035, size.y + 0.035, 0.03), _gold if id == "PlayAll" else _steel, 0.014)
-	_box(parent, pos + Vector3.BACK * 0.014, Vector3(size.x + 0.015, size.y + 0.015, 0.018), _ink, 0.008)
-	var mat: StandardMaterial3D = _material(Color("156459") if bill else Color("e41229"), 0.74)
-	var cap: MeshInstance3D = _box(parent, pos + Vector3.BACK * 0.037, Vector3(size.x, size.y, 0.044), mat, 0.019)
+	var flange_mat: StandardMaterial3D = _gold if id == "PlayAll" else _steel
+	# 1) 倒角金属法兰底座 + 镀铬嵌边（大尺寸主按键附带四角微螺丝）
+	_mesh(parent, pos, _geo.beveled_frame(size + Vector2(0.040, 0.040), size + Vector2(0.010, 0.010), 0.028, 0.007), flange_mat)
+	_box(parent, pos - Vector3.BACK * 0.004, Vector3(size.x + 0.032, size.y + 0.032, 0.020), flange_mat, 0.008)
+	_box(parent, pos + Vector3.BACK * 0.013, Vector3(size.x + 0.018, size.y + 0.018, 0.016), _ink, 0.006)
+	if id == "BuyOne" or id == "PlayAll":
+		for sx: float in [-1.0, 1.0]:
+			for sy: float in [-1.0, 1.0]:
+				_screw_cross(parent, pos + Vector3(sx * (size.x * 0.5 + 0.013), sy * (size.y * 0.5 + 0.013), 0.014), 0.0036)
+
+	# 2) 按键透光亚克力按帽（采用 EMISSION_OP_MULTIPLY 保持饱满红/青绿背光与内阴影层次，休息位置 z = 0.108，默认发光 0.74）
+	var base_col: Color = Color("167265") if bill else Color("e4152c")
+	var mat: StandardMaterial3D = _material(base_col, 0.74)
+	mat.albedo_texture = _cap_grad_tex
+	mat.emission_texture = _cap_grad_tex
+	mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+	mat.roughness = 0.20
+	mat.metallic_specular = 0.68
+	var cap: MeshInstance3D = _box(parent, pos + Vector3.BACK * 0.037, Vector3(size.x, size.y, 0.044), mat, 0.016)
 	cap.name = id + "Cap"
-	_label(cap, Vector3(0, 0, 0.025), caption, height)
+	# 按帽前缘微凸立体边框（作为按帽子节点随按压动画同步回弹）
+	var rim_col: Color = Color("2db59e") if bill else Color("ff3b4d")
+	var rim_mat: StandardMaterial3D = _material(rim_col, 0.32)
+	rim_mat.roughness = 0.16
+	_mesh(cap, Vector3(0, 0, 0.0212), _geo.beveled_frame(size * 0.94, size * 0.86, 0.005, 0.0025), rim_mat)
+	var lbl: Label3D = _label(cap, Vector3(0, 0, 0.0252), caption, height)
+	lbl.outline_size = 6
+	lbl.outline_modulate = Color("180710") if not bill else Color("06211d")
 	_pickable(cap, id, size + Vector2(0.03, 0.03), action)
 
 # 票面与飞出票共用同一套印花。字符只描述图案，价格和库存由票池提供。
@@ -527,21 +835,69 @@ func _make_stack_edge_material(theme: TicketThemeData) -> StandardMaterial3D:
 
 
 func _make_glass_material() -> StandardMaterial3D:
-	var img: Image = Image.create(64, 128, false, Image.FORMAT_RGBA8)
-	for y: int in range(128):
-		for x: int in range(64):
-			var u: float = float(x) / 63.0
-			var v: float = float(y) / 127.0
-			var streak: float = exp(-pow((u * 0.9 - v * 0.42 - 0.05) * 6.5, 2.0)) * 0.15
-			var edge_hi: float = (1.0 - smoothstep(0.0, 0.08, u)) * 0.12 + (1.0 - smoothstep(0.0, 0.08, 1.0 - u)) * 0.12
-			var alpha: float = clampf(0.06 + streak + edge_hi, 0.0, 0.28)
-			img.set_pixel(x, y, Color(0.84, 0.92, 1.0, alpha))
-	img.generate_mipmaps()
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
-	mat.albedo_texture = ImageTexture.create_from_image(img)
+	mat.albedo_texture = _surfaces.acrylic_sheen(Vector2i(128, 256), 0.17, 0.14)
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	return mat
+
+
+func _make_pouch_glass_material() -> StandardMaterial3D:
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_texture = _surfaces.acrylic_sheen(Vector2i(128, 256), 0.10, 0.13)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	return mat
+
+
+func _make_chute_flap_material() -> StandardMaterial3D:
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_texture = _surfaces.chute_flap_texture(Vector2i(256, 64))
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return mat
+
+
+## 将售货机前门中同型静态零件（螺丝、铆钉、导流肋、卡扣等）合批为 MultiMeshInstance3D，避免 Draw Call 暴涨。
+func _batch_static_parts(root: Node3D) -> void:
+	var groups: Dictionary = {}
+	for child: Node in root.get_children():
+		if child is Node3D and not child is MeshInstance3D and child.get_child_count() > 0:
+			if child.name != &"StackTopCap" and not (child is Area3D):
+				_batch_static_parts(child as Node3D)
+		var part: MeshInstance3D = child as MeshInstance3D
+		if part == null or part.get_child_count() != 0:
+			continue
+		if _frames.has(part):
+			continue
+		var n: String = String(part.name)
+		if n == "TicketStack" or n == "CreditDigits" or n == "BillSlotRim" or n.ends_with("Cap"):
+			continue
+		var material: StandardMaterial3D = part.material_override as StandardMaterial3D
+		if material == null or material.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+			continue
+		var key: Array = [part.mesh, material]
+		if not groups.has(key):
+			groups[key] = []
+		groups[key].append(part)
+	for key: Array in groups:
+		var copies: Array = groups[key]
+		if copies.size() < 3:
+			continue
+		var batch: MultiMesh = MultiMesh.new()
+		batch.transform_format = MultiMesh.TRANSFORM_3D
+		batch.mesh = key[0] as Mesh
+		batch.instance_count = copies.size()
+		for i: int in range(copies.size()):
+			var p: MeshInstance3D = copies[i] as MeshInstance3D
+			batch.set_instance_transform(i, p.transform)
+			p.free()
+		var inst: MultiMeshInstance3D = MultiMeshInstance3D.new()
+		inst.name = "StaticBatch%d" % root.get_child_count()
+		inst.multimesh = batch
+		inst.material_override = key[1] as StandardMaterial3D
+		root.add_child(inst)
 
 # Viewport 会对可拾取的 Area3D 发出鼠标射线，命中范围固定，不随按键回弹。
 func _pickable(cap: MeshInstance3D, id: String, size: Vector2, action: Callable, offset: float = 0.0) -> void:

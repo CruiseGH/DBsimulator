@@ -8,6 +8,8 @@ class_name CashoutTray
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
+const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
+const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 
 const STACK_STEP_Y: float = 0.0025
 const STACK_BASE_POS: Vector3 = Vector3(0.0, 0.045, 0.14)
@@ -41,9 +43,13 @@ var _karrots_flap_mat: StandardMaterial3D
 var _strip_flap_mat: StandardMaterial3D
 var _pad_mat: StandardMaterial3D
 var _rim_mat: StandardMaterial3D
+var _guide_steel_mat: StandardMaterial3D
+var _guide_brass_mat: StandardMaterial3D
 var _bill_mat: StandardMaterial3D
 var _bill_ink_mat: StandardMaterial3D
 var _bill_strap_mat: StandardMaterial3D
+var _geo: Geometry = Geometry.new()
+var _surfaces: Surfaces = Surfaces.new()
 
 var _border_mesh: BoxMesh
 var _core_mesh: BoxMesh
@@ -104,11 +110,11 @@ func _process(delta: float) -> void:
 	var hover_boost: float = 0.45 if _hovered else 0.0
 	if _pending_total > 0:
 		_rim_mat.emission_energy_multiplier = 0.95 + wave * 0.55 + hover_boost
-		_pad_mat.emission_energy_multiplier = 0.24 + wave * 0.18 + hover_boost * 0.35
+		_pad_mat.emission_energy_multiplier = 0.48 + wave * 0.34 + hover_boost * 0.45
 		_tray_light.light_energy = 0.85 + wave * 0.35 + hover_boost * 0.4
 	else:
 		_rim_mat.emission_energy_multiplier = 0.55 + hover_boost
-		_pad_mat.emission_energy_multiplier = 0.14 + hover_boost * 0.2
+		_pad_mat.emission_energy_multiplier = 0.30 + hover_boost * 0.28
 		_tray_light.light_energy = 0.42 + hover_boost * 0.2
 
 
@@ -542,12 +548,41 @@ func _build_tray_visuals() -> void:
 	for i: int in range(rim_specs.size()):
 		var rim: MeshInstance3D = MeshInstance3D.new()
 		rim.name = "GlowRim_%d" % i
-		var rim_box: BoxMesh = BoxMesh.new()
-		rim_box.size = rim_specs[i][1] as Vector3
-		rim.mesh = rim_box
+		rim.mesh = _geo.box(rim_specs[i][1] as Vector3, 0.0018)
 		rim.material_override = _rim_mat
 		rim.position = rim_specs[i][0] as Vector3
 		add_child(rim)
+
+	# 四角压框金属护角与左右低矮对位导轨（位于发光框外沿，与叠票区保持充足余量）
+	var corner_cap_mesh: Mesh = _geo.box(Vector3(0.026, 0.0064, 0.026), 0.002)
+	var corner_pin_mesh: Mesh = _geo.cylinder(0.0035, 0.0025)
+	var rail_mesh: Mesh = _geo.chamfered_bar(Vector3(0.014, 0.0072, pad_d - 0.018), 0.014, 0.0028)
+	var rail_inlay_mesh: Mesh = _geo.box(Vector3(0.0035, 0.0014, pad_d - 0.056), 0.0)
+	for sx: float in [-1.0, 1.0]:
+		var guide_rail: MeshInstance3D = MeshInstance3D.new()
+		guide_rail.name = "TrayGuideRail_%s" % ("L" if sx < 0.0 else "R")
+		guide_rail.mesh = rail_mesh
+		guide_rail.material_override = _guide_steel_mat
+		guide_rail.position = Vector3(sx * (pad_w * 0.5 + 0.017), pad_y + 0.0024, pad_z)
+		add_child(guide_rail)
+		var rail_inlay: MeshInstance3D = MeshInstance3D.new()
+		rail_inlay.mesh = rail_inlay_mesh
+		rail_inlay.material_override = _guide_brass_mat
+		rail_inlay.position = Vector3(sx * (pad_w * 0.5 + 0.017), pad_y + 0.0062, pad_z)
+		add_child(rail_inlay)
+		for sz: float in [-1.0, 1.0]:
+			var cx: float = sx * (pad_w * 0.5 + 0.002)
+			var cz: float = pad_z + sz * (pad_d * 0.5 + 0.002)
+			var cap: MeshInstance3D = MeshInstance3D.new()
+			cap.mesh = corner_cap_mesh
+			cap.material_override = _guide_steel_mat
+			cap.position = Vector3(cx, pad_y + 0.0024, cz)
+			add_child(cap)
+			var pin: MeshInstance3D = MeshInstance3D.new()
+			pin.mesh = corner_pin_mesh
+			pin.material_override = _guide_brass_mat
+			pin.position = Vector3(cx, pad_y + 0.0058, cz)
+			add_child(pin)
 
 	_tray_light = OmniLight3D.new()
 	_tray_light.name = "TrayGlowLight"
@@ -569,6 +604,14 @@ func _build_tray_visuals() -> void:
 	_winnings_label.outline_modulate = Color("#081014")
 	_winnings_label.text = "WINNINGS: $0"
 	add_child(_winnings_label)
+
+	# VFD 屏内底缘动态状态光条（位于 WinningsDisplay 下方与后侧，随待兑奖状态联动变色/脉冲）
+	var vfd_bar: MeshInstance3D = MeshInstance3D.new()
+	vfd_bar.name = "VfdStatusBar"
+	vfd_bar.mesh = _geo.box(Vector3(0.396, 0.0026, 0.003), 0.0)
+	vfd_bar.material_override = _rim_mat
+	vfd_bar.position = Vector3(0.0, 0.0825, -0.130)
+	add_child(vfd_bar)
 
 	# 托盘前沿操作提示（有待兑奖时亮起）。
 	_prompt_label = Label3D.new()
@@ -646,7 +689,7 @@ func _refresh_visuals() -> void:
 	_rim_mat.emission = active_tint
 	_rim_mat.emission_energy_multiplier = (1.25 if has_winnings else 0.55) + (0.45 if _hovered else 0.0)
 	_pad_mat.emission = active_tint
-	_pad_mat.emission_energy_multiplier = (0.30 if has_winnings else 0.14) + (0.15 if _hovered else 0.0)
+	_pad_mat.emission_energy_multiplier = (0.56 if has_winnings else 0.30) + (0.24 if _hovered else 0.0)
 	_tray_light.light_color = active_tint
 	_tray_light.light_energy = (0.95 if has_winnings else 0.42) + (0.25 if _hovered else 0.0)
 
@@ -730,12 +773,17 @@ func _init_resources() -> void:
 	_strip_flap_mat.albedo_color = Color("#e5dcc6")
 	_strip_flap_mat.roughness = 0.92
 
+	var pad_tex: ImageTexture = _surfaces.tray_alignment_pad(Vector2i(512, 384))
 	_pad_mat = StandardMaterial3D.new()
-	_pad_mat.albedo_color = Color("#12262c")
-	_pad_mat.roughness = 0.48
+	_pad_mat.albedo_color = Color("#1e404a")
+	_pad_mat.albedo_texture = pad_tex
+	_pad_mat.roughness = 0.46
+	_pad_mat.metallic_specular = 0.32
 	_pad_mat.emission_enabled = true
 	_pad_mat.emission = MINT_COLOR
-	_pad_mat.emission_energy_multiplier = 0.14
+	_pad_mat.emission_texture = pad_tex
+	_pad_mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+	_pad_mat.emission_energy_multiplier = 0.22
 
 	_rim_mat = StandardMaterial3D.new()
 	_rim_mat.albedo_color = MINT_COLOR
@@ -744,6 +792,18 @@ func _init_resources() -> void:
 	_rim_mat.emission_enabled = true
 	_rim_mat.emission = MINT_COLOR
 	_rim_mat.emission_energy_multiplier = 0.55
+
+	_guide_steel_mat = StandardMaterial3D.new()
+	_guide_steel_mat.albedo_color = Color("#4a4f66")
+	_guide_steel_mat.metallic = 0.52
+	_guide_steel_mat.roughness = 0.34
+	_surfaces.apply(_guide_steel_mat, &"brushed", 0.11)
+
+	_guide_brass_mat = StandardMaterial3D.new()
+	_guide_brass_mat.albedo_color = Color("#d89950")
+	_guide_brass_mat.metallic = 0.60
+	_guide_brass_mat.roughness = 0.30
+	_surfaces.apply(_guide_brass_mat, &"brushed", 0.08)
 
 	_bill_mat = StandardMaterial3D.new()
 	_bill_mat.albedo_color = BILL_GREEN
