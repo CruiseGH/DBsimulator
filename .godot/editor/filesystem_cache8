@@ -1,5 +1,5 @@
 ea4bc82a6ad023ab7ee23ee620429895
-::res://::1797580000
+::res://::1797583873
 AGENTS.md::TextFile::-1::1797379814::0::1::::<><>::
 debug.log::TextFile::-1::1797387132::0::1::::<><>::
 ::res://assets/::1797438452
@@ -29,8 +29,8 @@ flag_crest.png::CompressedTexture2D::8178700696563268533::1797528929::1797529231
 header.png::CompressedTexture2D::9006442187407028928::1797528927::1797529231::1::::<><>::
 liberty_bell.png::CompressedTexture2D::2192511631165395627::1797528932::1797529231::1::::<><>::
 star_medal.png::CompressedTexture2D::3426032329906037677::1797528933::1797529231::1::::<><>::
-::res://scenes/::1797578312
-main.tscn::PackedScene::8671499563255535090::1797578312::0::1::::<><>::res://scripts/main.gd<>res://scripts/camera/station_camera.gd<>res://scenes/vending_machine.tscn<>res://scripts/ticket/ticket_controller.gd<>res://scripts/table/trash_pile.gd<>res://scripts/table/cashout_tray.gd<>res://scenes/ui/hud.tscn<>res://scripts/audio/sfx_manager.gd<>res://scripts/effects/win_fx_controller.gd
+::res://scenes/::1797580005
+main.tscn::PackedScene::8671499563255535090::1797580005::0::1::::<><>::res://scripts/main.gd<>res://scripts/camera/station_camera.gd<>res://scenes/vending_machine.tscn<>res://scripts/ticket/ticket_controller.gd<>res://scripts/table/trash_pile.gd<>res://scripts/table/cashout_tray.gd<>res://scenes/ui/hud.tscn<>res://scripts/audio/sfx_manager.gd<>res://scripts/effects/win_fx_controller.gd
 ticket_3d.tscn::PackedScene::-1::1797431865::0::1::::<><>::res://scripts/ticket/ticket_3d.gd
 vending_machine.tscn::PackedScene::-1::1797422056::0::1::::<><>::res://scripts/machine/vending_machine.gd
 ::res://scenes/ui/::1797518262
@@ -41,7 +41,7 @@ main.gd::GDScript::-1::1797579899::0::1::::<>Node3D<>::
 sfx_manager.gd::GDScript::-1::1797522901::0::1::::SfxManager<>Node<>::
 ::res://scripts/autoload/::1797380057
 event_bus.gd::GDScript::-1::1797579777::0::1::::<>Node<>::
-game_state.gd::GDScript::-1::1797579777::0::1::::<>Node<>::
+game_state.gd::GDScript::-1::1797583772::0::1::::<>Node<>::
 ::res://scripts/camera/::1797383868
 station_camera.gd::GDScript::-1::1797385607::0::1::::StationCamera<>Camera3D<>::
 ::res://scripts/core/::1797382704
@@ -60,7 +60,7 @@ procedural_mesh_helper.gd::GDScript::-1::1797386366::0::1::::<>RefCounted<>::
 procedural_textures.gd::GDScript::-1::1797385724::0::1::::<>RefCounted<>::
 ::res://scripts/table/::1797579875
 cashout_tray.gd::GDScript::-1::1797529106::0::1::::CashoutTray<>Node3D<>::
-pity_bowl.gd::GDScript::-1::1797579875::0::1::::PityBowl<>Node3D<>::
+pity_bowl.gd::GDScript::-1::1797583772::0::1::::PityBowl<>Node3D<>::
 trash_pile.gd::GDScript::-1::1797579796::0::1::::TrashPile<>Node3D<>::
 ::res://scripts/ticket/::1797528877
 brew_pub_joe_print.gd::GDScript::-1::1797525950::0::1::::<>Control<>::

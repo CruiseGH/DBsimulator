@@ -3,7 +3,7 @@ class_name PityBowl
 
 ## 桌侧黄铜废票保底回收碗：
 ## 接管 TearTableRoot 右侧外沿的黄铜包边小碟，实时显示桌面废票累积进度；
-## 攒满每批 20 张后亮起脉冲金绿光晕，左键点击批量吸入整批废票（保留余数）并返现现金。
+## 攒满每批 40 张后亮起脉冲金绿光晕，左键点击批量吸入整批废票（保留余数）并返现现金。
 
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
@@ -24,7 +24,7 @@ const COLOR_BILL_GREEN: Color = Color("#39a955")
 const COLOR_BILL_DARK: Color = Color("#17562a")
 const COLOR_BILL_BAND: Color = Color("#f0c84b")
 
-@export var tickets_per_rebate: int = 20
+@export var tickets_per_rebate: int = 40
 @export var rebate_amount: int = 10
 
 var _steel_mat: StandardMaterial3D
@@ -344,7 +344,7 @@ func _build_bowl_visuals() -> void:
 	inner_disc.position = Vector3(0.0, 0.0098, 0.0)
 	_visual_root.add_child(inner_disc)
 
-	# 兼容渲染器无全屏辉光时，用水平柔和加色渐变光晕凸显满 20 张可兑换状态。
+	# 兼容渲染器无全屏辉光时，用水平柔和加色渐变光晕凸显满批可兑换状态。
 	_ready_halo = MeshInstance3D.new()
 	_ready_halo.name = "ReadyHalo"
 	var halo_plane: PlaneMesh = PlaneMesh.new()

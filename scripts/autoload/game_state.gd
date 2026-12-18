@@ -1,7 +1,7 @@
 extends Node
 
 const DEFAULT_STARTING_CASH: int = 100
-const PITY_TICKETS_REQUIRED: int = 20
+const PITY_TICKETS_REQUIRED: int = 40
 
 var cash: int = DEFAULT_STARTING_CASH
 var machine_credit: int = 0
