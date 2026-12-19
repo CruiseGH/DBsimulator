@@ -1,0 +1,116 @@
+name: PR CI
+
+on:
+  pull_request:
+    branches:
+      - dev
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: pr-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: 4.3-stable
+
+jobs:
+  godot-ci:
+    name: Godot 4.3 Check & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Cache Godot ${{ env.GODOT_VERSION }}
+        id: cache-godot
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/godot
+          key: godot-${{ env.GODOT_VERSION }}-linux-x86_64
+
+      - name: Download Godot ${{ env.GODOT_VERSION }}
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          godot_dir="${RUNNER_TEMP}/godot"
+          mkdir -p "${godot_dir}"
+          archive="Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          url="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/${archive}"
+          curl -fsSL --retry 3 --retry-delay 2 "${url}" -o "${godot_dir}/${archive}"
+          unzip -q -o "${godot_dir}/${archive}" -d "${godot_dir}"
+          rm -f "${godot_dir}/${archive}"
+          chmod +x "${godot_dir}/Godot_v${GODOT_VERSION}_linux.x86_64"
+
+      - name: Configure Godot in PATH
+        run: |
+          set -euo pipefail
+          godot_dir="${RUNNER_TEMP}/godot"
+          godot_bin="${godot_dir}/Godot_v${GODOT_VERSION}_linux.x86_64"
+          ln -sf "${godot_bin}" "${godot_dir}/godot"
+          echo "${godot_dir}" >> "${GITHUB_PATH}"
+          "${godot_bin}" --version
+
+      - name: Import project assets & class cache
+        run: |
+          set -euo pipefail
+          log_file="${RUNNER_TEMP}/godot-import.log"
+          godot --headless --path . --import --quit 2>&1 | tee "${log_file}"
+          if grep -E "SCRIPT ERROR:|Parse Error:|Failed to load resource:|Compile Error:" "${log_file}"; then
+            echo "::error::Godot import reported script or resource errors."
+            exit 1
+          fi
+
+      - name: Validate all scripts, scenes, shaders & autoloads
+        run: |
+          set -euo pipefail
+          log_file="${RUNNER_TEMP}/godot-validate.log"
+          godot --headless --path . --script res://scripts/ci/validate_project.gd 2>&1 | tee "${log_file}"
+          if grep -E "SCRIPT ERROR:|Parse Error:|Failed to load resource:|Compile Error:|ERROR:" "${log_file}"; then
+            echo "::error::Project validation reported errors."
+            exit 1
+          fi
+          summary_line="$(grep 'CI validation passed:' "${log_file}" || true)"
+          echo "### Godot 4.3 CI Summary" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- **Validation**: ${summary_line}" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Discover and run unit tests
+        run: |
+          set -euo pipefail
+          search_dirs=()
+          for dir in scripts tests; do
+            if [ -d "${dir}" ]; then
+              search_dirs+=("${dir}")
+            fi
+          done
+          if [ "${#search_dirs[@]}" -eq 0 ]; then
+            echo "::error::Neither scripts/ nor tests/ directory exists."
+            exit 1
+          fi
+          mapfile -t test_files < <(find "${search_dirs[@]}" -type f -name 'test_*.gd' | sort)
+          if [ "${#test_files[@]}" -eq 0 ]; then
+            echo "::error::No test_*.gd files found under scripts/ or tests/."
+            exit 1
+          fi
+
+          echo "- **Unit Tests**: ${#test_files[@]} suite(s)" >> "${GITHUB_STEP_SUMMARY}"
+          for test_file in "${test_files[@]}"; do
+            echo "::group::Run res://${test_file}"
+            log_file="${RUNNER_TEMP}/test-$(basename "${test_file}").log"
+            godot --headless --path . --script "res://${test_file}" 2>&1 | tee "${log_file}"
+            if grep -E "SCRIPT ERROR:|Parse Error:|Assertion failed|ERROR:" "${log_file}"; then
+              echo "::error::Test res://${test_file} reported runtime or assertion errors."
+              echo "::endgroup::"
+              exit 1
+            fi
+            echo "  - PASS \`res://${test_file}\`" >> "${GITHUB_STEP_SUMMARY}"
+            echo "::endgroup::"
+          done
