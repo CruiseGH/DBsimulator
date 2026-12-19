@@ -6,6 +6,7 @@ var theme_id: String = ""
 var price: int = 0
 var windows: Array[Dictionary] = []
 var total_payout: int = 0
+var payout_multiplier: int = 1
 var is_registered: bool = false
 
 func _init(uid: int = 0, ticket_theme_id: String = "", ticket_price: int = 0) -> void:
@@ -27,9 +28,10 @@ func add_window(symbols: Array[String], payout: int = 0, near_miss: bool = false
 	total_payout += payout
 
 func recalculate_total_payout() -> int:
-	total_payout = 0
+	var base_payout: int = 0
 	for window: Dictionary in windows:
-		total_payout += int(window.get("payout", 0))
+		base_payout += int(window.get("payout", 0))
+	total_payout = base_payout * maxi(1, payout_multiplier)
 	return total_payout
 
 func is_fully_opened() -> bool:

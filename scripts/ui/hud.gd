@@ -1,6 +1,7 @@
 extends CanvasLayer
 
 const FeedbackToastScript = preload("res://scripts/ui/feedback_toast.gd")
+const Catalog = preload("res://scripts/core/shop_catalog.gd")
 
 const UI_FONT_NAMES: Array[String] = [
 	"Noto Sans SC", "Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", "Segoe UI", "Arial"
@@ -24,14 +25,17 @@ var _bold_font: SystemFont
 var _reg_font: SystemFont
 var _num_font: SystemFont
 
-# Top-left compact card (Cash + Profit/Loss only)
+# Top-left compact card (Cash + Profit/Loss + Double Stamp badge)
 var _cash_value_label: Label
 var _net_profit_value_label: Label
+var _double_stamp_badge: PanelContainer
+var _double_stamp_label: Label
 var _displayed_cash: int = 100
 var _cash_tween: Tween
 
 # Top-right compact audio mute button
 var _mute_btn: Button
+var _corner_actions: VBoxContainer
 
 var _current_station: String = "machine"
 
@@ -46,7 +50,16 @@ var _flip_btn: Button
 
 var _cashout_bar: PanelContainer
 var _cashout_action_btn: Button
+var _open_vault_btn: Button
 var _cashout_action_pulse_style: StyleBoxFlat
+
+var _vault_bar: VBoxContainer
+var _vault_hover_card: PanelContainer
+var _vault_item_title_label: Label
+var _vault_item_price_label: Label
+var _vault_item_desc_label: Label
+var _close_vault_btn: Button
+var _hovered_shop_item_id: String = ""
 
 # Toast system
 var _toast: FeedbackToastScript
@@ -103,6 +116,9 @@ func _ready() -> void:
 	EventBus.table_state_changed.connect(_on_table_state_changed)
 	EventBus.trash_count_changed.connect(_on_trash_count_changed)
 	EventBus.pity_rebate_claimed.connect(_on_pity_rebate_claimed)
+	EventBus.upgrade_state_changed.connect(_on_upgrade_state_changed)
+	EventBus.shop_item_hovered.connect(_on_shop_item_hovered)
+	EventBus.vault_shop_toggled.connect(_on_vault_shop_toggled)
 	EventBus.game_reset.connect(_on_game_reset)
 	EventBus.audio_mute_changed.connect(_on_audio_mute_changed)
 
@@ -127,7 +143,7 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if _bankrupt_root != null and _bankrupt_root.visible:
-		if key.keycode in [KEY_1, KEY_KP_1, KEY_2, KEY_KP_2, KEY_3, KEY_KP_3, KEY_SPACE, KEY_E, KEY_ESCAPE]:
+		if key.keycode in [KEY_1, KEY_KP_1, KEY_2, KEY_KP_2, KEY_3, KEY_KP_3, KEY_SPACE, KEY_E, KEY_B, KEY_ESCAPE]:
 			get_viewport().set_input_as_handled()
 
 
@@ -141,6 +157,12 @@ func _build_top_left_card() -> void:
 	anchor_margin.add_theme_constant_override("margin_left", 16)
 	anchor_margin.add_theme_constant_override("margin_top", 14)
 	add_child(anchor_margin)
+
+	var top_left_stack: VBoxContainer = VBoxContainer.new()
+	top_left_stack.name = "TopLeftStack"
+	top_left_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_left_stack.add_theme_constant_override("separation", 8)
+	anchor_margin.add_child(top_left_stack)
 
 	var card: PanelContainer = PanelContainer.new()
 	card.name = "AssetStatsCard"
@@ -156,7 +178,7 @@ func _build_top_left_card() -> void:
 		Color(0.85, 0.357, 1.0, 0.28),
 		12
 	))
-	anchor_margin.add_child(card)
+	top_left_stack.add_child(card)
 
 	var vbox: VBoxContainer = VBoxContainer.new()
 	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -199,6 +221,34 @@ func _build_top_left_card() -> void:
 	_net_profit_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	pnl_row.add_child(_net_profit_value_label)
 
+	# 狂热双倍印章充能提示徽章（仅在拥有充能时显示）
+	_double_stamp_badge = PanelContainer.new()
+	_double_stamp_badge.name = "DoubleStampBadge"
+	_double_stamp_badge.custom_minimum_size.x = 204.0
+	_double_stamp_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_double_stamp_badge.visible = false
+	_double_stamp_badge.add_theme_stylebox_override("panel", _make_panel_style(
+		Color(0.24, 0.03, 0.09, 0.94),
+		COLOR_RED,
+		2,
+		10,
+		12.0,
+		6.0,
+		Color(1.0, 0.28, 0.41, 0.35),
+		10
+	))
+	top_left_stack.add_child(_double_stamp_badge)
+
+	var badge_row: HBoxContainer = HBoxContainer.new()
+	badge_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_double_stamp_badge.add_child(badge_row)
+	var stamp_title: Label = _make_label("狂热双倍  ×2", 15, COLOR_AMBER_BRIGHT, true)
+	stamp_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	badge_row.add_child(stamp_title)
+	_double_stamp_label = _make_label("", 14, Color.WHITE, true)
+	_double_stamp_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	badge_row.add_child(_double_stamp_label)
+
 
 func _build_top_right_audio_button() -> void:
 	var anchor_margin: MarginContainer = MarginContainer.new()
@@ -214,7 +264,12 @@ func _build_top_right_audio_button() -> void:
 	_mute_btn.name = "AudioMuteButton"
 	_mute_btn.focus_mode = Control.FOCUS_NONE
 	_mute_btn.pressed.connect(_toggle_mute)
-	anchor_margin.add_child(_mute_btn)
+	_corner_actions = VBoxContainer.new()
+	_corner_actions.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_corner_actions.add_theme_constant_override("separation", 8)
+	anchor_margin.add_child(_corner_actions)
+	_mute_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_corner_actions.add_child(_mute_btn)
 
 
 func _build_bottom_action_area() -> void:
@@ -234,6 +289,7 @@ func _build_bottom_action_area() -> void:
 
 	_build_table_bottom_bar(center_holder)
 	_build_cashout_bottom_bar(center_holder)
+	_build_vault_bottom_bar(center_holder)
 
 
 func _build_table_bottom_bar(parent: CenterContainer) -> void:
@@ -329,12 +385,83 @@ func _build_cashout_bottom_bar(parent: CenterContainer) -> void:
 	))
 	parent.add_child(_cashout_bar)
 
-	_cashout_action_btn = _make_action_button("一键兑现 ($0) [E]", Vector2(232.0, 42.0), 16)
+	var hbox: HBoxContainer = HBoxContainer.new()
+	hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	hbox.add_theme_constant_override("separation", 16)
+	_cashout_bar.add_child(hbox)
+
+	_cashout_action_btn = _make_action_button("一键兑现 ($0) [E]", Vector2(248.0, 44.0), 16)
 	_cashout_action_btn.pressed.connect(func() -> void:
 		_play_button_click()
 		EventBus.cashout_requested.emit()
 	)
-	_cashout_bar.add_child(_cashout_action_btn)
+	hbox.add_child(_cashout_action_btn)
+
+	_open_vault_btn = _make_action_button("打开黑市保险柜 [B]", Vector2(212.0, 44.0), 15)
+	_apply_button_theme(_open_vault_btn, Color(0.14, 0.06, 0.22, 0.96), COLOR_MAGENTA, COLOR_AMBER_BRIGHT)
+	_open_vault_btn.pressed.connect(func() -> void:
+		_play_button_click()
+		EventBus.vault_shop_toggle_requested.emit(true)
+	)
+	hbox.add_child(_open_vault_btn)
+
+
+func _build_vault_bottom_bar(parent: CenterContainer) -> void:
+	_vault_bar = VBoxContainer.new()
+	_vault_bar.name = "VaultShopActionBar"
+	_vault_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_vault_bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	_vault_bar.add_theme_constant_override("separation", 8)
+	_vault_bar.visible = false
+	parent.add_child(_vault_bar)
+
+	_vault_hover_card = PanelContainer.new()
+	_vault_hover_card.name = "VaultHoverCard"
+	_vault_hover_card.custom_minimum_size = Vector2(816.0, 0.0)
+	_vault_hover_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_vault_hover_card.add_theme_stylebox_override("panel", _make_panel_style(
+		Color(0.075, 0.032, 0.115, 0.94),
+		COLOR_AMBER,
+		2,
+		12,
+		18.0,
+		6.0,
+		Color(1.0, 0.745, 0.23, 0.25),
+		12
+	))
+	_vault_bar.add_child(_vault_hover_card)
+
+	var card_vb: VBoxContainer = VBoxContainer.new()
+	card_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card_vb.add_theme_constant_override("separation", 2)
+	_vault_hover_card.add_child(card_vb)
+
+	var header_row: HBoxContainer = HBoxContainer.new()
+	header_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	header_row.add_theme_constant_override("separation", 12)
+	card_vb.add_child(header_row)
+
+	_vault_item_title_label = _make_label("黑市保险柜", 16, COLOR_AMBER_BRIGHT, true)
+	_vault_item_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header_row.add_child(_vault_item_title_label)
+
+	_vault_item_price_label = _make_label("", 15, COLOR_LIME, true)
+	_vault_item_price_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	header_row.add_child(_vault_item_price_label)
+
+	_vault_item_desc_label = _make_label("将准星移至货架商品查看详情，左键点击即可购买。", 14, COLOR_TEXT, false)
+	_vault_item_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	card_vb.add_child(_vault_item_desc_label)
+
+	_close_vault_btn = _make_action_button("关闭保险柜门 [B / Esc]", Vector2(200.0, 36.0), 14)
+	_apply_button_theme(_close_vault_btn, Color(0.22, 0.06, 0.28, 0.96), COLOR_MAGENTA, COLOR_AMBER_BRIGHT)
+	_close_vault_btn.pressed.connect(func() -> void:
+		_play_button_click()
+		EventBus.vault_shop_toggle_requested.emit(false)
+	)
+	_close_vault_btn.visible = false
+	_corner_actions.add_child(_close_vault_btn)
 
 
 func _build_bankruptcy_modal() -> void:
@@ -422,6 +549,7 @@ func _build_bankruptcy_modal() -> void:
 func _on_money_changed(new_amount: int, delta: int) -> void:
 	_animate_cash(new_amount, delta)
 	_refresh_stats()
+	_refresh_vault_bar()
 	_schedule_bankruptcy_check()
 
 
@@ -449,8 +577,29 @@ func _on_winning_tickets_cashed(_total_amount: int, _ticket_count: int) -> void:
 
 func _on_station_changed(station_name: String) -> void:
 	_current_station = station_name
+	if station_name != "vault_shop":
+		_hovered_shop_item_id = ""
 	_refresh_table_bar(GameState.table_state)
 	_refresh_cashout_bar()
+	_refresh_vault_bar()
+
+
+func _on_upgrade_state_changed(_item_id: String, _value: int) -> void:
+	_refresh_double_stamp_badge()
+	_refresh_table_bar(GameState.table_state)
+	_refresh_cashout_bar()
+	_refresh_vault_bar()
+
+
+func _on_shop_item_hovered(item_id: String) -> void:
+	_hovered_shop_item_id = item_id
+	_refresh_vault_bar()
+
+
+func _on_vault_shop_toggled(is_open: bool) -> void:
+	if not is_open:
+		_hovered_shop_item_id = ""
+	_refresh_vault_bar()
 
 
 func _on_machine_dispensing_changed(_is_dispensing: bool) -> void:
@@ -498,15 +647,27 @@ func _on_game_reset() -> void:
 		_cash_tween.kill()
 	_displayed_cash = GameState.cash
 	_current_station = GameState.current_station
+	_hovered_shop_item_id = ""
 	_refresh_all()
 
 
 func _refresh_all() -> void:
 	_set_displayed_cash(GameState.cash)
 	_refresh_stats()
+	_refresh_double_stamp_badge()
 	_refresh_mute_button()
 	_refresh_table_bar(GameState.table_state)
 	_refresh_cashout_bar()
+	_refresh_vault_bar()
+
+
+func _refresh_double_stamp_badge() -> void:
+	if _double_stamp_badge == null or _double_stamp_label == null:
+		return
+	var charges: int = GameState.double_stamp_charges
+	_double_stamp_badge.visible = charges > 0
+	if charges > 0:
+		_double_stamp_label.text = "余 %d 次" % charges
 
 
 func _refresh_mute_button() -> void:
@@ -612,19 +773,22 @@ func _refresh_table_bar(state: Dictionary) -> void:
 	var auto_tear: bool = bool(state.get("auto_tear", false))
 
 	_table_status_panel.visible = true
+	var stamp_suffix: String = "  ·  ×2 余%d" % GameState.double_stamp_charges if GameState.double_stamp_charges > 0 else ""
 	if big_win_pause:
-		_table_status_label.text = "★ 大奖 $%d！" % total_payout
+		_table_status_label.text = "★ 大奖 $%d！%s" % [total_payout, stamp_suffix]
 		_table_status_label.add_theme_color_override("font_color", COLOR_AMBER_BRIGHT)
 		_quick_tear_btn.text = "继续 [Space]"
 	elif ready_to_settle:
-		_table_status_label.text = "%s · +$%d" % [title, total_payout] if total_payout > 0 else "%s · 未中奖" % title
+		_table_status_label.text = ("%s · +$%d" % [title, total_payout] if total_payout > 0 else "%s · 未中奖" % title) + stamp_suffix
 		_table_status_label.add_theme_color_override("font_color", COLOR_LIME if total_payout > 0 else COLOR_MUTED)
 		_quick_tear_btn.text = "下一张 [Space]"
 	else:
-		_table_status_label.text = "%s $%d · 余 %d 张" % [title, price, unopened]
+		_table_status_label.text = "%s $%d · 余 %d 张%s" % [title, price, unopened, stamp_suffix]
 		_table_status_label.add_theme_color_override("font_color", COLOR_AMBER_BRIGHT)
 		_quick_tear_btn.text = "快撕 [Space]"
 
+	var status_width: float = _bold_font.get_string_size(_table_status_label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+	_table_status_label.add_theme_font_size_override("font_size", clampi(floori(15.0 * 720.0 / maxf(1.0, status_width)), 12, 15))
 	_quick_tear_btn.disabled = ticket_flying
 	_flip_btn.disabled = ticket_flying
 
@@ -643,14 +807,25 @@ func _refresh_table_bar(state: Dictionary) -> void:
 func _refresh_cashout_bar() -> void:
 	if _cashout_bar == null:
 		return
-	var pending: int = GameState.get_pending_win_total()
-	var show_bar: bool = _current_station == "cashout" and pending > 0
-	_cashout_bar.visible = show_bar
-	if not show_bar:
+	var at_cashout: bool = _current_station == "cashout"
+	_cashout_bar.visible = at_cashout
+	if not at_cashout:
 		_cashout_action_pulse_style = null
 		return
 
-	_cashout_action_btn.text = "一键兑现 ($%d) [E]" % pending
+	var pending: int = GameState.get_pending_win_total()
+	_cashout_action_btn.visible = pending > 0
+	if pending <= 0:
+		_cashout_action_pulse_style = null
+		return
+
+	var vip_bonus: int = GameState.get_vip_cashout_bonus(pending)
+	if vip_bonus > 0:
+		_cashout_action_btn.text = "一键兑现 ($%d +$%d VIP) [E]" % [pending, vip_bonus]
+	else:
+		_cashout_action_btn.text = "一键兑现 ($%d) [E]" % pending
+	var text_width: float = _bold_font.get_string_size(_cashout_action_btn.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+	_cashout_action_btn.custom_minimum_size.x = maxf(248.0, ceilf(text_width) + 44.0)
 	_cashout_action_btn.disabled = false
 	var sb: StyleBoxFlat = _make_panel_style(
 		Color(0.30, 0.10, 0.38, 0.98),
@@ -679,6 +854,53 @@ func _refresh_cashout_bar() -> void:
 	_cashout_action_btn.add_theme_color_override("font_hover_color", Color.WHITE)
 	_cashout_action_btn.add_theme_color_override("font_pressed_color", COLOR_AMBER_BRIGHT)
 	_cashout_action_pulse_style = sb
+
+
+func _refresh_vault_bar() -> void:
+	if _vault_bar == null:
+		return
+	var at_vault: bool = _current_station == "vault_shop"
+	_vault_bar.visible = at_vault
+	_close_vault_btn.visible = at_vault
+	# Leave room above the bowl for several rapid purchase notifications.
+	_toast.pivot_offset = Vector2(_toast.size.x * 0.5, 0.0)
+	_toast.scale = Vector2.ONE * 0.74 if at_vault else Vector2.ONE
+	if not at_vault:
+		return
+
+	if _hovered_shop_item_id.is_empty():
+		_vault_item_title_label.text = "装甲保险柜 · 黑市货架"
+		_vault_item_price_label.text = "现金 $%d" % GameState.cash
+		_vault_item_price_label.add_theme_color_override("font_color", COLOR_AMBER)
+		_vault_item_desc_label.text = "悬停柜内 3D 道具查看效果详情，左键点击立即购入。"
+		return
+
+	var item: Catalog.ShopItemData = Catalog.get_item(_hovered_shop_item_id)
+	if item == null:
+		return
+	var level: int = GameState.get_upgrade_level(item.item_id)
+	var maxed: bool = GameState.is_shop_item_maxed(item.item_id)
+	var price: int = GameState.get_shop_item_price(item.item_id)
+	var affordable: bool = (not maxed) and price > 0 and GameState.cash >= price
+
+	if item.item_type == Catalog.TYPE_CONSUMABLE:
+		_vault_item_title_label.text = "%s（当前充能: %d 次）" % [item.display_name, level]
+		_vault_item_price_label.text = "$%d · 点击购入 +%d次" % [price, item.charge_grant] if affordable else "$%d（现金不足）" % price
+		_vault_item_price_label.add_theme_color_override("font_color", COLOR_LIME if affordable else COLOR_RED)
+	elif maxed:
+		_vault_item_title_label.text = "%s（已满级）" % item.display_name if item.max_level > 1 else "%s（已拥有）" % item.display_name
+		_vault_item_price_label.text = "✓ 已生效"
+		_vault_item_price_label.add_theme_color_override("font_color", COLOR_LIME)
+	elif item.item_type == Catalog.TYPE_TIERED:
+		_vault_item_title_label.text = "%s（Lv.%d / %d）" % [item.display_name, level, item.max_level]
+		_vault_item_price_label.text = "$%d · 点击升级至 Lv.%d" % [price, level + 1] if affordable else "$%d（现金不足）" % price
+		_vault_item_price_label.add_theme_color_override("font_color", COLOR_LIME if affordable else COLOR_RED)
+	else:
+		_vault_item_title_label.text = item.display_name
+		_vault_item_price_label.text = "$%d · 点击购买" % price if affordable else "$%d（现金不足）" % price
+		_vault_item_price_label.add_theme_color_override("font_color", COLOR_LIME if affordable else COLOR_RED)
+
+	_vault_item_desc_label.text = item.description
 
 #endregion
 

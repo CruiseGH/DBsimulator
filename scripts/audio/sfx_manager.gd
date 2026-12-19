@@ -28,6 +28,10 @@ const CANONICAL_SOUNDS: Array[StringName] = [
 	&"cash_register",
 	&"near_miss",
 	&"button_click",
+	&"vault_unlock",
+	&"vault_open",
+	&"vault_close",
+	&"shop_buy",
 ]
 
 const ALIASES: Dictionary = {
@@ -192,6 +196,12 @@ func _default_volume_db(kind: StringName) -> float:
 			return -9.5
 		&"button_click":
 			return -10.0
+		&"vault_unlock":
+			return -6.0
+		&"vault_open", &"vault_close":
+			return -5.0
+		&"shop_buy":
+			return -6.5
 		_:
 			return -6.0
 
@@ -240,6 +250,14 @@ func _sound_length(kind: StringName) -> float:
 			return 0.28
 		&"button_click":
 			return 0.048
+		&"vault_unlock":
+			return 0.48
+		&"vault_open":
+			return 0.54
+		&"vault_close":
+			return 0.44
+		&"shop_buy":
+			return 0.38
 		_:
 			return 0.14
 
@@ -401,6 +419,76 @@ func _synthesize_stream(kind: StringName) -> AudioStreamWAV:
 				var snap: float = exp(-340.0 * t) * (0.34 * hp_fast + 0.30 * sin(TAU * 2240.0 * t))
 				var body: float = exp(-135.0 * t) * (0.28 * sin(TAU * 720.0 * t) + 0.10 * sin(TAU * 1440.0 * t))
 				sample = snap + body
+
+			&"vault_unlock":
+				# 电子密码锁三连确认滴声 + 重型电磁锁舌弹开厚重金属撞击
+				if t < 0.24:
+					var beep_idx: int = mini(int(t / 0.078), 2)
+					var bt: float = t - float(beep_idx) * 0.078
+					if bt < 0.052:
+						var freqs: Array[float] = [1480.0, 1760.0, 2217.46]
+						var bf: float = freqs[beep_idx]
+						var benv: float = smoothstep(0.0, 0.004, bt) * (1.0 - smoothstep(0.036, 0.052, bt))
+						sample = benv * (0.32 * sin(TAU * bf * bt) + 0.08 * sin(TAU * bf * 2.0 * bt))
+				if t >= 0.24:
+					var lt: float = t - 0.24
+					# 重型钢锁舌机械弹开（低频金属震动 + 脆响卡扣）
+					var thud: float = exp(-26.0 * lt) * (0.48 * sin(TAU * (145.0 - 40.0 * minf(lt * 4.0, 1.0)) * lt) + 0.30 * n)
+					var metallic: float = exp(-68.0 * lt) * (0.28 * sin(TAU * 1840.0 * lt) + 0.20 * hp_fast)
+					var secondary: float = 0.0
+					if lt >= 0.075:
+						var st: float = lt - 0.075
+						secondary = exp(-90.0 * st) * (0.26 * sin(TAU * 1120.0 * st) + 0.22 * hp_mid)
+					sample += thud + metallic + secondary
+
+			&"vault_open":
+				# 厚重装甲门轴低沉摩擦与钢门向外旋转的气流共振
+				var swing_env: float = sin(PI * u)
+				var hinge_groan: float = swing_env * (
+					0.16 * sin(TAU * (112.0 + 38.0 * u) * t)
+					+ 0.11 * sin(TAU * (238.0 + 54.0 * sin(PI * u)) * t)
+					+ 0.18 * bp
+				)
+				var oil_hiss: float = swing_env * 0.16 * hp_half
+				var latch_stop: float = 0.0
+				if t >= 0.40:
+					var dt: float = t - 0.40
+					latch_stop = exp(-42.0 * dt) * (0.34 * sin(TAU * 185.0 * dt) + 0.18 * n)
+				sample = hinge_groan + oil_hiss + latch_stop
+
+			&"vault_close":
+				# 装甲门合拢扫风 + 沉重钢门落位撞击 + 锁舌回扣
+				var whoosh: float = 0.0
+				if t < 0.22:
+					var wu: float = t / 0.22
+					whoosh = sin(PI * wu) * (0.20 * bp + 0.12 * sin(TAU * (150.0 - 50.0 * wu) * t))
+				var slam: float = 0.0
+				if t >= 0.19:
+					var st: float = t - 0.19
+					slam = exp(-22.0 * st) * (
+						0.58 * sin(TAU * (98.0 - 28.0 * minf(st * 5.0, 1.0)) * st)
+						+ 0.34 * n
+						+ 0.20 * sin(TAU * 620.0 * st) * exp(-40.0 * st)
+					)
+				var lock_click: float = 0.0
+				if t >= 0.31:
+					var ct: float = t - 0.31
+					lock_click = exp(-110.0 * ct) * (0.30 * sin(TAU * 1960.0 * ct) + 0.24 * hp_fast)
+				sample = whoosh + slam + lock_click
+
+			&"shop_buy":
+				# 黑市成交音效：黄铜硬币脆响 + 上扬霓虹三和弦
+				var notes: Array[float] = [659.25, 880.0, 1318.51]
+				var idx: int = mini(int(t / 0.075), notes.size() - 1)
+				var dt: float = maxf(0.0, t - float(idx) * 0.075)
+				var freq: float = notes[idx]
+				var coin_ping: float = exp(-55.0 * t) * (0.28 * sin(TAU * 3135.96 * t) + 0.16 * hp_fast)
+				var chime: float = exp(-9.2 * dt) * (
+					0.34 * sin(TAU * freq * t)
+					+ 0.16 * sin(TAU * freq * 2.0 * t)
+					+ 0.08 * sin(TAU * freq * 3.0 * t)
+				)
+				sample = coin_ping + chime
 
 		prev_n2 = prev_n1
 		prev_n1 = n

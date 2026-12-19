@@ -7,7 +7,7 @@ signal ticket_window_opened(ticket: TicketData, window_index: int, window_payout
 signal ticket_finished(ticket: TicketData)
 signal winning_tickets_cashed(total_amount: int, ticket_count: int)
 signal deal_updated(column_index: int, remaining_tickets: int, remaining_jackpots: int)
-## table, machine, cashout
+## table, machine, cashout, vault_shop
 signal station_changed(station_name: String)
 ## normal, win, jackpot, meme
 signal toast_requested(message: String, style: String)
@@ -35,3 +35,11 @@ signal game_reset()
 
 ## 音频静音状态同步
 signal audio_mute_changed(muted: bool)
+
+## 黑市保险柜商店与升级系统
+signal vault_shop_toggled(is_open: bool)
+signal vault_shop_toggle_requested(open: bool)
+signal shop_item_hovered(item_id: String)
+signal shop_item_purchased(item_id: String, new_level_or_charges: int, cost: int)
+signal upgrade_state_changed(item_id: String, value: int)
+signal force_reload_column_requested(column_index: int)

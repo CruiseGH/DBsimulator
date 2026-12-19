@@ -11,6 +11,7 @@ var _tickets: Array[TicketData] = []
 var _winning_tiers: Dictionary = {}
 var _remaining_prizes: Dictionary = {}
 var _remaining_jackpots: int = 0
+var _remaining_payout_total: int = 0
 var _symbols: Array[String] = []
 var _high_symbol_index: int = 0
 
@@ -33,6 +34,7 @@ func draw_tickets(count: int) -> Array[TicketData]:
 		var tier: PrizeTier = _winning_tiers.get(ticket)
 		if tier != null:
 			_remaining_prizes[_tier_key(tier)] -= 1
+			_remaining_payout_total = maxi(0, _remaining_payout_total - tier.payout)
 			if tier.is_jackpot:
 				_remaining_jackpots -= 1
 			_winning_tiers.erase(ticket)
@@ -49,17 +51,26 @@ func get_remaining_prizes_summary() -> Dictionary:
 func get_remaining_jackpot_count() -> int:
 	return _remaining_jackpots
 
+## 返回当前票盒剩余票的实时理论返还率百分比（如 95.0 表示 95.0%）。
+func get_remaining_expected_rtp() -> float:
+	if _theme == null or _tickets.is_empty() or _theme.price <= 0:
+		return 0.0
+	var remaining_cost: float = float(_tickets.size() * _theme.price)
+	return (float(_remaining_payout_total) / remaining_cost) * 100.0
+
 func reset_box() -> void:
 	_tickets.clear()
 	_winning_tiers.clear()
 	_remaining_prizes.clear()
 	_remaining_jackpots = 0
+	_remaining_payout_total = 0
 	if not _prepare_theme():
 		return
 
 	for tier: PrizeTier in _theme.prize_tiers:
 		var key: String = _tier_key(tier)
 		_remaining_prizes[key] = int(_remaining_prizes.get(key, 0)) + tier.ticket_count
+		_remaining_payout_total += tier.ticket_count * tier.payout
 		if tier.is_jackpot:
 			_remaining_jackpots += tier.ticket_count
 		for _i: int in range(tier.ticket_count):

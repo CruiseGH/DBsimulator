@@ -8,6 +8,7 @@ extends Node3D
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 const PityBowlScript = preload("res://scripts/table/pity_bowl.gd")
+const VaultShopScript = preload("res://scripts/table/vault_shop.gd")
 
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
@@ -500,29 +501,46 @@ func _build_cashout() -> void:
 	for kx: float in [-0.52, -0.35, 0.35, 0.52]:
 		_hex_bolt(_tray, Vector3(kx, -0.86, 0.409), 0.006)
 
-	# 2) 双门装甲保险柜体（门缝阴影线、防撬镀铬压条、加固筒式铰链、嵌入式密码锁与双钥匙锁）
-	_box(_tray, Vector3(0, -0.444, -0.016), Vector3(1.22, 0.774, 0.84), _shell, 0.021)
-	_box(_tray, Vector3(0, -0.448, 0.404), Vector3(1.196, 0.736, 0.016), _ink, 0.006)
-	_box(_tray, Vector3(0, -0.448, 0.422), Vector3(0.014, 0.714, 0.024), _ink, 0.0)
-	_box(_tray, Vector3(0.007, -0.448, 0.435), Vector3(0.010, 0.704, 0.006), _chrome, 0.001)
+	# 2) 双门装甲保险柜体（掏空深腔外壳 + 左右独立门轴 VaultDoorLeftPivot / VaultDoorRightPivot）
+	# 掏空后的外部装甲柜壳（严格保持原外形包络 X∈[-0.61,0.61], Y∈[-0.831,-0.057], Z∈[-0.436,0.404]）
+	_box(_tray, Vector3(0.0, -0.444, -0.406), Vector3(1.22, 0.774, 0.060), _shell, 0.012)
+	_box(_tray, Vector3(-0.586, -0.444, -0.016), Vector3(0.048, 0.774, 0.840), _shell, 0.014)
+	_box(_tray, Vector3(0.586, -0.444, -0.016), Vector3(0.048, 0.774, 0.840), _shell, 0.014)
+	_box(_tray, Vector3(0.0, -0.081, -0.016), Vector3(1.132, 0.048, 0.840), _shell, 0.012)
+	_box(_tray, Vector3(0.0, -0.807, -0.016), Vector3(1.132, 0.048, 0.840), _shell, 0.012)
+	# 前框贯通门洞压边（不阻挡柜内视线）
+	_rim(_tray, Vector3(0.0, -0.448, 0.402), Vector3(1.202, 0.742, 0.022), 0.026, _ink)
+
+	var left_door_pivot: Node3D = _mount(_tray, "VaultDoorLeftPivot", Vector3(-0.594, -0.448, 0.422))
+	var right_door_pivot: Node3D = _mount(_tray, "VaultDoorRightPivot", Vector3(0.594, -0.448, 0.422))
 
 	for side: int in [-1, 1]:
-		var dx: float = side * 0.296
-		_box(_tray, Vector3(dx, -0.448, 0.415), Vector3(0.576, 0.708, 0.037), _steel, 0.012)
-		_rim(_tray, Vector3(dx, -0.448, 0.434), Vector3(0.518, 0.642, 0.009), 0.012, _shell)
-		_rim(_tray, Vector3(dx, -0.448, 0.436), Vector3(0.494, 0.618, 0.005), 0.004, _brass)
+		var pivot: Node3D = left_door_pivot if side < 0 else right_door_pivot
+		var door_cx: float = -side * 0.298
+		# 装甲门主体 + 前面装饰框 + 内侧防撬锁栓细节
+		_box(pivot, Vector3(door_cx, 0.0, -0.007), Vector3(0.576, 0.708, 0.037), _steel, 0.012)
+		_rim(pivot, Vector3(door_cx, 0.0, 0.012), Vector3(0.518, 0.642, 0.009), 0.012, _shell)
+		_rim(pivot, Vector3(door_cx, 0.0, 0.014), Vector3(0.494, 0.618, 0.005), 0.004, _brass)
+		_box(pivot, Vector3(door_cx, 0.0, -0.026), Vector3(0.520, 0.648, 0.008), _polymer, 0.003)
+		for bolt_y: float in [-0.21, 0.0, 0.21]:
+			var bolt_edge_x: float = -side * 0.586
+			_rod(pivot, Vector3(bolt_edge_x, bolt_y, -0.016), Vector3(bolt_edge_x - side * 0.016, bolt_y, -0.016), 0.011, _chrome)
 		# 黄铜拉手 + 镀铬护座背板 + 六角紧固螺栓
-		_box(_tray, Vector3(side * 0.086, -0.260, 0.435), Vector3(0.044, 0.214, 0.007), _chrome, 0.002)
+		var handle_x: float = -side * 0.508
+		_box(pivot, Vector3(handle_x, 0.188, 0.013), Vector3(0.044, 0.214, 0.007), _chrome, 0.002)
 		for hy: float in [-0.166, -0.354]:
-			_hex_bolt(_tray, Vector3(side * 0.086, hy, 0.439), 0.0045)
+			_hex_bolt(pivot, Vector3(handle_x, hy + 0.448, 0.017), 0.0045)
 		for y: float in [-0.19, -0.33]:
-			_rod(_tray, Vector3(side * 0.086, y, 0.436), Vector3(side * 0.086, y, 0.472), 0.017, _steel)
-			_rod(_tray, Vector3(side * 0.086, y, 0.464), Vector3(side * 0.086, y, 0.474), 0.019, _chrome)
-		_rod(_tray, Vector3(side * 0.086, -0.345, 0.472), Vector3(side * 0.086, -0.175, 0.472), 0.012, _brass)
-		# 外侧加固重型门轴铰链（每侧 2 组：耳板 + 三节交错轴套 + 黄铜销帽 + 铆钉）
+			_rod(pivot, Vector3(handle_x, y + 0.448, 0.014), Vector3(handle_x, y + 0.448, 0.050), 0.017, _steel)
+			_rod(pivot, Vector3(handle_x, y + 0.448, 0.042), Vector3(handle_x, y + 0.448, 0.052), 0.019, _chrome)
+		_rod(pivot, Vector3(handle_x, 0.103, 0.050), Vector3(handle_x, 0.273, 0.050), 0.012, _brass)
+		# 外侧加固重型门轴铰链（柜体侧耳板与轴套固定在 _tray，门侧耳板与铆钉随门旋转）
 		for hinge_y: float in [-0.22, -0.66]:
 			var hx: float = side * 0.594
-			_box(_tray, Vector3(hx - side * 0.014, hinge_y, 0.432), Vector3(0.026, 0.098, 0.008), _steel, 0.002)
+			var local_hy: float = hinge_y + 0.448
+			_box(pivot, Vector3(-side * 0.014, local_hy, 0.010), Vector3(0.026, 0.098, 0.008), _steel, 0.002)
+			for ry: float in [-0.032, 0.032]:
+				_rivet(pivot, Vector3(-side * 0.014, local_hy + ry, 0.015), 0.004, _chrome)
 			_box(_tray, Vector3(hx + side * 0.004, hinge_y, 0.398), Vector3(0.010, 0.098, 0.036), _steel, 0.002)
 			for k: int in range(-1, 2):
 				var kn_mat: StandardMaterial3D = _chrome if k == 0 else _steel
@@ -531,11 +549,13 @@ func _build_cashout() -> void:
 			for cap_s: float in [-1.0, 1.0]:
 				_rod(_tray, Vector3(hx, hinge_y + cap_s * 0.045, 0.422),
 						Vector3(hx, hinge_y + cap_s * 0.052, 0.422), 0.0088, _brass)
-			for ry: float in [-0.032, 0.032]:
-				_rivet(_tray, Vector3(hx - side * 0.014, hinge_y + ry, 0.437), 0.004, _chrome)
 
-	# 右门嵌入式电子密码锁 + 应急钥匙锁芯
-	var safe_lock: Node3D = _mount(_tray, "SafeKeypadLock", Vector3(0.238, -0.262, 0.436))
+	# 门缝防撬镀铬压条挂在右门内缘，开门时随右门一起摆开不悬空
+	_box(right_door_pivot, Vector3(-0.594, 0.0, 0.0), Vector3(0.014, 0.714, 0.024), _ink, 0.0)
+	_box(right_door_pivot, Vector3(-0.587, 0.0, 0.013), Vector3(0.010, 0.704, 0.006), _chrome, 0.001)
+
+	# 右门嵌入式电子密码锁 + 应急钥匙锁芯（挂于 VaultDoorRightPivot）
+	var safe_lock: Node3D = _mount(right_door_pivot, "SafeKeypadLock", Vector3(-0.356, 0.186, 0.014))
 	_box(safe_lock, Vector3(0, 0, 0.003), Vector3(0.146, 0.174, 0.012), _polymer, 0.005)
 	_mesh(safe_lock, Vector3(0, 0, 0.008), _geo.beveled_frame(Vector2(0.142, 0.170), Vector2(0.118, 0.146), 0.010, 0.003), _chrome)
 	_box(safe_lock, Vector3(0, 0.052, 0.009), Vector3(0.104, 0.020, 0.004), _ink, 0.001)
@@ -554,8 +574,8 @@ func _build_cashout() -> void:
 		for sy: float in [-0.072, 0.072]:
 			_cross_screw(safe_lock, Vector3(sx, sy, 0.012), 0.0038)
 
-	# 左门重型机械转舌锁 + 保险柜双人管护标牌
-	var left_lock: Node3D = _mount(_tray, "SafeCamLock", Vector3(-0.238, -0.250, 0.436))
+	# 左门重型机械转舌锁 + 保险柜双人管护标牌（挂于 VaultDoorLeftPivot）
+	var left_lock: Node3D = _mount(left_door_pivot, "SafeCamLock", Vector3(0.356, 0.198, 0.014))
 	_box(left_lock, Vector3(0, 0, 0.003), Vector3(0.088, 0.088, 0.010), _steel, 0.004)
 	_mesh(left_lock, Vector3(0, 0, 0.007), _geo.beveled_frame(Vector2(0.082, 0.082), Vector2(0.058, 0.058), 0.008, 0.003), _chrome)
 	_rod(left_lock, Vector3(0, 0, 0.006), Vector3(0, 0, 0.017), 0.017, _chrome)
@@ -567,6 +587,12 @@ func _build_cashout() -> void:
 	_box(left_lock, Vector3(0, -0.078, 0.004), Vector3(0.146, 0.032, 0.006), _ink, 0.002)
 	_rim(left_lock, Vector3(0, -0.078, 0.007), Vector3(0.148, 0.034, 0.004), 0.003, _brass)
 	_micro_label(left_lock, Vector3(0, -0.078, 0.009), "DUAL CUSTODY VAULT", 0.0105, Color("e8cf90"))
+
+	# 挂载柜内双层黑市商店（独立于静态合批）
+	var vault_shop: VaultShopScript = VaultShopScript.new()
+	vault_shop.name = "VaultShop"
+	vault_shop.bind_door_pivots(left_door_pivot, right_door_pivot)
+	_tray.add_child(vault_shop)
 
 	# 3) 台面板与前缘金属饰条
 	_box(_tray, Vector3(0, -0.03, 0), Vector3(1.29, 0.06, 0.93), _ink, 0.021)
@@ -1126,11 +1152,18 @@ func _halo(parent: Node3D, pos: Vector3, size: Vector2, tint: Color) -> void:
 	_mesh(parent, pos, _geo.quad(size), mat)
 
 
-# 只合批静态、不透明且同材质的同型零件，保留命名挂点和按钮子树。
+# 只合批静态、不透明且同材质的同型零件，保留命名挂点、可动门轴与交互子树。
 func _batch_repeats(root: Node3D) -> void:
 	var groups: Dictionary = {}
 	for child: Node in root.get_children():
-		if child.owner != null or child.name == &"PushButton" or child.name == &"PityBowl":
+		if (
+			child.owner != null
+			or child.name == &"PushButton"
+			or child.name == &"PityBowl"
+			or child.name == &"VaultDoorLeftPivot"
+			or child.name == &"VaultDoorRightPivot"
+			or child.name == &"VaultShop"
+		):
 			continue
 		if child is Node3D and not child is MeshInstance3D and child.get_child_count() > 0:
 			_batch_repeats(child as Node3D)
