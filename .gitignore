@@ -1,0 +1,25 @@
+# Godot 4+ local cache & editor state (regenerated automatically)
+.godot/
+
+# Godot-specific generated files
+*.translation
+
+# Mono / C# (unused, kept for safety)
+.mono/
+data_*/
+mono_crash.*.json
+
+# Export config & build outputs
+export_presets.cfg
+builds/
+
+# Logs & temporary files
+*.log
+*.tmp
+*.bak
+*.swp
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
