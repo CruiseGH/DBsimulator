@@ -16,7 +16,6 @@ const FIELDS: Array[Color] = [
 	Color("#7c3f99"), # garlic purple
 	Color("#1cb4ca"), # header cyan
 ]
-const NAMES: Array[String] = ["ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE"]
 const HEADER_ART_PATH: String = "res://assets/textures/karrots/header.png"
 const MASCOT_ART_PATHS: Array[String] = [
 	"res://assets/textures/karrots/pickle.png",
@@ -268,12 +267,7 @@ func _numbers() -> void:
 			var digit: int = rng.randi_range(0, 9)
 			var x: float = 91.0 + float(col) * 84.0
 			var y: float = 115.0 + float(row) * 241.0
-			_type(_block, str(digit), Rect2(x, y, 76, 121), INK, 3)
-			_type(_block, str(digit), Rect2(x, y, 76, 121), INK)
-			draw_rect(Rect2(x + 45, y, 21, 30), INK)
-			_type(_block, str(digit), Rect2(x + 50, y + 5, 11, 20), STOCK)
-			draw_rect(Rect2(x + 6, y + 88, 65, 29), INK)
-			_type(_block, NAMES[digit], Rect2(x + 12, y + 94, 53, 16), STOCK)
+			PullTabDigits.draw_digit(self, digit, Rect2(x, y, 76.0, 121.0), INK, STOCK, _s, _origin)
 
 
 static func _load_art_texture(path: String) -> Texture2D:

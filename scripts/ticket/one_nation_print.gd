@@ -25,7 +25,6 @@ const BLACK: Color = Color("#141218")
 const GOLD: Color = Color("#ffd538")
 const YELLOW: Color = Color("#ffe83b")
 
-const NAMES: Array[String] = ["ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE"]
 const HEADER_ART_PATH: String = "res://assets/textures/one_nation_one_flag/header.png"
 const ICON_PATHS: Dictionary = {
 	"flag_crest": "res://assets/textures/one_nation_one_flag/flag_crest.png",
@@ -473,20 +472,7 @@ func _generate_losing_row_digits(rng: RandomNumberGenerator, count: int) -> Arra
 
 
 func _draw_stencil_digit(digit: int, box: Rect2, ink_col: Color, paper_col: Color) -> void:
-	var d_str: String = str(digit)
-	_type(_block, d_str, box, ink_col, 3)
-	_type(_block, d_str, box, ink_col)
-	# Upper-right small digit cutout badge (authentic Arrow Popp-Opens security font).
-	var mini_w: float = box.size.x * 0.28
-	var mini_h: float = box.size.y * 0.24
-	var mini_x: float = box.position.x + box.size.x * 0.58
-	draw_rect(Rect2(mini_x, box.position.y, mini_w, mini_h), ink_col)
-	_type_centered(_block, d_str, Rect2(mini_x + 3.0, box.position.y + 4.0, mini_w - 6.0, mini_h - 8.0), paper_col, 0.92)
-	# Bottom English number-name bar stamped inside the foot of the digit.
-	var bar_h: float = box.size.y * 0.23
-	var bar_y: float = box.end.y - bar_h - 3.0
-	draw_rect(Rect2(box.position.x + 5.0, bar_y, box.size.x - 10.0, bar_h), ink_col)
-	_type_centered(_block, NAMES[digit], Rect2(box.position.x + 8.0, bar_y + 4.0, box.size.x - 16.0, bar_h - 8.0), paper_col, 0.88)
+	PullTabDigits.draw_digit(self, digit, box, ink_col, paper_col, _s, _origin)
 
 
 func _draw_winning_result(inner: Rect2, symbol_id: String, payout: int) -> void:
