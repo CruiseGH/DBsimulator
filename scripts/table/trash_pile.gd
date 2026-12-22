@@ -131,10 +131,12 @@ var _physics_mat: PhysicsMaterial
 var _batches_root: Node3D
 var _static_colliders_root: Node3D
 var _core_support_body: StaticBody3D
+var _guard_body: StaticBody3D
 var _fx_proxies_root: Node3D
 var _batch_buckets: Dictionary = {}
 var _core_support_shapes: Dictionary = {}
 var _fx_proxies: Array[Node3D] = []
+var _module_active: bool = true
 
 var _default_spawn_transform: Transform3D = Transform3D.IDENTITY
 var _entries: Array[_TrashRecord] = []
@@ -164,8 +166,34 @@ func _ready() -> void:
 	_sync_trash_count()
 
 
+func set_module_active(active: bool) -> void:
+	if _module_active == active:
+		return
+	_module_active = active
+	visible = active
+	if _core_support_body != null:
+		_core_support_body.collision_layer = 1 if active else 0
+	if _guard_body != null:
+		_guard_body.collision_layer = GUARD_COLLISION_LAYER if active else 0
+	if _static_colliders_root != null:
+		for child: Node in _static_colliders_root.get_children():
+			if child is StaticBody3D:
+				(child as StaticBody3D).collision_layer = 1 if active else 0
+	for rec: _TrashRecord in _active_entries:
+		if rec == null or rec.consumed or not is_instance_valid(rec.body):
+			continue
+		rec.body.freeze = not active
+		if not active:
+			rec.body.collision_layer = 0
+			rec.body.collision_mask = 0
+		else:
+			rec.body.collision_layer = 1 if rec.age >= HAND_CLEAR_SECONDS else 0
+			rec.body.collision_mask = 1 | GUARD_COLLISION_LAYER
+	set_physics_process(active and not _active_entries.is_empty())
+
+
 func _physics_process(delta: float) -> void:
-	if _active_entries.is_empty():
+	if not _module_active or _active_entries.is_empty():
 		set_physics_process(false)
 		return
 
@@ -1177,11 +1205,13 @@ func _compute_default_spawn_transform() -> void:
 		),
 		Vector3(0.0, 0.86, 0.51)
 	)
-	var parent_node: Node = get_parent()
-	if parent_node != null and parent_node.get_parent() != null:
-		var marker: Node3D = parent_node.get_parent().get_node_or_null("TableMarker") as Node3D
+	var cursor: Node = get_parent()
+	while cursor != null:
+		var marker: Node3D = cursor.get_node_or_null("TableMarker") as Node3D
 		if marker != null:
 			marker_local = global_transform.affine_inverse() * marker.global_transform
+			break
+		cursor = cursor.get_parent()
 	var origin: Vector3 = (
 		marker_local.origin
 		- marker_local.basis.z * CLOSEUP_DISTANCE
@@ -1192,12 +1222,12 @@ func _compute_default_spawn_transform() -> void:
 
 func _build_table_guards() -> void:
 	# 仅对废票生效的加高隐形桌沿护栏（第 4 碰撞层），避免高堆废票从桌边滑出世界。
-	var guard_body: StaticBody3D = StaticBody3D.new()
-	guard_body.name = "TableEdgeGuards"
-	guard_body.collision_layer = GUARD_COLLISION_LAYER
-	guard_body.collision_mask = 0
-	guard_body.input_ray_pickable = false
-	add_child(guard_body)
+	_guard_body = StaticBody3D.new()
+	_guard_body.name = "TableEdgeGuards"
+	_guard_body.collision_layer = GUARD_COLLISION_LAYER
+	_guard_body.collision_mask = 0
+	_guard_body.input_ray_pickable = false
+	add_child(_guard_body)
 
 	var wall_h: float = GUARD_WALL_HEIGHT
 	var wall_t: float = 0.08
@@ -1214,7 +1244,7 @@ func _build_table_guards() -> void:
 		box.size = spec[1] as Vector3
 		cs.shape = box
 		cs.position = spec[0] as Vector3
-		guard_body.add_child(cs)
+		_guard_body.add_child(cs)
 
 
 func _init_shared_resources() -> void:

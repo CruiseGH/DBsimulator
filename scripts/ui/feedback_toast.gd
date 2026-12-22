@@ -35,7 +35,7 @@ func _ready() -> void:
 	margin.name = "ToastMargin"
 	margin.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	margin.add_theme_constant_override("margin_top", 18)
+	margin.add_theme_constant_override("margin_top", 58)
 	margin.add_theme_constant_override("margin_left", 270)
 	margin.add_theme_constant_override("margin_right", 270)
 	add_child(margin)

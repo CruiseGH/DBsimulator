@@ -44,6 +44,7 @@ var _chute_pickup: Area3D
 var _chute_pickup_shape: CollisionShape3D
 var _selected: int = 0
 var _at_machine: bool = true
+var _module_active: bool = true
 var _dispensing: bool = false
 var _chute_hovered: bool = false
 var _chute_count: int = 0
@@ -963,6 +964,8 @@ func _printed_cover_material(theme: TicketThemeData) -> StandardMaterial3D:
 	chute_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	chute_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_chute_print_mats[theme.theme_id] = chute_mat
+	if DisplayServer.get_name() == "headless":
+		return mat
 
 	var vp: SubViewport = SubViewport.new()
 	vp.size = BrewPubJoePrint.BASE_SIZE * 2 if _is_slim_theme(theme.theme_id) else Vector2i(1024, 1664)
@@ -1216,8 +1219,27 @@ func _leave(cap: MeshInstance3D) -> void:
 			Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 
 
+func can_switch_away() -> bool:
+	return not _dispensing
+
+
+func set_module_active(active: bool) -> void:
+	if _module_active == active:
+		return
+	_module_active = active
+	if not active:
+		_at_machine = false
+		_leave(_hovered)
+		_leave_chute()
+	else:
+		_at_machine = GameState.current_station == "machine"
+		_sync_machine_upgrades()
+		_sync_chute_pickup()
+		_refresh_affordable()
+
+
 func _hover_chute() -> void:
-	if not _at_machine or _dispensing or _stack.is_empty():
+	if not _module_active or not _at_machine or _dispensing or _stack.is_empty():
 		return
 	_leave(_hovered)
 	_chute_hovered = true
@@ -1243,7 +1265,7 @@ func _leave_chute() -> void:
 
 
 func _press_chute(_camera: Node, event: InputEvent, _point: Vector3, _normal: Vector3, _shape: int) -> void:
-	if not _at_machine or _dispensing or _stack.is_empty():
+	if not _module_active or not _at_machine or _dispensing or _stack.is_empty():
 		return
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if mouse == null or not mouse.pressed or mouse.button_index != MOUSE_BUTTON_LEFT:
@@ -1258,7 +1280,7 @@ func _exit_tree() -> void:
 
 func _press(_camera: Node, event: InputEvent, _point: Vector3, _normal: Vector3, _shape: int,
 		cap: MeshInstance3D, action: Callable) -> void:
-	if not _at_machine or _dispensing:
+	if not _module_active or not _at_machine or _dispensing:
 		return
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if mouse == null or not mouse.pressed or mouse.button_index != MOUSE_BUTTON_LEFT:
@@ -1290,6 +1312,9 @@ func _press(_camera: Node, event: InputEvent, _point: Vector3, _normal: Vector3,
 
 
 func _change_station(station: String) -> void:
+	if not _module_active:
+		_at_machine = false
+		return
 	_at_machine = station == "machine"
 	if not _at_machine:
 		_leave(_hovered)
@@ -1659,7 +1684,7 @@ func _on_game_reset() -> void:
 
 
 func _buy(all_credit: bool) -> void:
-	if not _at_machine or _dispensing:
+	if not _module_active or not _at_machine or _dispensing:
 		return
 	var affordable: int = _affordable_count()
 	if affordable == 0:

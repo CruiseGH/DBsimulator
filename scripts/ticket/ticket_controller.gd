@@ -37,6 +37,7 @@ var _deck_mesh: BoxMesh
 var _brew_deck_mesh: BoxMesh
 
 var _at_table: bool = false
+var _module_active: bool = true
 var _active_ticket: Ticket3D
 var _ticket_flying: bool = false
 var _ticket_ready_to_settle: bool = false
@@ -91,8 +92,48 @@ func _ready() -> void:
 	_sync_table_state()
 
 
+func can_switch_away() -> bool:
+	return not _ticket_flying
+
+
+func set_module_active(active: bool) -> void:
+	if _module_active == active:
+		return
+	_module_active = active
+	if not active:
+		_auto_tear_enabled = false
+		_auto_settle_countdown = -1.0
+		_chain_locked_until_space_release = false
+		_at_table = false
+		if _inspect_light != null:
+			_inspect_light.visible = false
+		if _active_ticket != null and is_instance_valid(_active_ticket):
+			_active_ticket.set_interactive(false)
+			if not _ticket_ready_to_settle:
+				_active_ticket.set_flatness(1.0)
+				_active_ticket.transform = Transform3D(
+					Basis.from_euler(Vector3(-PI * 0.5, 0.0, 0.0)),
+					TABLE_WAIT_POS
+				)
+		set_process(false)
+		set_process_unhandled_input(false)
+	else:
+		set_process(true)
+		set_process_unhandled_input(true)
+		_at_table = GameState.current_station == "table"
+		if _inspect_light != null:
+			_inspect_light.visible = _at_table
+		_rebuild_deck_visuals()
+		if _at_table:
+			if _active_ticket != null and is_instance_valid(_active_ticket):
+				_lift_waiting_ticket()
+			elif not GameState.unopened_tickets.is_empty():
+				_draw_next_ticket(false)
+		_sync_table_state()
+
+
 func _process(delta: float) -> void:
-	if not _at_table:
+	if not _module_active or not _at_table:
 		return
 
 	if _auto_settle_countdown > 0.0:
@@ -122,7 +163,7 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not _at_table:
+	if not _module_active or not _at_table:
 		return
 
 	var key: InputEventKey = event as InputEventKey
@@ -179,17 +220,19 @@ func _is_chain_active() -> bool:
 
 
 func _on_quick_tear_requested() -> void:
+	if not _module_active:
+		return
 	_trigger_quick_action()
 
 
 func _on_flip_ticket_requested() -> void:
-	if not _at_table or _active_ticket == null or _ticket_flying:
+	if not _module_active or not _at_table or _active_ticket == null or _ticket_flying:
 		return
 	_active_ticket.toggle_flip()
 
 
 func _on_auto_tear_toggle_requested() -> void:
-	if not _at_table:
+	if not _module_active or not _at_table:
 		return
 	if _auto_tear_enabled:
 		_auto_tear_enabled = false
@@ -277,6 +320,9 @@ func _sync_speed_cutter_state() -> void:
 
 
 func _on_station_changed(station_name: String) -> void:
+	if not _module_active:
+		_at_table = false
+		return
 	var entering_table: bool = station_name == "table"
 	if entering_table == _at_table:
 		return
@@ -486,11 +532,7 @@ func _settle_active_ticket(fast: bool) -> void:
 
 	var is_winner: bool = data.total_payout > 0
 	var has_trash_pile: bool = get_parent() != null and get_parent().get_node_or_null("TrashPile") != null
-	var has_cashout_tray: bool = (
-		get_parent() != null
-		and get_parent().get_parent() != null
-		and get_parent().get_parent().get_node_or_null("CashoutTrayRoot/CashoutTray") != null
-	)
+	var has_cashout_tray: bool = _find_scene_node("CashoutTrayRoot/CashoutTray") != null
 
 	if not is_winner and has_trash_pile:
 		# TrashPile 已在 EventBus.ticket_finished 回调中接管持票位置并生成物理废票，直接释放原手持票避免桌面上出现双份废票。
@@ -591,13 +633,21 @@ func _compute_closeup_transform() -> void:
 		),
 		Vector3(0.0, 0.86, 0.51)
 	)
-	var parent_node: Node = get_parent()
-	if parent_node != null and parent_node.get_parent() != null:
-		var marker: Node3D = parent_node.get_parent().get_node_or_null("TableMarker") as Node3D
-		if marker != null:
-			marker_local = global_transform.affine_inverse() * marker.global_transform
+	var marker: Node3D = _find_scene_node("TableMarker") as Node3D
+	if marker != null:
+		marker_local = global_transform.affine_inverse() * marker.global_transform
 	var origin: Vector3 = marker_local.origin - marker_local.basis.z * CLOSEUP_DISTANCE + marker_local.basis.y * CLOSEUP_VERTICAL_OFFSET
 	_closeup_transform = Transform3D(marker_local.basis.orthonormalized(), origin)
+
+
+func _find_scene_node(relative_path: String) -> Node:
+	var cursor: Node = get_parent()
+	while cursor != null:
+		var found: Node = cursor.get_node_or_null(relative_path)
+		if found != null:
+			return found
+		cursor = cursor.get_parent()
+	return null
 
 
 func _pile_contact(pos: Vector3) -> MeshInstance3D:
@@ -789,6 +839,8 @@ func _ensure_deck_print_material(theme_id: String) -> StandardMaterial3D:
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_deck_print_mats[theme_id] = mat
+	if DisplayServer.get_name() == "headless":
+		return mat
 
 	var is_slim: bool = theme_id == "brew_pub_joe" or theme_id == "one_nation_one_flag"
 	var viewport: SubViewport = SubViewport.new()
