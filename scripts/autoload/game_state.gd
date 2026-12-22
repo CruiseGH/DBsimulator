@@ -12,6 +12,8 @@ var total_won: int = 0
 var tickets_opened_count: int = 0
 var unopened_tickets: Array[TicketData] = []
 var pending_win_tickets: Array[TicketData] = []
+var pending_vouchers: Array[PayoutVoucher] = []
+var _next_voucher_id: int = 1
 
 var current_station: String = "machine"
 var has_active_ticket: bool = false
@@ -21,6 +23,12 @@ var pity_tickets_required: int = PITY_TICKETS_REQUIRED
 var table_state: Dictionary = {}
 var is_muted: bool = false
 
+## 多博彩项目模式管理状态
+var unlocked_game_modes: Array[String] = [GameModeRegistry.MODE_PULL_TAB]
+var active_game_mode: String = GameModeRegistry.MODE_PULL_TAB
+var is_mode_switching: bool = false
+var _mode_switch_guard: Callable = Callable()
+
 ## 黑市保险柜商店与升级状态
 var active_game_id: String = Catalog.GAME_ID_PULL_TAB
 var owned_upgrades: Dictionary = {}
@@ -28,6 +36,7 @@ var double_stamp_charges: int = 0
 var near_miss_tape_charges: int = 0
 var loss_streak: int = 0
 var is_vault_open: bool = false
+var is_license_rack_open: bool = false
 var last_cashout_bonus: int = 0
 var last_cashout_dice_result: Dictionary = {}
 var last_bill_bonus_credit: int = 0
@@ -45,6 +54,7 @@ func _ready() -> void:
 	rng.randomize()
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.vault_shop_toggled.connect(_on_vault_shop_toggled)
+	EventBus.license_rack_toggled.connect(_on_license_rack_toggled)
 	var master_idx: int = AudioServer.get_bus_index("Master")
 	if master_idx >= 0:
 		AudioServer.set_bus_mute(master_idx, is_muted)
@@ -88,6 +98,10 @@ func _on_station_changed(station_name: String) -> void:
 
 func _on_vault_shop_toggled(is_open: bool) -> void:
 	is_vault_open = is_open
+
+
+func _on_license_rack_toggled(is_open: bool) -> void:
+	is_license_rack_open = is_open
 
 
 func add_cash(amount: int) -> void:
@@ -240,12 +254,79 @@ func register_finished_ticket(ticket: TicketData) -> void:
 				)
 
 		pending_win_tickets.append(ticket)
+		var voucher: PayoutVoucher = PayoutVoucher.from_ticket(_allocate_voucher_id(), ticket)
+		pending_vouchers.append(voucher)
+		EventBus.payout_voucher_added.emit(voucher)
 	else:
 		# 5) 最终奖金 == 0：连黑计数递增（不消耗双倍印章）
 		loss_streak += 1
 		EventBus.loss_streak_changed.emit(loss_streak)
 
 	EventBus.ticket_finished.emit(ticket)
+
+
+func _allocate_voucher_id() -> int:
+	var vid: int = _next_voucher_id
+	_next_voucher_id += 1
+	return vid
+
+
+## 通用待兑现凭证入队接口（供拉片票、刮刮卡、筹码桌、老虎机等全项目统一调用）。
+func add_payout_voucher(voucher: PayoutVoucher) -> PayoutVoucher:
+	if voucher == null or voucher.payout <= 0:
+		return null
+	if voucher.voucher_id <= 0:
+		voucher.voucher_id = _allocate_voucher_id()
+	pending_vouchers.append(voucher)
+	var ticket_payload: TicketData = voucher.get_ticket_payload()
+	if ticket_payload != null and not pending_win_tickets.has(ticket_payload):
+		pending_win_tickets.append(ticket_payload)
+	EventBus.payout_voucher_added.emit(voucher)
+	return voucher
+
+
+func create_payout_voucher(
+	source_mode: String,
+	visual_kind: String,
+	payout: int,
+	base_bet: int = 0,
+	display_title: String = "",
+	is_big_win: bool = false,
+	payload: Variant = null
+) -> PayoutVoucher:
+	if payout <= 0:
+		return null
+	var voucher: PayoutVoucher = PayoutVoucher.new(
+		_allocate_voucher_id(),
+		source_mode,
+		visual_kind,
+		payout,
+		base_bet,
+		display_title,
+		is_big_win,
+		payload
+	)
+	return add_payout_voucher(voucher)
+
+
+func has_pending_vouchers() -> bool:
+	return not pending_vouchers.is_empty() or not pending_win_tickets.is_empty()
+
+
+func _collect_pending_cashout_totals() -> Dictionary:
+	var base_total: int = 0
+	var count: int = 0
+	if not pending_vouchers.is_empty():
+		count = pending_vouchers.size()
+		for voucher: PayoutVoucher in pending_vouchers:
+			if voucher != null and voucher.payout > 0:
+				base_total += voucher.payout
+	elif not pending_win_tickets.is_empty():
+		count = pending_win_tickets.size()
+		for ticket: TicketData in pending_win_tickets:
+			if ticket != null and ticket.total_payout > 0:
+				base_total += ticket.total_payout
+	return {"base_total": base_total, "count": count}
 
 
 func get_vip_cashout_bonus(base_total: int) -> int:
@@ -259,12 +340,12 @@ func get_vip_cashout_bonus(base_total: int) -> int:
 func cash_out_all() -> int:
 	last_cashout_bonus = 0
 	last_cashout_dice_result = {}
-	if pending_win_tickets.is_empty():
+	if not has_pending_vouchers():
 		return 0
-	var base_total: int = 0
-	var ticket_count: int = pending_win_tickets.size()
-	for ticket: TicketData in pending_win_tickets:
-		base_total += ticket.total_payout
+	var totals: Dictionary = _collect_pending_cashout_totals()
+	var base_total: int = int(totals.get("base_total", 0))
+	var voucher_count: int = int(totals.get("count", 0))
+	pending_vouchers.clear()
 	pending_win_tickets.clear()
 	var bonus: int = get_vip_cashout_bonus(base_total)
 	last_cashout_bonus = bonus
@@ -272,14 +353,15 @@ func cash_out_all() -> int:
 	if total_amount > 0:
 		total_won += total_amount
 		add_cash(total_amount)
-	EventBus.winning_tickets_cashed.emit(total_amount, ticket_count)
+	EventBus.payout_vouchers_cashed.emit(total_amount, voucher_count)
+	EventBus.winning_tickets_cashed.emit(total_amount, voucher_count)
 	return total_amount
 
 
 func cash_out_with_dice() -> Dictionary:
 	last_cashout_bonus = 0
 	last_cashout_dice_result = {}
-	if pending_win_tickets.is_empty() or not has_upgrade(Catalog.ID_CASHOUT_DICE):
+	if not has_pending_vouchers() or not has_upgrade(Catalog.ID_CASHOUT_DICE):
 		return {
 			"ok": false,
 			"won": false,
@@ -289,10 +371,10 @@ func cash_out_with_dice() -> Dictionary:
 			"subtotal": 0,
 			"final_amount": 0,
 		}
-	var base_total: int = 0
-	var ticket_count: int = pending_win_tickets.size()
-	for ticket: TicketData in pending_win_tickets:
-		base_total += ticket.total_payout
+	var totals: Dictionary = _collect_pending_cashout_totals()
+	var base_total: int = int(totals.get("base_total", 0))
+	var voucher_count: int = int(totals.get("count", 0))
+	pending_vouchers.clear()
 	pending_win_tickets.clear()
 	var vip_bonus: int = get_vip_cashout_bonus(base_total)
 	last_cashout_bonus = vip_bonus
@@ -307,14 +389,15 @@ func cash_out_with_dice() -> Dictionary:
 	var result: Dictionary = {
 		"ok": true,
 		"won": won,
-		"ticket_count": ticket_count,
+		"ticket_count": voucher_count,
 		"base_total": base_total,
 		"vip_bonus": vip_bonus,
 		"subtotal": subtotal,
 		"final_amount": final_amount,
 	}
 	last_cashout_dice_result = result
-	EventBus.winning_tickets_cashed.emit(final_amount, ticket_count)
+	EventBus.payout_vouchers_cashed.emit(final_amount, voucher_count)
+	EventBus.winning_tickets_cashed.emit(final_amount, voucher_count)
 	if won:
 		EventBus.sfx_requested.emit("dice_win", randf_range(0.98, 1.05))
 		if vip_bonus > 0:
@@ -420,11 +503,117 @@ func set_active_game(game_id: String) -> void:
 	var normalized: String = game_id.strip_edges()
 	if normalized.is_empty():
 		normalized = Catalog.GAME_ID_PULL_TAB
-	if active_game_id == normalized:
+	if active_game_id == normalized and active_game_mode == normalized:
 		return
 	active_game_id = normalized
+	active_game_mode = normalized
 	EventBus.active_game_changed.emit(active_game_id)
 	roll_vault_shop_slots(false)
+
+
+func set_mode_switch_guard(guard: Callable) -> void:
+	_mode_switch_guard = guard
+
+
+func is_game_mode_unlocked(mode_id: String) -> bool:
+	return unlocked_game_modes.has(mode_id)
+
+
+func unlock_game_mode(mode_id: String) -> bool:
+	var normalized: String = mode_id.strip_edges()
+	if normalized.is_empty() or not GameModeRegistry.has_mode(normalized):
+		return false
+	if unlocked_game_modes.has(normalized):
+		return false
+	unlocked_game_modes.append(normalized)
+	EventBus.game_mode_unlocked.emit(normalized)
+	return true
+
+
+func purchase_game_mode_license(item_id: String) -> bool:
+	var lic: Catalog.ShopItemData = Catalog.get_license_item(item_id)
+	if lic == null:
+		return false
+	var mode_id: String = lic.game_id
+	if is_game_mode_unlocked(mode_id):
+		return false
+	var cost: int = lic.get_price_for_level(0)
+	if cost <= 0 or cash < cost:
+		return false
+	cash -= cost
+	total_spent += cost
+	EventBus.money_changed.emit(cash, -cost)
+	unlock_game_mode(mode_id)
+	EventBus.shop_item_purchased.emit(item_id, 1, cost)
+	return true
+
+
+func check_switch_game_mode(mode_id: String) -> Dictionary:
+	var normalized: String = mode_id.strip_edges()
+	if normalized.is_empty() or not GameModeRegistry.has_mode(normalized):
+		return {"ok": false, "reason": "未知的博彩项目"}
+	if normalized == active_game_mode:
+		return {"ok": false, "reason": ""}
+	if is_mode_switching:
+		return {"ok": false, "reason": "正在切换项目中，请稍候"}
+	if not is_game_mode_unlocked(normalized):
+		var cfg: GameModeConfig = GameModeRegistry.get_mode(normalized)
+		var price_text: String = "$%d" % cfg.unlock_price if cfg != null else ""
+		return {"ok": false, "reason": "该项目尚未解锁，请前往右侧墙面项目执照架（[L]）解锁执照（%s）" % price_text}
+	if is_dispensing:
+		return {"ok": false, "reason": "机台正在出票中，请等待出票完成后再切换项目"}
+	if bool(table_state.get("ticket_flying", false)):
+		return {"ok": false, "reason": "桌面发收票动画进行中，请稍候再切换项目"}
+	if _mode_switch_guard.is_valid() and not bool(_mode_switch_guard.call()):
+		return {"ok": false, "reason": "当前机台或桌面有未完成的操作动画，请完成后再切换"}
+	return {"ok": true, "reason": ""}
+
+
+func request_switch_game_mode(mode_id: String) -> bool:
+	var normalized: String = mode_id.strip_edges()
+	if normalized == active_game_mode:
+		return false
+	var check: Dictionary = check_switch_game_mode(normalized)
+	if not bool(check.get("ok", false)):
+		var reason: String = str(check.get("reason", ""))
+		if not reason.is_empty():
+			EventBus.toast_requested.emit(reason, "normal")
+		return false
+	EventBus.game_mode_switch_requested.emit(normalized)
+	if EventBus.game_mode_switch_requested.get_connections().is_empty():
+		commit_active_game_mode(normalized)
+	return true
+
+
+func request_cycle_game_mode() -> bool:
+	if unlocked_game_modes.size() <= 1:
+		EventBus.toast_requested.emit("当前仅解锁「%s」，可前往右侧墙面项目执照架（[L]）解锁执照" % GameModeRegistry.get_display_name(active_game_mode), "normal")
+		return false
+	var ordered: Array[String] = []
+	for cfg: GameModeConfig in GameModeRegistry.get_all_modes():
+		if is_game_mode_unlocked(cfg.mode_id):
+			ordered.append(cfg.mode_id)
+	for mid: String in unlocked_game_modes:
+		if not ordered.has(mid):
+			ordered.append(mid)
+	if ordered.size() <= 1:
+		return false
+	var idx: int = ordered.find(active_game_mode)
+	var next_mode: String = ordered[(idx + 1) % ordered.size()]
+	return request_switch_game_mode(next_mode)
+
+
+func commit_active_game_mode(mode_id: String) -> void:
+	var normalized: String = mode_id.strip_edges()
+	if normalized.is_empty():
+		normalized = GameModeRegistry.MODE_PULL_TAB
+	var changed: bool = active_game_mode != normalized or active_game_id != normalized
+	active_game_mode = normalized
+	active_game_id = normalized
+	if changed:
+		EventBus.active_game_changed.emit(active_game_id)
+		roll_vault_shop_slots(false)
+		EventBus.game_mode_changed.emit(active_game_mode)
 
 
 func get_shop_refresh_cost() -> int:
@@ -597,11 +786,11 @@ func get_net_profit() -> int:
 
 
 func get_pending_win_total() -> int:
-	var total: int = 0
-	for ticket: TicketData in pending_win_tickets:
-		if ticket != null and ticket.total_payout > 0:
-			total += ticket.total_payout
-	return total
+	return int(_collect_pending_cashout_totals().get("base_total", 0))
+
+
+func get_pending_payout_total() -> int:
+	return get_pending_win_total()
 
 
 func get_unsettled_ticket_count() -> int:
@@ -650,6 +839,7 @@ func is_bankrupt() -> bool:
 		cash <= 0
 		and machine_credit <= 0
 		and unopened_tickets.is_empty()
+		and pending_vouchers.is_empty()
 		and pending_win_tickets.is_empty()
 		and not has_active_ticket
 		and not is_dispensing
@@ -665,17 +855,23 @@ func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
 	tickets_opened_count = 0
 	unopened_tickets.clear()
 	pending_win_tickets.clear()
+	pending_vouchers.clear()
+	_next_voucher_id = 1
 	has_active_ticket = false
 	is_dispensing = false
 	trash_count = 0
 	pity_tickets_required = PITY_TICKETS_REQUIRED
 	table_state.clear()
+	unlocked_game_modes = [GameModeRegistry.MODE_PULL_TAB]
+	active_game_mode = GameModeRegistry.MODE_PULL_TAB
+	is_mode_switching = false
 	active_game_id = Catalog.GAME_ID_PULL_TAB
 	owned_upgrades.clear()
 	double_stamp_charges = 0
 	near_miss_tape_charges = 0
 	loss_streak = 0
 	is_vault_open = false
+	is_license_rack_open = false
 	last_cashout_bonus = 0
 	last_cashout_dice_result.clear()
 	last_bill_bonus_credit = 0
@@ -687,10 +883,12 @@ func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
 
 	EventBus.game_reset.emit()
 	EventBus.vault_shop_toggled.emit(false)
+	EventBus.license_rack_toggled.emit(false)
 	for item: Catalog.ShopItemData in Catalog.get_all_items():
 		EventBus.upgrade_state_changed.emit(item.item_id, 0)
 	EventBus.loss_streak_changed.emit(0)
 	EventBus.active_game_changed.emit(active_game_id)
+	EventBus.game_mode_changed.emit(active_game_mode)
 	roll_vault_shop_slots(false)
 	EventBus.active_ticket_changed.emit(false)
 	EventBus.machine_dispensing_changed.emit(false)

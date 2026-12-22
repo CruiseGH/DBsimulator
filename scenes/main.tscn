@@ -70,7 +70,10 @@ transform = Transform3D(0.982004, 0.0855316, -0.168381, 0, 0.891568, 0.452886, 0
 [node name="VaultShopMarker" type="Marker3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 0.995679, 0.092866, 0, -0.092866, 0.995679, 1.46, 0.5, 1.9)
 
-[node name="StationCamera" type="Camera3D" parent="." node_paths=PackedStringArray("machine_marker", "table_marker", "cashout_marker", "vault_shop_marker")]
+[node name="LicenseRackMarker" type="Marker3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.999391, 0.034899, 0, -0.034899, 0.999391, 1.74, 1.76, 0.96)
+
+[node name="StationCamera" type="Camera3D" parent="." node_paths=PackedStringArray("machine_marker", "table_marker", "cashout_marker", "vault_shop_marker", "license_rack_marker")]
 current = true
 fov = 48.0
 near = 0.03
@@ -80,6 +83,7 @@ machine_marker = NodePath("../MachineMarker")
 table_marker = NodePath("../TableMarker")
 cashout_marker = NodePath("../CashoutMarker")
 vault_shop_marker = NodePath("../VaultShopMarker")
+license_rack_marker = NodePath("../LicenseRackMarker")
 
 [node name="HUD" parent="." instance=ExtResource("7_hud")]
 

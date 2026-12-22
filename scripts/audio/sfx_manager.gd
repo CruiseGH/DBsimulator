@@ -39,6 +39,7 @@ const CANONICAL_SOUNDS: Array[StringName] = [
 	&"insurance_claim",
 	&"dice_win",
 	&"dice_lose",
+	&"mode_switch",
 ]
 
 const ALIASES: Dictionary = {
@@ -223,6 +224,8 @@ func _default_volume_db(kind: StringName) -> float:
 			return -5.5
 		&"dice_lose":
 			return -6.5
+		&"mode_switch":
+			return -5.5
 		_:
 			return -6.0
 
@@ -293,6 +296,8 @@ func _sound_length(kind: StringName) -> float:
 			return 0.56
 		&"dice_lose":
 			return 0.44
+		&"mode_switch":
+			return 0.46
 		_:
 			return 0.14
 
@@ -650,6 +655,32 @@ func _synthesize_stream(kind: StringName) -> AudioStreamWAV:
 						+ 0.14 * sin(TAU * f_drop * 1.5 * wt)
 					)
 				sample = rattle + wah
+
+			&"mode_switch":
+				# 机械换台切换音：重型继电器断开咔哒 + 液压导轨滑移 + 霓虹点亮双音
+				var relay: float = exp(-120.0 * t) * (0.44 * sin(TAU * 1360.0 * t) + 0.34 * hp_fast)
+				var slide: float = 0.0
+				if t >= 0.03 and t < 0.30:
+					var su: float = (t - 0.03) / 0.27
+					var slide_env: float = sin(PI * su)
+					slide = slide_env * (
+						0.22 * bp
+						+ 0.16 * sin(TAU * lerpf(135.0, 260.0, su) * t)
+						+ 0.08 * sin(TAU * lerpf(410.0, 620.0, su) * t)
+					)
+				var lock_in: float = 0.0
+				if t >= 0.24:
+					var lt: float = t - 0.24
+					lock_in = exp(-34.0 * lt) * (0.46 * sin(TAU * 148.0 * lt) + 0.24 * n)
+					lock_in += exp(-95.0 * lt) * (0.28 * sin(TAU * 1980.0 * lt) + 0.20 * hp_fast)
+				var neon_chime: float = 0.0
+				if t >= 0.29:
+					var nt: float = t - 0.29
+					neon_chime = exp(-12.0 * nt) * (
+						0.24 * sin(TAU * 880.0 * nt)
+						+ 0.16 * sin(TAU * 1318.51 * nt)
+					)
+				sample = relay + slide + lock_in + neon_chime
 
 		prev_n2 = prev_n1
 		prev_n1 = n

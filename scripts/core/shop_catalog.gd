@@ -6,15 +6,18 @@ class_name ShopCatalog
 const TYPE_PERMANENT: String = "permanent"
 const TYPE_TIERED: String = "tiered"
 const TYPE_CONSUMABLE: String = "consumable"
+const TYPE_LICENSE: String = "license"
 
 const SCOPE_GLOBAL: String = "global"
 const SCOPE_GAME_SPECIFIC: String = "game_specific"
+const SCOPE_LICENSE: String = "license"
 
 const GAME_ID_ALL: String = "all"
 const GAME_ID_PULL_TAB: String = "pull_tab"
 
 const LABEL_SCOPE_GLOBAL: String = "全馆通用"
 const LABEL_SCOPE_PULL_TAB: String = "撕撕乐专精"
+const LABEL_SCOPE_LICENSE: String = "项目执照"
 
 const ID_DEAL_SCANNER: String = "deal_scanner"
 const ID_PITY_BOWL_UPGRADE: String = "pity_bowl_upgrade"
@@ -95,6 +98,8 @@ class ShopItemData extends RefCounted:
 
 static var _cached_items: Array[ShopItemData] = []
 static var _cached_by_id: Dictionary = {}
+static var _cached_licenses: Array[ShopItemData] = []
+static var _cached_licenses_by_id: Dictionary = {}
 
 
 static func get_all_items() -> Array[ShopItemData]:
@@ -105,6 +110,82 @@ static func get_all_items() -> Array[ShopItemData]:
 static func get_item(item_id: String) -> ShopItemData:
 	_ensure_initialized()
 	return _cached_by_id.get(item_id) as ShopItemData
+
+
+static func get_license_items() -> Array[ShopItemData]:
+	_ensure_licenses_initialized()
+	return _cached_licenses.duplicate()
+
+
+static func get_license_item(item_id: String) -> ShopItemData:
+	_ensure_licenses_initialized()
+	return _cached_licenses_by_id.get(item_id) as ShopItemData
+
+
+static func get_license_for_mode(mode_id: String) -> ShopItemData:
+	_ensure_licenses_initialized()
+	for lic: ShopItemData in _cached_licenses:
+		if lic.game_id == mode_id:
+			return lic
+	return null
+
+
+static func get_item_or_license(item_id: String) -> ShopItemData:
+	var item: ShopItemData = get_item(item_id)
+	if item != null:
+		return item
+	return get_license_item(item_id)
+
+
+static func register_license_item(data: ShopItemData) -> void:
+	_ensure_licenses_initialized()
+	if data == null or data.item_id.strip_edges().is_empty():
+		return
+	if _cached_licenses_by_id.has(data.item_id):
+		var old_item: ShopItemData = _cached_licenses_by_id[data.item_id] as ShopItemData
+		var idx: int = _cached_licenses.find(old_item)
+		if idx >= 0:
+			_cached_licenses[idx] = data
+	else:
+		_cached_licenses.append(data)
+	_cached_licenses_by_id[data.item_id] = data
+
+
+static func unregister_license_item(item_id: String) -> bool:
+	_ensure_licenses_initialized()
+	if not _cached_licenses_by_id.has(item_id):
+		return false
+	var old_item: ShopItemData = _cached_licenses_by_id[item_id] as ShopItemData
+	_cached_licenses.erase(old_item)
+	_cached_licenses_by_id.erase(item_id)
+	return true
+
+
+static func _ensure_licenses_initialized() -> void:
+	if not _cached_licenses.is_empty():
+		return
+	for cfg: GameModeConfig in GameModeRegistry.get_all_modes():
+		if cfg == null or cfg.unlock_price <= 0 or cfg.contract_item_id.is_empty():
+			continue
+		var lic: ShopItemData = _make_item(
+			cfg.contract_item_id,
+			"%s经营执照" % cfg.display_name,
+			"%s (%s)" % [cfg.display_name, cfg.stake_tier_label],
+			"%s · %s" % [cfg.stake_tier_label, cfg.description],
+			TYPE_LICENSE,
+			SCOPE_LICENSE,
+			cfg.mode_id,
+			LABEL_SCOPE_LICENSE,
+			[cfg.unlock_price],
+			1,
+			0,
+			"mode_license",
+			2,
+			_cached_licenses.size(),
+			cfg.neon_left_color
+		)
+		_cached_licenses.append(lic)
+		_cached_licenses_by_id[lic.item_id] = lic
 
 
 static func has_item(item_id: String) -> bool:
@@ -131,13 +212,12 @@ static func get_game_specific_items(game_id: String) -> Array[ShopItemData]:
 
 
 static func get_game_display_name(game_id: String) -> String:
-	match game_id:
-		GAME_ID_PULL_TAB:
-			return "撕撕乐"
-		GAME_ID_ALL:
-			return "全馆"
-		_:
-			return "当前项目"
+	if game_id == GAME_ID_ALL:
+		return "全馆"
+	var cfg: GameModeConfig = GameModeRegistry.get_mode(game_id)
+	if cfg != null and not cfg.display_name.is_empty():
+		return cfg.display_name
+	return "当前项目"
 
 
 static func is_global_item(item_id: String) -> bool:

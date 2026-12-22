@@ -205,7 +205,9 @@ func _align_anchor_to_ticket(ticket: TicketData) -> void:
 func _resolve_ticket_world_transform(ticket: TicketData) -> Transform3D:
 	var root: Node = get_parent()
 	if root != null:
-		var controller: Node = root.get_node_or_null("TearTableRoot/TicketController")
+		var controller: Node = root.get_node_or_null("TearTableRoot/TableBay/PullTabTableModule/TicketController")
+		if controller == null:
+			controller = root.get_node_or_null("TearTableRoot/TicketController")
 		if controller != null:
 			if ticket != null:
 				var named_ticket: Node3D = controller.get_node_or_null("ActiveTicket_%d" % ticket.ticket_uid) as Node3D

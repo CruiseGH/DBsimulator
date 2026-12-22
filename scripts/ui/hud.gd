@@ -56,6 +56,7 @@ var _cashout_bar: PanelContainer
 var _cashout_action_btn: Button
 var _cashout_dice_btn: Button
 var _open_vault_btn: Button
+var _open_license_btn: Button
 var _cashout_action_pulse_style: StyleBoxFlat
 
 var _vault_bar: VBoxContainer
@@ -66,6 +67,14 @@ var _vault_item_desc_label: Label
 var _close_vault_btn: Button
 var _refresh_vault_btn: Button
 var _hovered_shop_item_id: String = ""
+
+var _license_bar: VBoxContainer
+var _license_hover_card: PanelContainer
+var _license_title_label: Label
+var _license_status_label: Label
+var _license_desc_label: Label
+var _close_license_btn: Button
+var _hovered_license_mode_id: String = ""
 
 # Toast system
 var _toast: FeedbackToastScript
@@ -115,7 +124,8 @@ func _ready() -> void:
 	EventBus.machine_credit_changed.connect(_on_machine_credit_changed)
 	EventBus.tickets_dispensed.connect(_on_tickets_dispensed)
 	EventBus.ticket_finished.connect(_on_ticket_finished)
-	EventBus.winning_tickets_cashed.connect(_on_winning_tickets_cashed)
+	EventBus.payout_voucher_added.connect(_on_payout_voucher_added)
+	EventBus.payout_vouchers_cashed.connect(_on_winning_tickets_cashed)
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.machine_dispensing_changed.connect(_on_machine_dispensing_changed)
 	EventBus.active_ticket_changed.connect(_on_active_ticket_changed)
@@ -126,8 +136,12 @@ func _ready() -> void:
 	EventBus.loss_streak_changed.connect(_on_loss_streak_changed)
 	EventBus.shop_item_hovered.connect(_on_shop_item_hovered)
 	EventBus.active_game_changed.connect(_on_active_game_changed)
+	EventBus.game_mode_changed.connect(_on_game_mode_changed)
+	EventBus.game_mode_unlocked.connect(_on_game_mode_unlocked)
 	EventBus.vault_shop_toggled.connect(_on_vault_shop_toggled)
 	EventBus.vault_shop_slots_changed.connect(_on_vault_shop_slots_changed)
+	EventBus.license_rack_toggled.connect(_on_license_rack_toggled)
+	EventBus.license_rack_item_hovered.connect(_on_license_rack_item_hovered)
 	EventBus.game_reset.connect(_on_game_reset)
 	EventBus.audio_mute_changed.connect(_on_audio_mute_changed)
 
@@ -152,7 +166,7 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if _bankrupt_root != null and _bankrupt_root.visible:
-		if key.keycode in [KEY_1, KEY_KP_1, KEY_2, KEY_KP_2, KEY_3, KEY_KP_3, KEY_SPACE, KEY_E, KEY_G, KEY_B, KEY_R, KEY_ESCAPE]:
+		if key.keycode in [KEY_1, KEY_KP_1, KEY_2, KEY_KP_2, KEY_3, KEY_KP_3, KEY_SPACE, KEY_E, KEY_G, KEY_B, KEY_L, KEY_R, KEY_TAB, KEY_ESCAPE]:
 			get_viewport().set_input_as_handled()
 
 
@@ -349,6 +363,7 @@ func _build_bottom_action_area() -> void:
 	_build_table_bottom_bar(center_holder)
 	_build_cashout_bottom_bar(center_holder)
 	_build_vault_bottom_bar(center_holder)
+	_build_license_bottom_bar(center_holder)
 
 
 func _build_table_bottom_bar(parent: CenterContainer) -> void:
@@ -474,6 +489,15 @@ func _build_cashout_bottom_bar(parent: CenterContainer) -> void:
 	)
 	hbox.add_child(_open_vault_btn)
 
+	_open_license_btn = _make_action_button("管理项目执照 [L]", Vector2(176.0, 44.0), 15)
+	_open_license_btn.name = "OpenLicenseRackButton"
+	_apply_button_theme(_open_license_btn, Color(0.07, 0.15, 0.20, 0.96), Color("#55ffda"), COLOR_AMBER_BRIGHT)
+	_open_license_btn.pressed.connect(func() -> void:
+		_play_button_click()
+		EventBus.license_rack_toggle_requested.emit(true)
+	)
+	hbox.add_child(_open_license_btn)
+
 
 func _build_vault_bottom_bar(parent: CenterContainer) -> void:
 	_vault_bar = VBoxContainer.new()
@@ -540,6 +564,64 @@ func _build_vault_bottom_bar(parent: CenterContainer) -> void:
 	)
 	_refresh_vault_btn.visible = false
 	_corner_actions.add_child(_refresh_vault_btn)
+
+
+func _build_license_bottom_bar(parent: CenterContainer) -> void:
+	_license_bar = VBoxContainer.new()
+	_license_bar.name = "LicenseRackActionBar"
+	_license_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_license_bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	_license_bar.add_theme_constant_override("separation", 8)
+	_license_bar.visible = false
+	parent.add_child(_license_bar)
+
+	_license_hover_card = PanelContainer.new()
+	_license_hover_card.name = "LicenseHoverCard"
+	_license_hover_card.custom_minimum_size = Vector2(816.0, 0.0)
+	_license_hover_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_license_hover_card.add_theme_stylebox_override("panel", _make_panel_style(
+		Color(0.075, 0.032, 0.115, 0.94),
+		Color("#55ffda"),
+		2,
+		12,
+		18.0,
+		6.0,
+		Color(0.33, 1.0, 0.85, 0.24),
+		12
+	))
+	_license_bar.add_child(_license_hover_card)
+
+	var card_vb: VBoxContainer = VBoxContainer.new()
+	card_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card_vb.add_theme_constant_override("separation", 2)
+	_license_hover_card.add_child(card_vb)
+
+	var header_row: HBoxContainer = HBoxContainer.new()
+	header_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	header_row.add_theme_constant_override("separation", 12)
+	card_vb.add_child(header_row)
+
+	_license_title_label = _make_label("项目执照陈列架", 16, COLOR_AMBER_BRIGHT, true)
+	_license_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header_row.add_child(_license_title_label)
+
+	_license_status_label = _make_label("", 15, COLOR_LIME, true)
+	_license_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	header_row.add_child(_license_status_label)
+
+	_license_desc_label = _make_label("项目执照陈列架 · 悬停查看项目详情，点击未解锁执照购入，点击已解锁执照一键切换；也可随时按 [Tab] 换台。", 14, COLOR_TEXT, false)
+	_license_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	card_vb.add_child(_license_desc_label)
+
+	_close_license_btn = _make_action_button("退出执照架 [L / Esc]", Vector2(200.0, 36.0), 14)
+	_close_license_btn.name = "CloseLicenseRackButton"
+	_apply_button_theme(_close_license_btn, Color(0.08, 0.18, 0.22, 0.96), Color("#55ffda"), COLOR_AMBER_BRIGHT)
+	_close_license_btn.pressed.connect(func() -> void:
+		_play_button_click()
+		EventBus.license_rack_toggle_requested.emit(false)
+	)
+	_close_license_btn.visible = false
+	_corner_actions.add_child(_close_license_btn)
 
 
 func _build_bankruptcy_modal() -> void:
@@ -628,6 +710,7 @@ func _on_money_changed(new_amount: int, delta: int) -> void:
 	_animate_cash(new_amount, delta)
 	_refresh_stats()
 	_refresh_vault_bar()
+	_refresh_license_bar()
 	_schedule_bankruptcy_check()
 
 
@@ -647,6 +730,12 @@ func _on_ticket_finished(_ticket: TicketData) -> void:
 	_schedule_bankruptcy_check()
 
 
+func _on_payout_voucher_added(_voucher: PayoutVoucher) -> void:
+	_refresh_stats()
+	_refresh_cashout_bar()
+	_schedule_bankruptcy_check()
+
+
 func _on_winning_tickets_cashed(_total_amount: int, _ticket_count: int) -> void:
 	_refresh_stats()
 	_refresh_cashout_bar()
@@ -657,9 +746,12 @@ func _on_station_changed(station_name: String) -> void:
 	_current_station = station_name
 	if station_name != "vault_shop":
 		_hovered_shop_item_id = ""
+	if station_name != "license_rack":
+		_hovered_license_mode_id = ""
 	_refresh_table_bar(GameState.table_state)
 	_refresh_cashout_bar()
 	_refresh_vault_bar()
+	_refresh_license_bar()
 
 
 func _on_upgrade_state_changed(_item_id: String, _value: int) -> void:
@@ -682,6 +774,26 @@ func _on_shop_item_hovered(item_id: String) -> void:
 
 func _on_active_game_changed(_game_id: String) -> void:
 	_refresh_vault_bar()
+
+
+func _on_game_mode_changed(_mode_id: String) -> void:
+	_refresh_table_bar(GameState.table_state)
+	_refresh_license_bar()
+
+
+func _on_game_mode_unlocked(_mode_id: String) -> void:
+	_refresh_license_bar()
+
+
+func _on_license_rack_toggled(is_open: bool) -> void:
+	if not is_open:
+		_hovered_license_mode_id = ""
+	_refresh_license_bar()
+
+
+func _on_license_rack_item_hovered(mode_id: String) -> void:
+	_hovered_license_mode_id = mode_id
+	_refresh_license_bar()
 
 
 func _on_vault_shop_toggled(is_open: bool) -> void:
@@ -742,6 +854,7 @@ func _on_game_reset() -> void:
 	_displayed_cash = GameState.cash
 	_current_station = GameState.current_station
 	_hovered_shop_item_id = ""
+	_hovered_license_mode_id = ""
 	_refresh_all()
 
 
@@ -755,6 +868,7 @@ func _refresh_all() -> void:
 	_refresh_table_bar(GameState.table_state)
 	_refresh_cashout_bar()
 	_refresh_vault_bar()
+	_refresh_license_bar()
 
 
 func _refresh_double_stamp_badge() -> void:
@@ -1031,9 +1145,7 @@ func _refresh_vault_bar() -> void:
 			var can_refresh: bool = has_candidates and GameState.cash >= refresh_cost
 			_refresh_vault_btn.text = "刷新货架 ($%d) [R]" % refresh_cost if has_candidates else "货源已满级 [R]"
 			_refresh_vault_btn.disabled = not can_refresh
-	# Leave room above the bowl for several rapid purchase notifications.
-	_toast.pivot_offset = Vector2(_toast.size.x * 0.5, 0.0)
-	_toast.scale = Vector2.ONE * 0.74 if at_vault else Vector2.ONE
+	_sync_toast_scale()
 	if not at_vault:
 		return
 
@@ -1075,6 +1187,69 @@ func _refresh_vault_bar() -> void:
 		_vault_item_price_label.add_theme_color_override("font_color", COLOR_LIME if affordable else COLOR_RED)
 
 	_vault_item_desc_label.text = item.description
+
+
+func _sync_toast_scale() -> void:
+	if _toast == null:
+		return
+	var compact: bool = _current_station == "vault_shop" or _current_station == "license_rack"
+	_toast.pivot_offset = Vector2(_toast.size.x * 0.5, 0.0)
+	_toast.scale = Vector2.ONE * 0.74 if compact else Vector2.ONE
+
+
+func _refresh_license_bar() -> void:
+	if _license_bar == null:
+		return
+	var at_rack: bool = _current_station == "license_rack"
+	_license_bar.visible = at_rack
+	if _close_license_btn != null:
+		_close_license_btn.visible = at_rack
+	_sync_toast_scale()
+	if not at_rack:
+		return
+
+	var all_modes: Array[GameModeConfig] = GameModeRegistry.get_all_modes()
+	var total_count: int = all_modes.size()
+	var unlocked_count: int = 0
+	for m: GameModeConfig in all_modes:
+		if GameState.is_game_mode_unlocked(m.mode_id):
+			unlocked_count += 1
+
+	if _hovered_license_mode_id.is_empty():
+		_license_title_label.text = "项目执照陈列架 · 已解锁 %d / %d" % [unlocked_count, total_count]
+		_license_title_label.add_theme_color_override("font_color", COLOR_AMBER_BRIGHT)
+		_license_status_label.text = "现金 $%d" % GameState.cash
+		_license_status_label.add_theme_color_override("font_color", COLOR_AMBER)
+		_license_desc_label.text = "项目执照陈列架 · 悬停查看项目详情，点击未解锁执照购入，点击已解锁执照一键切换；也可随时按 [Tab] 换台。"
+		return
+
+	var cfg: GameModeConfig = GameModeRegistry.get_mode(_hovered_license_mode_id)
+	if cfg == null:
+		return
+	var is_active: bool = GameState.active_game_mode == cfg.mode_id
+	var is_unlocked: bool = GameState.is_game_mode_unlocked(cfg.mode_id)
+	var lic: Catalog.ShopItemData = (
+		Catalog.get_license_item(cfg.contract_item_id) if not cfg.contract_item_id.is_empty()
+		else Catalog.get_license_for_mode(cfg.mode_id)
+	)
+	var cost: int = lic.get_price_for_level(0) if lic != null else cfg.unlock_price
+	var affordable: bool = (not is_unlocked) and cost > 0 and GameState.cash >= cost
+
+	_license_title_label.text = "[%s] %s" % [cfg.stake_tier_label, cfg.display_name]
+	_license_title_label.add_theme_color_override("font_color", COLOR_AMBER_BRIGHT)
+	if is_active:
+		_license_status_label.text = "● 当前运行中"
+		_license_status_label.add_theme_color_override("font_color", COLOR_LIME)
+	elif is_unlocked:
+		_license_status_label.text = "✓ 已解锁 · 点击切换"
+		_license_status_label.add_theme_color_override("font_color", Color("#7affea"))
+	elif affordable:
+		_license_status_label.text = "$%d · 点击购入执照" % cost
+		_license_status_label.add_theme_color_override("font_color", COLOR_LIME)
+	else:
+		_license_status_label.text = "$%d（现金不足）" % cost
+		_license_status_label.add_theme_color_override("font_color", COLOR_RED)
+	_license_desc_label.text = cfg.description
 
 #endregion
 
