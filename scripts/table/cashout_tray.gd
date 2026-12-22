@@ -75,6 +75,8 @@ var _winnings_label: Label3D
 var _prompt_label: Label3D
 var _vip_label: Label3D
 var _vip_card: Node3D
+var _dice_prop: Node3D
+var _dice_tween: Tween
 var _tray_light: OmniLight3D
 var _click_area: Area3D
 
@@ -94,6 +96,7 @@ func _ready() -> void:
 	EventBus.winning_tickets_cashed.connect(_on_winning_tickets_cashed)
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.cashout_requested.connect(_on_cashout_requested)
+	EventBus.cashout_dice_requested.connect(_on_cashout_dice_requested)
 	EventBus.upgrade_state_changed.connect(_on_upgrade_state_changed)
 	EventBus.game_reset.connect(_on_game_reset)
 
@@ -132,6 +135,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if key.keycode == KEY_E:
 		cash_out()
 		get_viewport().set_input_as_handled()
+	elif key.keycode == KEY_G and GameState.has_upgrade(Catalog.ID_CASHOUT_DICE):
+		cash_out_with_dice()
+		get_viewport().set_input_as_handled()
 
 
 func cash_out() -> int:
@@ -169,6 +175,56 @@ func cash_out() -> int:
 	return cashed_amount
 
 
+func cash_out_with_dice() -> Dictionary:
+	if not GameState.has_upgrade(Catalog.ID_CASHOUT_DICE):
+		return {"ok": false}
+	var has_state_pending: bool = not GameState.pending_win_tickets.is_empty()
+	var stacked_count: int = _stacked_tickets.size()
+	if not has_state_pending and stacked_count == 0 and _pending_total <= 0:
+		if _at_cashout:
+			EventBus.toast_requested.emit("托盘为空，没有可博弈的中奖票", "normal")
+		return {"ok": false}
+
+	var origin_top_y: float = STACK_BASE_POS.y + float(maxi(stacked_count, 1)) * STACK_STEP_Y
+	_clear_ticket_stack()
+
+	_suppress_cashed_callback = true
+	var result: Dictionary = GameState.cash_out_with_dice()
+	_suppress_cashed_callback = false
+
+	_pending_total = _sum_game_state_pending()
+	_refresh_visuals()
+
+	if bool(result.get("ok", false)):
+		var final_amount: int = int(result.get("final_amount", 0))
+		var won: bool = bool(result.get("won", false))
+		_play_dice_roll_animation(won)
+		_play_bills_fly_animation(final_amount, maxi(stacked_count, 1), origin_top_y)
+		_add_camera_trauma(0.36 if won else 0.12)
+	return result
+
+
+func _play_dice_roll_animation(won: bool) -> void:
+	if _dice_prop == null or not _dice_prop.visible:
+		return
+	if _dice_tween != null and _dice_tween.is_valid():
+		_dice_tween.kill()
+	var base_pos: Vector3 = Vector3(-0.558, 0.002, 0.245)
+	_dice_prop.position = base_pos
+	_dice_prop.rotation = Vector3.ZERO
+	_dice_prop.scale = Vector3.ONE
+	_dice_tween = _dice_prop.create_tween()
+	_dice_tween.tween_property(_dice_prop, "position:y", base_pos.y + 0.032, 0.09).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_dice_tween.parallel().tween_property(_dice_prop, "rotation:y", TAU * (1.0 if won else 0.5), 0.24).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_dice_tween.parallel().tween_property(_dice_prop, "scale", Vector3.ONE * (1.16 if won else 0.94), 0.10)
+	_dice_tween.tween_property(_dice_prop, "position:y", base_pos.y, 0.15).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
+	_dice_tween.parallel().tween_property(_dice_prop, "scale", Vector3.ONE, 0.15)
+	_dice_tween.tween_callback(func() -> void:
+		if is_instance_valid(_dice_prop):
+			_dice_prop.rotation = Vector3.ZERO
+	)
+
+
 func get_stacked_count() -> int:
 	return _stacked_tickets.size()
 
@@ -191,12 +247,22 @@ func _on_cashout_requested() -> void:
 	cash_out()
 
 
+func _on_cashout_dice_requested() -> void:
+	cash_out_with_dice()
+
+
 func _on_upgrade_state_changed(item_id: String, _value: int) -> void:
-	if item_id == Catalog.ID_VIP_CASHOUT_CARD:
+	if item_id == Catalog.ID_VIP_CASHOUT_CARD or item_id == Catalog.ID_CASHOUT_DICE:
 		_refresh_visuals()
 
 
 func _on_game_reset() -> void:
+	if _dice_tween != null and _dice_tween.is_valid():
+		_dice_tween.kill()
+	if _dice_prop != null:
+		_dice_prop.position = Vector3(-0.558, 0.002, 0.245)
+		_dice_prop.rotation = Vector3.ZERO
+		_dice_prop.scale = Vector3.ONE
 	_clear_ticket_stack()
 	if _bills_root != null:
 		for child: Node in _bills_root.get_children():
@@ -657,11 +723,19 @@ func _build_tray_visuals() -> void:
 	_vip_label.visible = false
 	add_child(_vip_label)
 
+	var props: Props = Props.new()
 	_vip_card = Node3D.new()
 	_vip_card.name = "VipTrayInlay"
 	_vip_card.position = Vector3(0.328, 0.057, 0.459)
 	add_child(_vip_card)
-	Props.new().build_card(_vip_card, false)
+	props.build_card(_vip_card, false)
+
+	_dice_prop = Node3D.new()
+	_dice_prop.name = "CashoutDiceProp"
+	_dice_prop.position = Vector3(-0.558, 0.002, 0.245)
+	_dice_prop.visible = false
+	add_child(_dice_prop)
+	props.build_dice_set(_dice_prop, false)
 
 
 func _build_click_area() -> void:
@@ -726,6 +800,9 @@ func _refresh_visuals() -> void:
 	_prompt_label.visible = has_winnings
 	_prompt_label.modulate = Color.WHITE if _hovered else GOLD_BRIGHT
 
+	if _dice_prop != null:
+		_dice_prop.visible = GameState.has_upgrade(Catalog.ID_CASHOUT_DICE)
+
 	if _vip_label != null:
 		var has_vip: bool = GameState.has_upgrade(Catalog.ID_VIP_CASHOUT_CARD)
 		_vip_card.visible = has_vip
@@ -736,7 +813,7 @@ func _refresh_visuals() -> void:
 				_vip_label.modulate = GOLD_BRIGHT
 			else:
 				var need: int = Catalog.VIP_CASHOUT_THRESHOLD - _pending_total
-				_vip_label.text = "VIP 叠兑：再差 $%d 激活 +15%% 返利" % need
+				_vip_label.text = "VIP 满$%d返15%%：再差 $%d" % [Catalog.VIP_CASHOUT_THRESHOLD, need]
 				_vip_label.modulate = Color("#d9a3ff")
 
 	var active_tint: Color = GOLD_COLOR if has_winnings else MINT_COLOR

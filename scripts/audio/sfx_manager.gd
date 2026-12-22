@@ -32,6 +32,13 @@ const CANONICAL_SOUNDS: Array[StringName] = [
 	&"vault_open",
 	&"vault_close",
 	&"shop_buy",
+	&"shop_refresh",
+	&"precision_cut",
+	&"high_bill_bonus",
+	&"tape_patch",
+	&"insurance_claim",
+	&"dice_win",
+	&"dice_lose",
 ]
 
 const ALIASES: Dictionary = {
@@ -202,6 +209,20 @@ func _default_volume_db(kind: StringName) -> float:
 			return -5.0
 		&"shop_buy":
 			return -6.5
+		&"shop_refresh":
+			return -7.0
+		&"precision_cut":
+			return -7.0
+		&"high_bill_bonus":
+			return -6.5
+		&"tape_patch":
+			return -6.5
+		&"insurance_claim":
+			return -6.5
+		&"dice_win":
+			return -5.5
+		&"dice_lose":
+			return -6.5
 		_:
 			return -6.0
 
@@ -258,6 +279,20 @@ func _sound_length(kind: StringName) -> float:
 			return 0.44
 		&"shop_buy":
 			return 0.38
+		&"shop_refresh":
+			return 0.32
+		&"precision_cut":
+			return 0.24
+		&"high_bill_bonus":
+			return 0.34
+		&"tape_patch":
+			return 0.26
+		&"insurance_claim":
+			return 0.38
+		&"dice_win":
+			return 0.56
+		&"dice_lose":
+			return 0.44
 		_:
 			return 0.14
 
@@ -489,6 +524,132 @@ func _synthesize_stream(kind: StringName) -> AudioStreamWAV:
 					+ 0.08 * sin(TAU * freq * 3.0 * t)
 				)
 				sample = coin_ping + chime
+
+			&"shop_refresh":
+				# 货架机械轮盘卡齿快转 + 落位清脆锁定音
+				var ticks: float = 0.0
+				if t < 0.22:
+					var step_idx: int = int(t / 0.036)
+					var st: float = fmod(t, 0.036)
+					var tick_freq: float = 1150.0 + float(step_idx) * 185.0
+					ticks = exp(-140.0 * st) * (0.28 * sin(TAU * tick_freq * st) + 0.24 * hp_fast)
+				var settle: float = 0.0
+				if t >= 0.21:
+					var lt: float = t - 0.21
+					settle = exp(-28.0 * lt) * (
+						0.34 * sin(TAU * 1567.98 * lt)
+						+ 0.22 * sin(TAU * 2349.32 * lt)
+						+ 0.18 * hp_mid
+					)
+				sample = ticks + settle
+
+			&"precision_cut":
+				# 金刃精密切割：利落钢刃划切瞬态 + 高频金色泛音清鸣
+				var slice: float = exp(-52.0 * t) * (0.36 * hp_fast + 0.26 * sin(TAU * (2400.0 + 1800.0 * u) * t))
+				var ring_t: float = maxf(0.0, t - 0.018)
+				var ring: float = 0.0
+				if t >= 0.018:
+					ring = exp(-12.5 * ring_t) * (
+						0.32 * sin(TAU * 2637.02 * ring_t)
+						+ 0.22 * sin(TAU * 3951.07 * ring_t)
+						+ 0.10 * sin(TAU * 5274.04 * ring_t)
+					)
+				sample = slice + ring
+
+			&"high_bill_bonus":
+				# 黑市验钞改机赠额：三音阶电子脉冲 + 金币叮当回响
+				var notes: Array[float] = [880.0, 1174.66, 1760.0]
+				var idx: int = mini(int(t / 0.070), notes.size() - 1)
+				var dt: float = maxf(0.0, t - float(idx) * 0.070)
+				var freq: float = notes[idx]
+				var pulse: float = exp(-11.0 * dt) * (
+					0.34 * sin(TAU * freq * t)
+					+ 0.15 * sin(TAU * freq * 2.0 * t)
+					+ 0.09 * sin(TAU * freq * 3.0 * t)
+				)
+				var sparkle: float = 0.0
+				if t >= 0.14:
+					var st: float = t - 0.14
+					sparkle = exp(-10.0 * st) * 0.24 * sin(TAU * 3520.0 * st)
+				sample = pulse + sparkle
+
+			&"tape_patch":
+				# 胶带拉扯嘶响 + 干脆拍贴瞬态 + 俏皮双音上扬
+				var peel: float = 0.0
+				if t < 0.09:
+					var pu: float = t / 0.09
+					peel = sin(PI * pu) * (0.44 * hp_fast + 0.12 * sin(TAU * (1200.0 + 900.0 * pu) * t))
+				var slap: float = 0.0
+				if t >= 0.085:
+					var st: float = t - 0.085
+					slap = exp(-58.0 * st) * (0.36 * n + 0.28 * sin(TAU * 420.0 * st))
+				var chime: float = 0.0
+				if t >= 0.10:
+					var ct: float = t - 0.10
+					var f_t: float = 1046.5 if ct < 0.07 else 1567.98
+					var dt_c: float = ct if ct < 0.07 else (ct - 0.07)
+					chime = exp(-14.0 * dt_c) * (0.30 * sin(TAU * f_t * ct) + 0.12 * sin(TAU * f_t * 2.0 * ct))
+				sample = peel + slap + chime
+
+			&"insurance_claim":
+				# 保险单理赔印章落印闷响 + 暖金三和弦补偿铃
+				var stamp_thud: float = 0.0
+				if t < 0.10:
+					stamp_thud = exp(-34.0 * t) * (0.46 * sin(TAU * 165.0 * t) + 0.26 * hp_mid)
+				var notes: Array[float] = [587.33, 880.0, 1174.66]
+				var bell: float = 0.0
+				if t >= 0.06:
+					var bt: float = t - 0.06
+					var idx: int = mini(int(bt / 0.075), notes.size() - 1)
+					var dt_b: float = maxf(0.0, bt - float(idx) * 0.075)
+					var f_b: float = notes[idx]
+					bell = exp(-8.5 * dt_b) * (
+						0.34 * sin(TAU * f_b * bt)
+						+ 0.16 * sin(TAU * f_b * 2.0 * bt)
+						+ 0.08 * sin(TAU * f_b * 3.0 * bt)
+					)
+				sample = stamp_thud + bell
+
+			&"dice_win":
+				# 骰子短促清脆连跳 + 赌场翻倍大胜明亮上行号角和弦
+				var rattle: float = 0.0
+				if t < 0.18:
+					var hit_idx: int = int(t / 0.045)
+					var rt: float = fmod(t, 0.045)
+					var rf: float = 1420.0 + float(hit_idx) * 260.0
+					rattle = exp(-130.0 * rt) * (0.32 * sin(TAU * rf * rt) + 0.24 * hp_fast)
+				var fanfare: float = 0.0
+				if t >= 0.17:
+					var ft: float = t - 0.17
+					var notes: Array[float] = [523.25, 659.25, 783.99, 1046.50, 1567.98]
+					var idx: int = mini(int(ft / 0.068), notes.size() - 1)
+					var dt_f: float = maxf(0.0, ft - float(idx) * 0.068)
+					var f_f: float = notes[idx]
+					fanfare = exp(-7.2 * dt_f) * (
+						0.36 * sin(TAU * f_f * ft)
+						+ 0.18 * sin(TAU * f_f * 2.0 * ft)
+						+ 0.10 * sin(TAU * f_f * 3.0 * ft)
+					)
+				sample = rattle + fanfare
+
+			&"dice_lose":
+				# 骰子连跳 + 失手保底回落滑音（俏皮克制不刺耳）
+				var rattle: float = 0.0
+				if t < 0.18:
+					var hit_idx: int = int(t / 0.045)
+					var rt: float = fmod(t, 0.045)
+					var rf: float = 1280.0 - float(hit_idx) * 140.0
+					rattle = exp(-125.0 * rt) * (0.30 * sin(TAU * rf * rt) + 0.22 * hp_fast)
+				var wah: float = 0.0
+				if t >= 0.17:
+					var wt: float = t - 0.17
+					var wu: float = clampf(wt / (length - 0.17), 0.0, 1.0)
+					var f_drop: float = lerpf(493.88, 311.13, wu)
+					wah = exp(-6.8 * wt) * (
+						0.34 * sin(TAU * f_drop * wt)
+						+ 0.14 * sin(TAU * f_drop * 1.5 * wt)
+					)
+				sample = rattle + wah
 
 		prev_n2 = prev_n1
 		prev_n1 = n

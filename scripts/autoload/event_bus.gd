@@ -31,14 +31,19 @@ signal pity_rebate_claimed(consumed_tickets: int, cash_amount: int)
 
 ## 兑奖台与全局重开
 signal cashout_requested()
+signal cashout_dice_requested()
+signal loss_streak_changed(streak: int)
 signal game_reset()
 
 ## 音频静音状态同步
 signal audio_mute_changed(muted: bool)
 
 ## 黑市保险柜商店与升级系统
+signal active_game_changed(game_id: String)
 signal vault_shop_toggled(is_open: bool)
 signal vault_shop_toggle_requested(open: bool)
+signal vault_shop_slots_changed(slots: Array[String], refresh_cost: int)
+signal vault_shop_refresh_requested()
 signal shop_item_hovered(item_id: String)
 signal shop_item_purchased(item_id: String, new_level_or_charges: int, cost: int)
 signal upgrade_state_changed(item_id: String, value: int)

@@ -9,6 +9,10 @@ const Props = preload("res://scripts/scene/shop_prop_builder.gd")
 const TICKET_SCENE: PackedScene = preload("res://scenes/ticket_3d.tscn")
 
 const SPEED_CUTTER_TIME_SCALE: float = 0.62
+const CUTTER_BASE_POS: Vector3 = Vector3(-0.37, 0.0, -0.20)
+const CUTTER_BASE_ROT_Y: float = 0.36
+const TAPE_BASE_POS: Vector3 = Vector3(-0.42, 0.0, 0.25)
+const TAPE_BASE_ROT_Y: float = 0.24
 
 const CLOSEUP_DISTANCE: float = 0.204
 const CLOSEUP_VERTICAL_OFFSET: float = 0.010
@@ -55,6 +59,9 @@ var _deck_print_mats: Dictionary = {}
 var _resting_tickets: Array[Ticket3D] = []
 var _inspect_light: OmniLight3D
 var _speed_cutter_prop: Node3D
+var _cutter_tween: Tween
+var _tape_prop: Node3D
+var _tape_tween: Tween
 var _stamp_prop: Node3D
 var _stamp_press: Node3D
 var _stamp_counter: Label3D
@@ -78,6 +85,7 @@ func _ready() -> void:
 	EventBus.game_reset.connect(_on_game_reset)
 
 	_sync_speed_cutter_state()
+	_sync_tape_prop()
 	_sync_stamp()
 	_rebuild_deck_visuals()
 	_sync_table_state()
@@ -215,7 +223,22 @@ func _on_game_reset() -> void:
 	_chain_rip_cooldown = 0.0
 	_chain_locked_until_space_release = false
 	_auto_tear_enabled = false
+	if _cutter_tween != null and _cutter_tween.is_valid():
+		_cutter_tween.kill()
+	if _speed_cutter_prop != null:
+		_speed_cutter_prop.position = CUTTER_BASE_POS
+		_speed_cutter_prop.rotation = Vector3(0.0, CUTTER_BASE_ROT_Y, 0.0)
+		_speed_cutter_prop.scale = Vector3.ONE
+	if _stamp_tween != null and _stamp_tween.is_valid():
+		_stamp_tween.kill()
+	if _tape_tween != null and _tape_tween.is_valid():
+		_tape_tween.kill()
+	if _tape_prop != null:
+		_tape_prop.position = TAPE_BASE_POS
+		_tape_prop.rotation = Vector3(0.0, TAPE_BASE_ROT_Y, 0.0)
+		_tape_prop.scale = Vector3.ONE
 	_sync_speed_cutter_state()
+	_sync_tape_prop()
 	_sync_stamp()
 	_rebuild_deck_visuals()
 	_sync_table_state()
@@ -228,9 +251,23 @@ func _scaled_time(base_seconds: float) -> float:
 func _on_upgrade_state_changed(item_id: String, _value: int) -> void:
 	if item_id == Catalog.ID_SPEED_CUTTER:
 		_sync_speed_cutter_state()
+	elif item_id == Catalog.ID_NEAR_MISS_TAPE:
+		_sync_tape_prop()
+		_sync_table_state()
 	elif item_id == Catalog.ID_DOUBLE_STAMP:
 		_sync_stamp()
 		_sync_table_state()
+
+
+func _sync_tape_prop() -> void:
+	if _tape_prop == null:
+		return
+	var charges: int = GameState.near_miss_tape_charges
+	if charges > 0:
+		_tape_prop.visible = true
+	elif _tape_tween == null or not _tape_tween.is_valid():
+		_tape_prop.visible = false
+		_tape_prop.scale = Vector3.ONE
 
 
 func _sync_speed_cutter_state() -> void:
@@ -633,6 +670,13 @@ func _build_table_props() -> void:
 
 	var props: Props = Props.new()
 	_build_speed_cutter_prop(props)
+	_tape_prop = Node3D.new()
+	_tape_prop.name = "NearMissTapeProp"
+	_tape_prop.position = TAPE_BASE_POS
+	_tape_prop.rotation.y = TAPE_BASE_ROT_Y
+	add_child(_tape_prop)
+	props.build_tape_dispenser(_tape_prop, false)
+	_prop_contact(_tape_prop, Vector2(0.118, 0.052))
 	_stamp_prop = Node3D.new()
 	_stamp_prop.name = "DoubleStampProp"
 	# Clear the close-up ticket in screen space and the jittered winning pile on the felt.
@@ -647,8 +691,8 @@ func _build_table_props() -> void:
 func _build_speed_cutter_prop(props: Props) -> void:
 	_speed_cutter_prop = Node3D.new()
 	_speed_cutter_prop.name = "SpeedCutterProp"
-	_speed_cutter_prop.position = Vector3(-0.37, 0, -0.20)
-	_speed_cutter_prop.rotation.y = 0.36
+	_speed_cutter_prop.position = CUTTER_BASE_POS
+	_speed_cutter_prop.rotation.y = CUTTER_BASE_ROT_Y
 	add_child(_speed_cutter_prop)
 	props.build_cutter(_speed_cutter_prop, false)
 	_prop_contact(_speed_cutter_prop, Vector2(0.256, 0.086))
@@ -665,21 +709,76 @@ func _prop_contact(parent: Node3D, footprint: Vector2) -> void:
 
 func _sync_stamp() -> void:
 	var charges: int = GameState.double_stamp_charges
-	_stamp_prop.visible = charges > 0
-	if _stamp_tween != null and _stamp_tween.is_valid():
-		_stamp_tween.kill()
-	_stamp_press.scale = Vector3.ONE
+	if charges > 0:
+		_stamp_prop.visible = true
+	elif _stamp_tween == null or not _stamp_tween.is_valid():
+		_stamp_prop.visible = false
+		_stamp_press.scale = Vector3.ONE
 	_stamp_counter.text = "余 %d" % charges
 	_stamp_counter.pixel_size = minf(24.0 / 64.0, 86.0 / _stamp_counter.font.get_string_size(
 		_stamp_counter.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 64).x)
 
 
-func _on_stamp_settled(ticket: TicketData) -> void:
-	if ticket.payout_multiplier != 2 or ticket.total_payout <= 0 or not _stamp_prop.visible:
+func _play_speed_cutter_crit_feedback() -> void:
+	if _speed_cutter_prop == null or not _speed_cutter_prop.visible:
 		return
+	if _cutter_tween != null and _cutter_tween.is_valid():
+		_cutter_tween.kill()
+	_speed_cutter_prop.position = CUTTER_BASE_POS
+	_speed_cutter_prop.rotation = Vector3(0.0, CUTTER_BASE_ROT_Y, 0.0)
+	_speed_cutter_prop.scale = Vector3.ONE
+	_cutter_tween = _speed_cutter_prop.create_tween()
+	_cutter_tween.tween_property(_speed_cutter_prop, "position:y", CUTTER_BASE_POS.y + 0.011, 0.055).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_cutter_tween.parallel().tween_property(_speed_cutter_prop, "scale", Vector3.ONE * 1.075, 0.055).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_cutter_tween.parallel().tween_property(_speed_cutter_prop, "rotation:y", CUTTER_BASE_ROT_Y + 0.09, 0.055)
+	_cutter_tween.tween_property(_speed_cutter_prop, "rotation:y", CUTTER_BASE_ROT_Y - 0.05, 0.055)
+	_cutter_tween.tween_property(_speed_cutter_prop, "position:y", CUTTER_BASE_POS.y, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_cutter_tween.parallel().tween_property(_speed_cutter_prop, "scale", Vector3.ONE, 0.12).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_cutter_tween.parallel().tween_property(_speed_cutter_prop, "rotation:y", CUTTER_BASE_ROT_Y, 0.12)
+
+
+func _play_tape_patch_feedback() -> void:
+	if _tape_prop == null:
+		return
+	if _tape_tween != null and _tape_tween.is_valid():
+		_tape_tween.kill()
+	_tape_prop.visible = true
+	_tape_prop.position = TAPE_BASE_POS
+	_tape_prop.scale = Vector3.ONE
+	_tape_tween = _tape_prop.create_tween()
+	_tape_tween.tween_property(_tape_prop, "position:y", TAPE_BASE_POS.y + 0.012, 0.06).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_tape_tween.parallel().tween_property(_tape_prop, "scale", Vector3.ONE * 1.10, 0.06).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_tape_tween.tween_property(_tape_prop, "position:y", TAPE_BASE_POS.y, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_tape_tween.parallel().tween_property(_tape_prop, "scale", Vector3.ONE, 0.14)
+	_tape_tween.tween_callback(func() -> void:
+		if is_instance_valid(_tape_prop):
+			_tape_prop.visible = GameState.near_miss_tape_charges > 0
+	)
+
+
+func _on_stamp_settled(ticket: TicketData) -> void:
+	if ticket == null:
+		return
+	if ticket.is_near_miss_patched:
+		_play_tape_patch_feedback()
+	if ticket.is_precision_cut:
+		_play_speed_cutter_crit_feedback()
+	if ticket.payout_multiplier != 2 or ticket.total_payout <= 0:
+		return
+	if _stamp_tween != null and _stamp_tween.is_valid():
+		_stamp_tween.kill()
+	_stamp_prop.visible = true
+	_stamp_counter.text = "余 %d" % GameState.double_stamp_charges
+	_stamp_counter.pixel_size = minf(24.0 / 64.0, 86.0 / _stamp_counter.font.get_string_size(
+		_stamp_counter.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 64).x)
+	_stamp_press.scale = Vector3.ONE
 	_stamp_tween = _stamp_press.create_tween()
 	_stamp_tween.tween_property(_stamp_press, "scale:y", 0.82, 0.064)
 	_stamp_tween.tween_property(_stamp_press, "scale:y", 1.0, 0.15).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_stamp_tween.tween_callback(func() -> void:
+		if is_instance_valid(_stamp_prop):
+			_stamp_prop.visible = GameState.double_stamp_charges > 0
+	)
 
 
 func _ensure_deck_print_material(theme_id: String) -> StandardMaterial3D:

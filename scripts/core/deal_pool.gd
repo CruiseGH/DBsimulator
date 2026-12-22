@@ -20,13 +20,22 @@ func _init(theme: TicketThemeData) -> void:
 	reset_box()
 
 ## 仅在还需要出票时补盒，恰好售罄时保留零库存。
-func draw_tickets(count: int) -> Array[TicketData]:
+## advantage_chance > 0 时启用吸金磁铁优势抽牌：额外检视盒内 1 张余票并择高抽出，严格保持票盒守恒。
+func draw_tickets(count: int, advantage_chance: float = 0.0) -> Array[TicketData]:
 	var drawn: Array[TicketData] = []
+	var clamped_adv: float = clampf(advantage_chance, 0.0, 1.0)
 	for _i: int in range(count):
 		if _tickets.is_empty():
 			reset_box()
 			if _tickets.is_empty():
 				break
+		if clamped_adv > 0.0 and _tickets.size() >= 2 and (clamped_adv >= 1.0 or _rng.randf() < clamped_adv):
+			var top_idx: int = _tickets.size() - 1
+			var peek_idx: int = _rng.randi_range(0, top_idx - 1)
+			if _tickets[peek_idx].total_payout > _tickets[top_idx].total_payout:
+				var swapped: TicketData = _tickets[top_idx]
+				_tickets[top_idx] = _tickets[peek_idx]
+				_tickets[peek_idx] = swapped
 		var ticket: TicketData = _tickets.pop_back()
 		# 按出票顺序编号，避免编号泄露洗牌前的奖级。
 		ticket.ticket_uid = _next_ticket_uid

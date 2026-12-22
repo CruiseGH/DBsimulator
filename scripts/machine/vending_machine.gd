@@ -6,6 +6,7 @@ const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
+const Props = preload("res://scripts/scene/shop_prop_builder.gd")
 const BILL_VALUES: Array[int] = [10, 20, 50]
 const BILL_VALUES_UPGRADED: Array[int] = [10, 20, 50, 100]
 const SELECT_PITCHES: Array[float] = [0.94, 1.0, 1.08]
@@ -87,6 +88,10 @@ var _bill_buttons_default: Node3D
 var _bill_buttons_upgraded: Node3D
 var _high_bill_led_mat: StandardMaterial3D
 var _high_bill_led_halo: MeshInstance3D
+var _high_bill_led_tween: Tween
+var _magnet_root: Node3D
+var _magnet_lv1: Node3D
+var _magnet_lv2: Node3D
 
 
 func _ready() -> void:
@@ -130,6 +135,7 @@ func _ready() -> void:
 		_build_column(i, _themes[i])
 	_build_controls()
 	_build_chute()
+	_build_lucky_magnet_mount()
 	_batch_static_parts(self)
 	_select(0)
 	_update_cash(GameState.cash, 0)
@@ -740,6 +746,29 @@ func _build_chute() -> void:
 	_chute_pickup.input_event.connect(_press_chute)
 
 
+func _build_lucky_magnet_mount() -> void:
+	# 挂载于售货机右侧立柱外缘安全空位（x = 0.722, y = 1.34），完全避让票仓视窗、按钮与门锁。
+	_magnet_root = Node3D.new()
+	_magnet_root.name = "LuckyMagnetMount"
+	_magnet_root.position = Vector3(0.724, 1.345, 0.014)
+	_magnet_root.rotation = Vector3(0.0, -0.18, -PI * 0.5)
+	_magnet_root.visible = false
+	add_child(_magnet_root)
+
+	var props: Props = Props.new()
+	_magnet_lv1 = Node3D.new()
+	_magnet_lv1.name = "MagnetLv1"
+	_magnet_lv1.visible = false
+	_magnet_root.add_child(_magnet_lv1)
+	props.build_magnet(_magnet_lv1, false, 1)
+
+	_magnet_lv2 = Node3D.new()
+	_magnet_lv2.name = "MagnetLv2"
+	_magnet_lv2.visible = false
+	_magnet_root.add_child(_magnet_lv2)
+	props.build_magnet(_magnet_lv2, false, 2)
+
+
 func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption: String,
 		height: float, action: Callable, bill: bool = false, mount_z: float = 0.056) -> void:
 	var is_large: bool = size.y >= 0.11
@@ -1088,6 +1117,7 @@ func _batch_static_parts(root: Node3D) -> void:
 				and cname != &"ReloadBlankingPlate"
 				and cname != &"BillButtonsDefault"
 				and cname != &"BillButtonsUpgraded"
+				and cname != &"LuckyMagnetMount"
 				and not (child is Area3D)
 			):
 				_batch_static_parts(child as Node3D)
@@ -1317,7 +1347,11 @@ func _refresh_scanner_display(index: int) -> void:
 
 
 func _on_upgrade_state_changed(item_id: String, _value: int) -> void:
-	if item_id == Catalog.ID_DEAL_SCANNER or item_id == Catalog.ID_HIGH_BILL_MODULE:
+	if (
+		item_id == Catalog.ID_DEAL_SCANNER
+		or item_id == Catalog.ID_HIGH_BILL_MODULE
+		or item_id == Catalog.ID_LUCKY_MAGNET
+	):
 		_sync_machine_upgrades()
 
 
@@ -1330,6 +1364,14 @@ func _sync_machine_upgrades() -> void:
 			_refresh_scanner_display(i)
 	_reload_cover.visible = not has_scanner
 	_set_button_group_enabled(_force_reload_root, has_scanner)
+
+	var magnet_level: int = GameState.get_upgrade_level(Catalog.ID_LUCKY_MAGNET)
+	if _magnet_root != null:
+		_magnet_root.visible = magnet_level > 0
+		if _magnet_lv1 != null:
+			_magnet_lv1.visible = magnet_level == 1
+		if _magnet_lv2 != null:
+			_magnet_lv2.visible = magnet_level >= 2
 
 	var has_high_bill: bool = GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE)
 	_set_button_group_enabled(_bill_buttons_default, not has_high_bill)
@@ -1541,6 +1583,27 @@ func _affordable_count() -> int:
 	return floori(float(GameState.machine_credit) / _themes[_selected].price)
 
 
+func _pulse_high_bill_gold_led() -> void:
+	if _high_bill_led_mat == null:
+		return
+	if _high_bill_led_tween != null and _high_bill_led_tween.is_valid():
+		_high_bill_led_tween.kill()
+	_high_bill_led_mat.emission_enabled = true
+	_high_bill_led_mat.albedo_color = Color("fff2a8")
+	_high_bill_led_mat.emission = Color("ffd859")
+	_high_bill_led_mat.emission_energy_multiplier = 4.6
+	if _high_bill_led_halo != null:
+		_high_bill_led_halo.visible = true
+		_high_bill_led_halo.scale = Vector3.ONE * 1.55
+	_high_bill_led_tween = create_tween()
+	_high_bill_led_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_high_bill_led_tween.tween_property(_high_bill_led_mat, "emission_energy_multiplier", 2.0, 0.42)
+	_high_bill_led_tween.parallel().tween_property(_high_bill_led_mat, "albedo_color", Color("ffd559"), 0.42)
+	_high_bill_led_tween.parallel().tween_property(_high_bill_led_mat, "emission", Color("ffbe3b"), 0.42)
+	if _high_bill_led_halo != null:
+		_high_bill_led_tween.parallel().tween_property(_high_bill_led_halo, "scale", Vector3.ONE, 0.42)
+
+
 func _insert(amount: int) -> void:
 	if _dispensing:
 		return
@@ -1548,6 +1611,8 @@ func _insert(amount: int) -> void:
 		_status.text = "现金不足"
 		EventBus.toast_requested.emit("现金不足，无法投入 $%d" % amount, "normal")
 		return
+	if GameState.last_bill_bonus_credit > 0:
+		_pulse_high_bill_gold_led()
 	EventBus.sfx_requested.emit("bill_insert", 1.0)
 	var bill: MeshInstance3D = _box(self, NOTE_SLOT + Vector3(0, -0.046, 0.27),
 			Vector3(0.337, 0.002, 0.155), _material(Color("96da86"), 0.54), 0)
@@ -1566,6 +1631,10 @@ func _insert(amount: int) -> void:
 
 
 func _on_game_reset() -> void:
+	if _high_bill_led_tween != null and _high_bill_led_tween.is_valid():
+		_high_bill_led_tween.kill()
+	if _high_bill_led_halo != null:
+		_high_bill_led_halo.scale = Vector3.ONE
 	_leave(_hovered)
 	_leave_chute()
 	_clear_stack_immediately()
@@ -1611,7 +1680,8 @@ func _buy(all_credit: bool) -> void:
 		await _play_reload_animation(col_index)
 	var before_remaining: int = pool.get_remaining_count()
 	var remaining_in_mag: int = _in_current_magazine(col_index, before_remaining)
-	var drawn: Array[TicketData] = pool.draw_tickets(affordable if all_credit else 1)
+	var advantage_chance: float = GameState.get_lucky_magnet_advantage_chance()
+	var drawn: Array[TicketData] = pool.draw_tickets(affordable if all_credit else 1, advantage_chance)
 
 	# 分段驱动视觉出票：每抽空当前一摞（如 200 张），先降到空仓并播放机械装填动画，再继续出票。
 	var ejected: int = 0
