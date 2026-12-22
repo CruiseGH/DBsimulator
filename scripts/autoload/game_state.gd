@@ -1,5 +1,7 @@
 extends Node
 
+const Catalog = preload("res://scripts/core/shop_catalog.gd")
+
 const DEFAULT_STARTING_CASH: int = 100
 const PITY_TICKETS_REQUIRED: int = 40
 
@@ -19,16 +21,73 @@ var pity_tickets_required: int = PITY_TICKETS_REQUIRED
 var table_state: Dictionary = {}
 var is_muted: bool = false
 
+## 黑市保险柜商店与升级状态
+var active_game_id: String = Catalog.GAME_ID_PULL_TAB
+var owned_upgrades: Dictionary = {}
+var double_stamp_charges: int = 0
+var near_miss_tape_charges: int = 0
+var loss_streak: int = 0
+var is_vault_open: bool = false
+var last_cashout_bonus: int = 0
+var last_cashout_dice_result: Dictionary = {}
+var last_bill_bonus_credit: int = 0
+var vault_shop_slots: Array[String] = []
+var shop_refresh_count: int = 0
+
+## 随机数发生器（支持测试覆盖概率判定）
+var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+var _speed_cutter_crit_roll_override: float = -1.0
+var _near_miss_tape_roll_override: float = -1.0
+var _cashout_dice_roll_override: float = -1.0
+
 
 func _ready() -> void:
+	rng.randomize()
 	EventBus.station_changed.connect(_on_station_changed)
+	EventBus.vault_shop_toggled.connect(_on_vault_shop_toggled)
 	var master_idx: int = AudioServer.get_bus_index("Master")
 	if master_idx >= 0:
 		AudioServer.set_bus_mute(master_idx, is_muted)
+	shop_refresh_count = 0
+	roll_vault_shop_slots(false)
+
+
+func set_speed_cutter_crit_roll_override(roll_value: float) -> void:
+	_speed_cutter_crit_roll_override = roll_value
+
+
+func set_near_miss_tape_roll_override(roll_value: float) -> void:
+	_near_miss_tape_roll_override = roll_value
+
+
+func set_cashout_dice_roll_override(roll_value: float) -> void:
+	_cashout_dice_roll_override = roll_value
+
+
+func _roll_unit_float() -> float:
+	if _speed_cutter_crit_roll_override >= 0.0:
+		return _speed_cutter_crit_roll_override
+	return rng.randf()
+
+
+func _roll_near_miss_tape() -> float:
+	if _near_miss_tape_roll_override >= 0.0:
+		return _near_miss_tape_roll_override
+	return rng.randf()
+
+
+func _roll_cashout_dice() -> float:
+	if _cashout_dice_roll_override >= 0.0:
+		return _cashout_dice_roll_override
+	return rng.randf()
 
 
 func _on_station_changed(station_name: String) -> void:
 	current_station = station_name
+
+
+func _on_vault_shop_toggled(is_open: bool) -> void:
+	is_vault_open = is_open
 
 
 func add_cash(amount: int) -> void:
@@ -39,12 +98,24 @@ func add_cash(amount: int) -> void:
 
 
 func insert_bill(amount: int) -> bool:
+	last_bill_bonus_credit = 0
 	if amount <= 0 or cash < amount:
 		return false
 	cash -= amount
-	machine_credit += amount
+	var bonus_credit: int = 0
+	if amount >= Catalog.HIGH_BILL_BONUS_THRESHOLD and has_upgrade(Catalog.ID_HIGH_BILL_MODULE):
+		bonus_credit = Catalog.HIGH_BILL_BONUS_CREDIT
+	last_bill_bonus_credit = bonus_credit
+	var total_added: int = amount + bonus_credit
+	machine_credit += total_added
 	EventBus.money_changed.emit(cash, -amount)
 	EventBus.machine_credit_changed.emit(machine_credit)
+	if bonus_credit > 0:
+		EventBus.sfx_requested.emit("high_bill_bonus", 1.0)
+		EventBus.toast_requested.emit(
+			"黑市验钞改机生效！投入 $%d → 到账 $%d（赠 +$%d）" % [amount, total_added, bonus_credit],
+			"win"
+		)
 	return true
 
 
@@ -79,24 +150,433 @@ func register_finished_ticket(ticket: TicketData) -> void:
 		return
 	ticket.is_registered = true
 	tickets_opened_count += 1
-	if ticket.recalculate_total_payout() > 0:
+
+	var base_payout: int = ticket.get_base_payout()
+	ticket.is_near_miss_patched = false
+	ticket.near_miss_tape_payout = 0
+	ticket.is_precision_cut = false
+	ticket.cold_streak_stacks = 0
+	ticket.cold_streak_multiplier = 1.0
+	ticket.payout_multiplier = 1
+	ticket.recalculate_total_payout()
+
+	# 1-2) 老千补丁胶带：基础奖金为 0 且存在听牌窗口且有充能 -> 自动消耗 1 次改命
+	var tape_triggered: bool = false
+	if base_payout == 0 and ticket.has_near_miss() and near_miss_tape_charges > 0:
+		near_miss_tape_charges -= 1
+		tape_triggered = true
+		var tape_crit: bool = _roll_near_miss_tape() < Catalog.NEAR_MISS_TAPE_CRIT_CHANCE
+		var patched_payout: int = (
+			Catalog.NEAR_MISS_TAPE_CRIT_PAYOUT if tape_crit else Catalog.NEAR_MISS_TAPE_BASE_PAYOUT
+		)
+		ticket.is_near_miss_patched = true
+		ticket.near_miss_tape_payout = patched_payout
+		ticket.recalculate_total_payout()
+		EventBus.upgrade_state_changed.emit(Catalog.ID_NEAR_MISS_TAPE, near_miss_tape_charges)
+		EventBus.sfx_requested.emit("tape_patch", 1.12 if tape_crit else randf_range(0.96, 1.04))
+		if tape_crit:
+			EventBus.toast_requested.emit(
+				"补丁胶带以假乱真！听牌大暴击 $%d（剩余 %d 次）" % [patched_payout, near_miss_tape_charges],
+				"jackpot"
+			)
+		else:
+			EventBus.toast_requested.emit(
+				"老千补丁胶带生效！听牌贴出 $%d 安慰奖（剩余 %d 次）" % [patched_payout, near_miss_tape_charges],
+				"win"
+			)
+
+	# 3) 镀金拆票刀：奖金 > 0 且 <= 25 -> 35% 概率精密切割暴击（ceili(payout * 1.5)）
+	var crit_triggered: bool = false
+	var current_payout: int = ticket.total_payout
+	if (
+		current_payout > 0
+		and current_payout <= Catalog.SPEED_CUTTER_CRIT_MAX_PAYOUT
+		and has_upgrade(Catalog.ID_SPEED_CUTTER)
+		and _roll_unit_float() < Catalog.SPEED_CUTTER_CRIT_CHANCE
+	):
+		crit_triggered = true
+		ticket.is_precision_cut = true
+		ticket.precision_cut_multiplier = Catalog.SPEED_CUTTER_CRIT_MULTIPLIER
+		ticket.recalculate_total_payout()
+		EventBus.sfx_requested.emit("precision_cut", randf_range(0.98, 1.05))
+		EventBus.toast_requested.emit(
+			"金刃精密切割！小奖暴击 → $%d" % ticket.total_payout,
+			"win"
+		)
+
+	# 4) 中奖票结算：连黑保底 -> 清零 loss_streak -> 双倍印章
+	if ticket.total_payout > 0:
+		var prev_streak: int = loss_streak
+		if has_upgrade(Catalog.ID_COLD_STREAK_POLICY):
+			var stacks: int = Catalog.get_cold_streak_stacks(loss_streak)
+			if stacks > 0:
+				ticket.cold_streak_stacks = stacks
+				ticket.cold_streak_multiplier = Catalog.get_cold_streak_multiplier(loss_streak)
+				ticket.recalculate_total_payout()
+				EventBus.sfx_requested.emit("insurance_claim", randf_range(0.98, 1.05))
+				EventBus.toast_requested.emit(
+					"连黑保底理赔！%d 层怨气 → 奖金 +%d%% → $%d" % [stacks, stacks * 10, ticket.total_payout],
+					"jackpot" if stacks >= 5 else "win"
+				)
+
+		if prev_streak != 0:
+			loss_streak = 0
+			EventBus.loss_streak_changed.emit(loss_streak)
+
+		if double_stamp_charges > 0:
+			double_stamp_charges -= 1
+			ticket.payout_multiplier = 2
+			ticket.recalculate_total_payout()
+			EventBus.upgrade_state_changed.emit(Catalog.ID_DOUBLE_STAMP, double_stamp_charges)
+			if crit_triggered or ticket.cold_streak_stacks > 0 or tape_triggered:
+				EventBus.toast_requested.emit(
+					"狂热双倍印章叠加暴击！总奖金 ×2 → $%d（剩余 %d 次）" % [ticket.total_payout, double_stamp_charges],
+					"jackpot"
+				)
+			else:
+				EventBus.toast_requested.emit(
+					"狂热双倍印章生效！奖金 ×2 → $%d（剩余 %d 次）" % [ticket.total_payout, double_stamp_charges],
+					"jackpot"
+				)
+
 		pending_win_tickets.append(ticket)
+	else:
+		# 5) 最终奖金 == 0：连黑计数递增（不消耗双倍印章）
+		loss_streak += 1
+		EventBus.loss_streak_changed.emit(loss_streak)
+
 	EventBus.ticket_finished.emit(ticket)
 
 
+func get_vip_cashout_bonus(base_total: int) -> int:
+	if base_total < Catalog.VIP_CASHOUT_THRESHOLD:
+		return 0
+	if not has_upgrade(Catalog.ID_VIP_CASHOUT_CARD):
+		return 0
+	return ceili(float(base_total) * Catalog.VIP_CASHOUT_BONUS_RATE)
+
+
 func cash_out_all() -> int:
+	last_cashout_bonus = 0
+	last_cashout_dice_result = {}
 	if pending_win_tickets.is_empty():
 		return 0
-	var total_amount: int = 0
+	var base_total: int = 0
 	var ticket_count: int = pending_win_tickets.size()
 	for ticket: TicketData in pending_win_tickets:
-		total_amount += ticket.total_payout
+		base_total += ticket.total_payout
 	pending_win_tickets.clear()
+	var bonus: int = get_vip_cashout_bonus(base_total)
+	last_cashout_bonus = bonus
+	var total_amount: int = base_total + bonus
 	if total_amount > 0:
 		total_won += total_amount
 		add_cash(total_amount)
 	EventBus.winning_tickets_cashed.emit(total_amount, ticket_count)
 	return total_amount
+
+
+func cash_out_with_dice() -> Dictionary:
+	last_cashout_bonus = 0
+	last_cashout_dice_result = {}
+	if pending_win_tickets.is_empty() or not has_upgrade(Catalog.ID_CASHOUT_DICE):
+		return {
+			"ok": false,
+			"won": false,
+			"ticket_count": 0,
+			"base_total": 0,
+			"vip_bonus": 0,
+			"subtotal": 0,
+			"final_amount": 0,
+		}
+	var base_total: int = 0
+	var ticket_count: int = pending_win_tickets.size()
+	for ticket: TicketData in pending_win_tickets:
+		base_total += ticket.total_payout
+	pending_win_tickets.clear()
+	var vip_bonus: int = get_vip_cashout_bonus(base_total)
+	last_cashout_bonus = vip_bonus
+	var subtotal: int = base_total + vip_bonus
+	var won: bool = _roll_cashout_dice() < Catalog.CASHOUT_DICE_WIN_CHANCE
+	var final_amount: int = (
+		subtotal * 2 if won else ceili(float(subtotal) * Catalog.CASHOUT_DICE_LOSE_MULTIPLIER)
+	)
+	if final_amount > 0:
+		total_won += final_amount
+		add_cash(final_amount)
+	var result: Dictionary = {
+		"ok": true,
+		"won": won,
+		"ticket_count": ticket_count,
+		"base_total": base_total,
+		"vip_bonus": vip_bonus,
+		"subtotal": subtotal,
+		"final_amount": final_amount,
+	}
+	last_cashout_dice_result = result
+	EventBus.winning_tickets_cashed.emit(final_amount, ticket_count)
+	if won:
+		EventBus.sfx_requested.emit("dice_win", randf_range(0.98, 1.05))
+		if vip_bonus > 0:
+			EventBus.toast_requested.emit(
+				"黑市翻倍骰大胜！($%d +$%d VIP) ×2 → 狂收 +$%d！" % [base_total, vip_bonus, final_amount],
+				"jackpot"
+			)
+		else:
+			EventBus.toast_requested.emit(
+				"黑市翻倍骰大胜！$%d ×2 → 狂收 +$%d！" % [subtotal, final_amount],
+				"jackpot"
+			)
+	else:
+		EventBus.sfx_requested.emit("dice_lose", randf_range(0.96, 1.04))
+		EventBus.toast_requested.emit(
+			"翻倍骰失手！$%d 保底收回 ×0.5 → +$%d" % [subtotal, final_amount],
+			"meme"
+		)
+	return result
+
+
+func get_lucky_magnet_advantage_chance() -> float:
+	return Catalog.get_lucky_magnet_chance(get_upgrade_level(Catalog.ID_LUCKY_MAGNET))
+
+
+func get_cold_streak_stacks() -> int:
+	return Catalog.get_cold_streak_stacks(loss_streak)
+
+
+func get_upgrade_level(item_id: String) -> int:
+	if item_id == Catalog.ID_DOUBLE_STAMP:
+		return double_stamp_charges
+	if item_id == Catalog.ID_NEAR_MISS_TAPE:
+		return near_miss_tape_charges
+	return int(owned_upgrades.get(item_id, 0))
+
+
+func has_upgrade(item_id: String) -> bool:
+	return get_upgrade_level(item_id) > 0
+
+
+func get_shop_item_price(item_id: String) -> int:
+	var item: Catalog.ShopItemData = Catalog.get_item(item_id)
+	if item == null:
+		return -1
+	return item.get_price_for_level(get_upgrade_level(item_id))
+
+
+func is_shop_item_maxed(item_id: String) -> bool:
+	var item: Catalog.ShopItemData = Catalog.get_item(item_id)
+	if item == null:
+		return true
+	return item.is_maxed(get_upgrade_level(item_id))
+
+
+func can_purchase_shop_item(item_id: String) -> bool:
+	var item: Catalog.ShopItemData = Catalog.get_item(item_id)
+	if item == null or is_shop_item_maxed(item_id):
+		return false
+	var cost: int = get_shop_item_price(item_id)
+	return cost > 0 and cash >= cost
+
+
+func purchase_shop_item(item_id: String) -> bool:
+	var item: Catalog.ShopItemData = Catalog.get_item(item_id)
+	if item == null:
+		return false
+	var current_val: int = get_upgrade_level(item_id)
+	if item.is_maxed(current_val):
+		return false
+	var cost: int = item.get_price_for_level(current_val)
+	if cost <= 0 or cash < cost:
+		return false
+
+	cash -= cost
+	total_spent += cost
+
+	var new_value: int = 0
+	if item.item_type == Catalog.TYPE_CONSUMABLE:
+		if item_id == Catalog.ID_DOUBLE_STAMP:
+			double_stamp_charges += maxi(1, item.charge_grant)
+			new_value = double_stamp_charges
+		elif item_id == Catalog.ID_NEAR_MISS_TAPE:
+			near_miss_tape_charges += maxi(1, item.charge_grant)
+			new_value = near_miss_tape_charges
+		else:
+			new_value = current_val + maxi(1, item.charge_grant)
+			owned_upgrades[item_id] = new_value
+	else:
+		new_value = current_val + 1
+		owned_upgrades[item_id] = new_value
+		if item_id == Catalog.ID_PITY_BOWL_UPGRADE:
+			var spec: Dictionary = Catalog.get_pity_bowl_spec(new_value)
+			pity_tickets_required = int(spec.get("tickets_required", PITY_TICKETS_REQUIRED))
+
+	EventBus.money_changed.emit(cash, -cost)
+	EventBus.shop_item_purchased.emit(item_id, new_value, cost)
+	EventBus.upgrade_state_changed.emit(item_id, new_value)
+	return true
+
+
+func set_active_game(game_id: String) -> void:
+	var normalized: String = game_id.strip_edges()
+	if normalized.is_empty():
+		normalized = Catalog.GAME_ID_PULL_TAB
+	if active_game_id == normalized:
+		return
+	active_game_id = normalized
+	EventBus.active_game_changed.emit(active_game_id)
+	roll_vault_shop_slots(false)
+
+
+func get_shop_refresh_cost() -> int:
+	return mini(
+		Catalog.SHOP_REFRESH_MAX_COST,
+		Catalog.SHOP_REFRESH_BASE_COST + shop_refresh_count * Catalog.SHOP_REFRESH_STEP_COST
+	)
+
+
+func get_available_global_shop_candidates() -> Array[String]:
+	var candidates: Array[String] = []
+	for item: Catalog.ShopItemData in Catalog.get_global_items():
+		if not is_shop_item_maxed(item.item_id):
+			candidates.append(item.item_id)
+	return candidates
+
+
+func get_available_game_shop_candidates(game_id: String = "") -> Array[String]:
+	var target_game_id: String = active_game_id if game_id.is_empty() else game_id
+	var candidates: Array[String] = []
+	for item: Catalog.ShopItemData in Catalog.get_game_specific_items(target_game_id):
+		if not is_shop_item_maxed(item.item_id):
+			candidates.append(item.item_id)
+	return candidates
+
+
+func get_available_shop_candidates() -> Array[String]:
+	var candidates: Array[String] = get_available_global_shop_candidates()
+	candidates.append_array(get_available_game_shop_candidates(active_game_id))
+	return candidates
+
+
+func can_refresh_vault_shop() -> bool:
+	var cost: int = get_shop_refresh_cost()
+	return cash >= cost and not get_available_shop_candidates().is_empty()
+
+
+func _shuffle_strings(arr: Array[String]) -> void:
+	for i: int in range(arr.size() - 1, 0, -1):
+		var j: int = rng.randi_range(0, i)
+		var tmp: String = arr[i]
+		arr[i] = arr[j]
+		arr[j] = tmp
+
+
+func _roll_row_slots(
+	candidates: Array[String],
+	prev_row: Array[String],
+	slot_count: int,
+	prefer_different: bool
+) -> Array[String]:
+	var pool: Array[String] = candidates.duplicate()
+	var chosen: Array[String] = []
+
+	if pool.size() > slot_count and prefer_different:
+		var prev_set: Dictionary = {}
+		for sid: String in prev_row:
+			if not sid.is_empty():
+				prev_set[sid] = true
+		var fresh: Array[String] = []
+		var repeated: Array[String] = []
+		for cid: String in pool:
+			if prev_set.has(cid):
+				repeated.append(cid)
+			else:
+				fresh.append(cid)
+		_shuffle_strings(fresh)
+		_shuffle_strings(repeated)
+		for cid: String in fresh:
+			if chosen.size() >= slot_count:
+				break
+			chosen.append(cid)
+		for cid: String in repeated:
+			if chosen.size() >= slot_count:
+				break
+			chosen.append(cid)
+		_shuffle_strings(chosen)
+	else:
+		_shuffle_strings(pool)
+		if prefer_different and pool.size() > 1:
+			var same_order: bool = true
+			for i: int in range(pool.size()):
+				if i >= prev_row.size() or prev_row[i] != pool[i]:
+					same_order = false
+					break
+			if same_order:
+				var first_id: String = pool[0]
+				pool.remove_at(0)
+				pool.append(first_id)
+		var take_count: int = mini(slot_count, pool.size())
+		for i: int in range(take_count):
+			chosen.append(pool[i])
+
+	var row: Array[String] = []
+	for i: int in range(slot_count):
+		if i < chosen.size():
+			row.append(chosen[i])
+		else:
+			row.append("")
+	return row
+
+
+func roll_vault_shop_slots(prefer_different: bool = false) -> void:
+	var prev_top: Array[String] = []
+	for i: int in range(Catalog.SHOP_TOP_SLOT_COUNT):
+		prev_top.append(vault_shop_slots[i] if i < vault_shop_slots.size() else "")
+	var prev_bottom: Array[String] = []
+	for i: int in range(Catalog.SHOP_BOTTOM_SLOT_COUNT):
+		var idx: int = Catalog.SHOP_TOP_SLOT_COUNT + i
+		prev_bottom.append(vault_shop_slots[idx] if idx < vault_shop_slots.size() else "")
+
+	var top_row: Array[String] = _roll_row_slots(
+		get_available_global_shop_candidates(),
+		prev_top,
+		Catalog.SHOP_TOP_SLOT_COUNT,
+		prefer_different
+	)
+	var bottom_row: Array[String] = _roll_row_slots(
+		get_available_game_shop_candidates(active_game_id),
+		prev_bottom,
+		Catalog.SHOP_BOTTOM_SLOT_COUNT,
+		prefer_different
+	)
+
+	vault_shop_slots.clear()
+	vault_shop_slots.append_array(top_row)
+	vault_shop_slots.append_array(bottom_row)
+	EventBus.vault_shop_slots_changed.emit(vault_shop_slots.duplicate(), get_shop_refresh_cost())
+
+
+func refresh_vault_shop() -> bool:
+	var candidates: Array[String] = get_available_shop_candidates()
+	if candidates.is_empty():
+		return false
+	var cost: int = get_shop_refresh_cost()
+	if cost < 0 or cash < cost:
+		return false
+	cash -= cost
+	total_spent += cost
+	shop_refresh_count += 1
+	EventBus.money_changed.emit(cash, -cost)
+	roll_vault_shop_slots(true)
+	return true
+
+
+func pay_force_reload(cost: int = Catalog.FORCE_RELOAD_COST) -> bool:
+	if cost <= 0 or cash < cost:
+		return false
+	cash -= cost
+	total_spent += cost
+	EventBus.money_changed.emit(cash, -cost)
+	return true
 
 
 func claim_bailout(amount: int = 20) -> void:
@@ -188,10 +668,30 @@ func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
 	has_active_ticket = false
 	is_dispensing = false
 	trash_count = 0
+	pity_tickets_required = PITY_TICKETS_REQUIRED
 	table_state.clear()
+	active_game_id = Catalog.GAME_ID_PULL_TAB
+	owned_upgrades.clear()
+	double_stamp_charges = 0
+	near_miss_tape_charges = 0
+	loss_streak = 0
+	is_vault_open = false
+	last_cashout_bonus = 0
+	last_cashout_dice_result.clear()
+	last_bill_bonus_credit = 0
+	shop_refresh_count = 0
+	_speed_cutter_crit_roll_override = -1.0
+	_near_miss_tape_roll_override = -1.0
+	_cashout_dice_roll_override = -1.0
 	current_station = "machine"
 
 	EventBus.game_reset.emit()
+	EventBus.vault_shop_toggled.emit(false)
+	for item: Catalog.ShopItemData in Catalog.get_all_items():
+		EventBus.upgrade_state_changed.emit(item.item_id, 0)
+	EventBus.loss_streak_changed.emit(0)
+	EventBus.active_game_changed.emit(active_game_id)
+	roll_vault_shop_slots(false)
 	EventBus.active_ticket_changed.emit(false)
 	EventBus.machine_dispensing_changed.emit(false)
 	EventBus.trash_count_changed.emit(0)

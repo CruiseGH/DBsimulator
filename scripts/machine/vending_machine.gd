@@ -5,7 +5,10 @@ const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
+const Catalog = preload("res://scripts/core/shop_catalog.gd")
+const Props = preload("res://scripts/scene/shop_prop_builder.gd")
 const BILL_VALUES: Array[int] = [10, 20, 50]
+const BILL_VALUES_UPGRADED: Array[int] = [10, 20, 50, 100]
 const SELECT_PITCHES: Array[float] = [0.94, 1.0, 1.08]
 const BUTTON_PRESS_TIME: float = 0.045
 const FEED_INTERVAL: float = 0.06
@@ -74,6 +77,21 @@ var _cap_base_glow: Dictionary = {}
 var _cap_hover_glow: Dictionary = {}
 var _cap_glow_tweens: Dictionary = {}
 var _cap_push_tweens: Dictionary = {}
+var _sample_holders: Array[Node3D] = []
+var _reload_cover: Node3D
+var _reload_caption: Label3D
+var _scanner_roots: Array[Node3D] = []
+var _scanner_labels: Array[Label3D] = []
+var _scanner_led_mats: Array[StandardMaterial3D] = []
+var _force_reload_root: Node3D
+var _bill_buttons_default: Node3D
+var _bill_buttons_upgraded: Node3D
+var _high_bill_led_mat: StandardMaterial3D
+var _high_bill_led_halo: MeshInstance3D
+var _high_bill_led_tween: Tween
+var _magnet_root: Node3D
+var _magnet_lv1: Node3D
+var _magnet_lv2: Node3D
 
 
 func _ready() -> void:
@@ -117,13 +135,17 @@ func _ready() -> void:
 		_build_column(i, _themes[i])
 	_build_controls()
 	_build_chute()
+	_build_lucky_magnet_mount()
 	_batch_static_parts(self)
 	_select(0)
 	_update_cash(GameState.cash, 0)
 	_update_credit(GameState.machine_credit)
+	_sync_machine_upgrades()
 	EventBus.machine_credit_changed.connect(_update_credit)
 	EventBus.money_changed.connect(_update_cash)
 	EventBus.station_changed.connect(_change_station)
+	EventBus.upgrade_state_changed.connect(_on_upgrade_state_changed)
+	EventBus.force_reload_column_requested.connect(_on_force_reload_column_requested)
 	EventBus.game_reset.connect(_on_game_reset)
 
 
@@ -338,27 +360,33 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 		holder_w = 0.326
 		holder_h = 0.346
 
-	_box(column, Vector3(0, 1.448, 0.066), Vector3(holder_w, holder_h, 0.012), _rail, 0.004)
-	_box(column, Vector3(0, 1.448, 0.070), Vector3(card_w + 0.008, card_h + 0.006, 0.006), _ink, 0.002)
-	_mesh(column, Vector3(0, 1.448, 0.075), _geo.quad(Vector2(card_w, card_h)), poster)
+	# Scale around the top rail when the diagnostic unit is installed.
+	var holder: Node3D = Node3D.new()
+	holder.name = "SampleHolder"
+	holder.position.y = 1.627
+	column.add_child(holder)
+	_sample_holders.append(holder)
+	_box(holder, Vector3(0, -0.179, 0.066), Vector3(holder_w, holder_h, 0.012), _rail, 0.004)
+	_box(holder, Vector3(0, -0.179, 0.070), Vector3(card_w + 0.008, card_h + 0.006, 0.006), _ink, 0.002)
+	_mesh(holder, Vector3(0, -0.179, 0.075), _geo.quad(Vector2(card_w, card_h)), poster)
 	if not is_printed:
-		var title: Label3D = _label(column, Vector3(0, 1.560, 0.079), theme.display_name, 0.052)
+		var title: Label3D = _label(holder, Vector3(0, -0.067, 0.079), theme.display_name, 0.052)
 		title.outline_size = 12
 		title.outline_modulate = Color("291632")
 	# 透明插袋折边与微反光亚克力护膜
-	var pouch_cover: MeshInstance3D = _mesh(column, Vector3(0, 1.448, 0.0772), _geo.quad(Vector2(card_w + 0.008, card_h + 0.008)), _pouch_glass)
+	var pouch_cover: MeshInstance3D = _mesh(holder, Vector3(0, -0.179, 0.0772), _geo.quad(Vector2(card_w + 0.008, card_h + 0.008)), _pouch_glass)
 	pouch_cover.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for side: int in [-1, 1]:
 		# 左右折边压条与金属定位卡扣
-		_box(column, Vector3(side * (card_w * 0.5 + 0.007), 1.448, 0.075), Vector3(0.006, card_h + 0.008, 0.008), _chrome, 0.002)
-		_box(column, Vector3(side * (card_w * 0.5 + 0.009), 1.592, 0.077), Vector3(0.014, 0.018, 0.007), _steel, 0.002)
-		_box(column, Vector3(side * (card_w * 0.5 + 0.009), 1.304, 0.077), Vector3(0.014, 0.018, 0.007), _steel, 0.002)
+		_box(holder, Vector3(side * (card_w * 0.5 + 0.007), -0.179, 0.075), Vector3(0.006, card_h + 0.008, 0.008), _chrome, 0.002)
+		_box(holder, Vector3(side * (card_w * 0.5 + 0.009), -0.035, 0.077), Vector3(0.014, 0.018, 0.007), _steel, 0.002)
+		_box(holder, Vector3(side * (card_w * 0.5 + 0.009), -0.323, 0.077), Vector3(0.014, 0.018, 0.007), _steel, 0.002)
 		# 顶部左右折唇（中间留出取卡拇指豁口）
 		var lip_w: float = card_w * 0.34
-		_box(column, Vector3(side * (card_w * 0.5 - lip_w * 0.5), 1.448 + card_h * 0.5 + 0.004, 0.076),
+		_box(holder, Vector3(side * (card_w * 0.5 - lip_w * 0.5), -0.179 + card_h * 0.5 + 0.004, 0.076),
 				Vector3(lip_w, 0.007, 0.007), _chrome, 0.002)
 	# 底部承卡折边托槽
-	_box(column, Vector3(0, 1.448 - card_h * 0.5 - 0.006, 0.076), Vector3(holder_w + 0.004, 0.010, 0.012), _chrome, 0.003)
+	_box(holder, Vector3(0, -0.179 - card_h * 0.5 - 0.006, 0.076), Vector3(holder_w + 0.004, 0.010, 0.012), _chrome, 0.003)
 
 	# 透明竖向票仓：下方堆叠彩票，随出票逐张下降（Karrots 每次装填 200 张一摞，从母池分批补仓）。
 	var mag_cap: int = KARROTS_MAGAZINE_SIZE if theme.total_tickets > 350 else theme.total_tickets
@@ -379,6 +407,31 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 
 	_button(column, "Select", Vector2(0.0, 0.900), Vector2(0.284, 0.056),
 			"COLUMN %d" % (index + 1), 0.033, _select.bind(index, true), false, 0.064)
+
+	# 黑市票仓扫描仪外挂读数条（购买 deal_scanner 后显示）
+	var scanner_root: Node3D = Node3D.new()
+	scanner_root.name = "ScannerOverlay"
+	scanner_root.position = Vector3(0.0, 1.290, 0.086)
+	scanner_root.visible = false
+	column.add_child(scanner_root)
+	_box(scanner_root, Vector3.ZERO, Vector3(0.364, 0.044, 0.017), _polymer, 0.005)
+	_mesh(scanner_root, Vector3(0, 0, 0.009), _geo.rounded_bezel_frame(
+		Vector2(0.342, 0.041), Vector2(0.328, 0.032), 0.008, 0.006, 0.003, 0.0015), _bezel_metal)
+	_box(scanner_root, Vector3(0, 0, 0.008), Vector3(0.330, 0.033, 0.003), _ink, 0.001)
+	for side: int in [-1, 1]:
+		_box(scanner_root, Vector3(side * 0.178, -0.003, 0), Vector3(0.016, 0.049, 0.027), _chrome, 0.003)
+		_box(scanner_root, Vector3(side * 0.149, -0.023, -0.007), Vector3(0.071, 0.008, 0.012), _steel, 0.002)
+		_screw_cross(scanner_root, Vector3(side * 0.178, 0, 0.014), 0.004)
+	var led_mat: StandardMaterial3D = _material(MINT, 1.45)
+	_rod(scanner_root, Vector3(-0.146, 0, 0.009), Vector3(-0.146, 0, 0.012), 0.009, _gold)
+	_mesh(scanner_root, Vector3(-0.146, 0, 0.012), _geo.dome(0.006, 0.005), led_mat).rotation.x = PI * 0.5
+	var scan_lbl: Label3D = _label(scanner_root, Vector3(0.010, 0, 0.011), "", 0.026, MINT)
+	scan_lbl.outline_size = 6
+	scan_lbl.outline_modulate = Color("#061014")
+	_scanner_roots.append(scanner_root)
+	_scanner_labels.append(scan_lbl)
+	_scanner_led_mats.append(led_mat)
+	_refresh_scanner_display(index)
 
 
 func _build_column_magazine(column: Node3D, index: int, theme: TicketThemeData) -> void:
@@ -466,9 +519,36 @@ func _build_controls() -> void:
 		for sy: float in [0.464, 0.786]:
 			_screw_cross(self, Vector3(sx, sy, 0.057), 0.0048)
 
-	_button(self, "BuyOne", Vector2(-0.483, 0.594), Vector2(0.214, 0.164), "BUY 1", 0.052, _buy.bind(false), false, 0.056)
-	_button(self, "PlayAll", Vector2(-0.115, 0.594), Vector2(0.410, 0.164), "PLAY ALL", 0.070, _buy.bind(true), false, 0.056)
-	_halo(Vector3(-0.115, 0.594, 0.0725), Vector2(0.62, 0.30), Color("ff1a2c"))
+	_button(self, "BuyOne", Vector2(-0.483, 0.625), Vector2(0.214, 0.132), "BUY 1", 0.052, _buy.bind(false), false, 0.056)
+	_button(self, "PlayAll", Vector2(-0.115, 0.625), Vector2(0.410, 0.132), "PLAY ALL", 0.070, _buy.bind(true), false, 0.056)
+	_halo(Vector3(-0.115, 0.625, 0.0725), Vector2(0.58, 0.218), Color("ff1a2c"))
+
+	# 票仓扫描仪解锁：花 $5 强制换新盒快捷按钮（平时隐藏）
+	_reload_cover = Node3D.new()
+	_reload_cover.name = "ReloadBlankingPlate"
+	add_child(_reload_cover)
+	_box(_reload_cover, Vector3(-0.25, 0.492, 0.057), Vector3(0.720, 0.056, 0.008), _steel, 0.004)
+	for sx: float in [-0.593, 0.093]:
+		_screw_cross(_reload_cover, Vector3(sx, 0.492, 0.061), 0.004)
+	_force_reload_root = Node3D.new()
+	_force_reload_root.name = "ForceReloadControl"
+	_force_reload_root.visible = false
+	add_child(_force_reload_root)
+	for sx: float in [-0.520, 0.020]:
+		_box(_force_reload_root, Vector3(sx, 0.492, 0.057), Vector3(0.150, 0.054, 0.008), _steel, 0.004)
+		for i: int in range(-3, 4):
+			_box(_force_reload_root, Vector3(sx + i * 0.016, 0.492, 0.061), Vector3(0.006, 0.027, 0.002), _ink, 0.001).rotation.z = -0.28
+	_button(
+		_force_reload_root,
+		"ForceReload",
+		Vector2(-0.250, 0.492),
+		Vector2(0.340, 0.038),
+		"换新盒 $%d" % Catalog.FORCE_RELOAD_COST,
+		0.028,
+		_request_force_reload,
+		true,
+		0.058
+	)
 
 	# 右侧纸币校验器面板（MEI / ICT 商业样式：磨砂工程塑料进钞导槽 + 防钓鱼挡舌 + 发光导引箭头 + 面额铭条 + 状态 LED）
 	_box(self, Vector3(0.404, 0.625, 0.019), Vector3(0.478, 0.364, 0.078), _steel, 0.018)
@@ -487,17 +567,40 @@ func _build_controls() -> void:
 
 	# 一体化商业纸币校验器模块（紧凑收束、上下留足呼吸空间，严保 y = 0.625 畅通入钞通道）
 	_box(self, Vector3(0.404, 0.635, 0.063), Vector3(0.432, 0.136, 0.018), _polymer, 0.007)
-	# 顶部集成铭条 + 双枚微型状态 LED
-	_box(self, Vector3(0.382, 0.678, 0.072), Vector3(0.342, 0.034, 0.004), _ink, 0.002)
-	_box(self, Vector3(0.382, 0.695, 0.073), Vector3(0.342, 0.002, 0.002), _chrome, 0.0)
-	_label(self, Vector3(0.382, 0.678, 0.076), "INSERT BILL", 0.025, MINT)
+	# 顶部集成铭条 + 三枚微型状态 LED
+	_box(self, Vector3(0.375, 0.678, 0.072), Vector3(0.328, 0.034, 0.004), _ink, 0.002)
+	_box(self, Vector3(0.375, 0.695, 0.073), Vector3(0.328, 0.002, 0.002), _chrome, 0.0)
+	_label(self, Vector3(0.375, 0.678, 0.076), "INSERT BILL", 0.025, MINT)
 	for led_i: int in range(2):
-		var lx: float = 0.578 + led_i * 0.022
+		var lx: float = 0.558 + led_i * 0.022
 		var ly: float = 0.678
 		_rod(self, Vector3(lx, ly, 0.071), Vector3(lx, ly, 0.0755), 0.0062, _chrome)
 		var led_dome: MeshInstance3D = _mesh(self, Vector3(lx, ly, 0.0755),
 				_geo.dome(0.0040, 0.0038, 12, 4), _green_led if led_i == 0 else _amber_led)
 		led_dome.rotation.x = PI * 0.5
+
+	# 大面额验钞模块专属金色状态灯（购买 high_bill_module 后点亮）
+	_high_bill_led_mat = _material(Color("5c481c"), 0.0)
+	_rod(self, Vector3(0.602, 0.678, 0.071), Vector3(0.602, 0.678, 0.076), 0.0068, _gold)
+	var gold_led: MeshInstance3D = _mesh(self, Vector3(0.602, 0.678, 0.076),
+			_geo.dome(0.0046, 0.0044, 12, 4), _high_bill_led_mat)
+	gold_led.name = "HighBillGoldLed"
+	gold_led.rotation.x = PI * 0.5
+	var gold_ramp: Gradient = Gradient.new()
+	gold_ramp.colors = PackedColorArray([Color(Color("ffcf48"), 0.72), Color(Color("ffcf48"), 0.0)])
+	var gold_tex: GradientTexture2D = GradientTexture2D.new()
+	gold_tex.gradient = gold_ramp
+	gold_tex.fill = GradientTexture2D.FILL_RADIAL
+	gold_tex.fill_from = Vector2(0.5, 0.5)
+	gold_tex.fill_to = Vector2(1.0, 0.5)
+	var gold_halo_mat: StandardMaterial3D = _material(Color.WHITE)
+	gold_halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	gold_halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	gold_halo_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	gold_halo_mat.albedo_texture = gold_tex
+	_high_bill_led_halo = _mesh(self, Vector3(0.602, 0.678, 0.083), _geo.quad(Vector2(0.036, 0.036)), gold_halo_mat)
+	_high_bill_led_halo.name = "HighBillGoldHalo"
+	_high_bill_led_halo.visible = false
 
 	# 紧凑内嵌倒角漏斗进钞框（无厚重下垂黑杠，彻底释放与下方 $10/$20/$50 的视觉间距）
 	_mesh(self, Vector3(0.404, 0.614, 0.078),
@@ -541,10 +644,24 @@ func _build_controls() -> void:
 		guide_tick.rotation.x = 0.24
 
 	_pickable(slot, "BillSlot", Vector2(0.40, 0.115), _insert.bind(10), 0.008)
+
+	_bill_buttons_default = Node3D.new()
+	_bill_buttons_default.name = "BillButtonsDefault"
+	add_child(_bill_buttons_default)
 	for i: int in range(BILL_VALUES.size()):
 		var value: int = BILL_VALUES[i]
-		_button(self, "Bill%d" % value, Vector2(0.404 + (i - 1) * 0.144, 0.511),
+		_button(_bill_buttons_default, "Bill%d" % value, Vector2(0.404 + (i - 1) * 0.144, 0.511),
 				Vector2(0.108, 0.052), "$%d" % value, 0.036, _insert.bind(value), true, 0.058)
+
+	_bill_buttons_upgraded = Node3D.new()
+	_bill_buttons_upgraded.name = "BillButtonsUpgraded"
+	_bill_buttons_upgraded.visible = false
+	add_child(_bill_buttons_upgraded)
+	for i: int in range(BILL_VALUES_UPGRADED.size()):
+		var value: int = BILL_VALUES_UPGRADED[i]
+		var bx: float = 0.404 + (float(i) - 1.5) * 0.108
+		_button(_bill_buttons_upgraded, "BillUp%d" % value, Vector2(bx, 0.511),
+				Vector2(0.076, 0.052), "$%d" % value, 0.024 if value >= 100 else 0.030, _insert.bind(value), true, 0.058)
 
 
 func _build_chute() -> void:
@@ -629,15 +746,41 @@ func _build_chute() -> void:
 	_chute_pickup.input_event.connect(_press_chute)
 
 
+func _build_lucky_magnet_mount() -> void:
+	# 挂载于售货机右侧立柱外缘安全空位（x = 0.722, y = 1.34），完全避让票仓视窗、按钮与门锁。
+	_magnet_root = Node3D.new()
+	_magnet_root.name = "LuckyMagnetMount"
+	_magnet_root.position = Vector3(0.724, 1.345, 0.014)
+	_magnet_root.rotation = Vector3(0.0, -0.18, -PI * 0.5)
+	_magnet_root.visible = false
+	add_child(_magnet_root)
+
+	var props: Props = Props.new()
+	_magnet_lv1 = Node3D.new()
+	_magnet_lv1.name = "MagnetLv1"
+	_magnet_lv1.visible = false
+	_magnet_root.add_child(_magnet_lv1)
+	props.build_magnet(_magnet_lv1, false, 1)
+
+	_magnet_lv2 = Node3D.new()
+	_magnet_lv2.name = "MagnetLv2"
+	_magnet_lv2.visible = false
+	_magnet_root.add_child(_magnet_lv2)
+	props.build_magnet(_magnet_lv2, false, 2)
+
+
 func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption: String,
 		height: float, action: Callable, bill: bool = false, mount_z: float = 0.056) -> void:
 	var is_large: bool = size.y >= 0.11
 	var is_hero: bool = id == "PlayAll"
+	var is_gold_bill: bool = id == "BillUp100"
 	# 严格同心圆角几何参数（小按钮使用克制圆角，避免鼓成“果冻块”）
 	var r_cap: float = 0.018 if is_large else minf(0.0085, size.y * 0.16)
 	var well_gap: float = 0.0038 if is_large else 0.0028
 	var well_wall: float = 0.0018 if is_large else 0.0014
 	var bezel_rim: float = 0.0104 if is_large else 0.0068
+	if id.begins_with("BillUp") or id == "ForceReload":
+		bezel_rim = 0.0058
 	var r_well_in: float = r_cap + well_gap
 	var r_bezel_in: float = r_well_in + well_wall
 	var r_bezel_out: float = r_bezel_in + bezel_rim
@@ -652,8 +795,8 @@ func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption
 	var bezel_front_z: float = mount_z + bezel_depth - bezel_embed
 	var bezel_inset: float = 0.0045 if is_large else 0.0030
 
-	# 1) 嵌入式圆角金属护圈（PLAY ALL 拉丝金边，其余按钮深邃暗铬/钢边，紧贴门板无悬空）
-	var bezel_mat: StandardMaterial3D = _gold if is_hero else _bezel_metal
+	# 1) 嵌入式圆角金属护圈（PLAY ALL / $100 拉丝金边，其余按钮深邃暗铬/钢边，紧贴门板无悬空）
+	var bezel_mat: StandardMaterial3D = _gold if (is_hero or is_gold_bill) else _bezel_metal
 	_mesh(parent, Vector3(center.x, center.y, bezel_center_z),
 			_geo.rounded_bezel_frame(bezel_outer, bezel_inner, bezel_depth, r_bezel_out, r_bezel_in, bezel_inset, 6),
 			bezel_mat)
@@ -676,10 +819,10 @@ func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption
 	var rest_z: float = bezel_front_z + protrusion - cap_depth * 0.5
 	var press_z: float = rest_z - press_travel
 
-	var base_col: Color = Color("127b6d") if bill else (Color("e4182e") if is_hero else Color("d8162c"))
-	var glow_col: Color = Color("22c4aa") if bill else (Color("ff3242") if is_hero else Color("ff2b3f"))
-	var base_glow: float = 0.54 if bill else (0.68 if is_hero else 0.56)
-	var hover_glow: float = 1.04 if bill else (1.22 if is_hero else 1.06)
+	var base_col: Color = Color("b67818") if is_gold_bill else (Color("127b6d") if bill else (Color("e4182e") if is_hero else Color("d8162c")))
+	var glow_col: Color = Color("ffd052") if is_gold_bill else (Color("22c4aa") if bill else (Color("ff3242") if is_hero else Color("ff2b3f")))
+	var base_glow: float = 0.72 if is_gold_bill else (0.54 if bill else (0.68 if is_hero else 0.56))
+	var hover_glow: float = 1.24 if is_gold_bill else (1.04 if bill else (1.22 if is_hero else 1.06))
 
 	var mat: StandardMaterial3D = _material(base_col, base_glow)
 	mat.emission = glow_col
@@ -704,6 +847,13 @@ func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption
 	# 内嵌丝印字标 + 表层透明圆角亚克力高光护片（字标封装于清漆反光层之下）
 	var label_z: float = cap_depth * 0.5 + dome_height + 0.0004
 	var lbl: Label3D = _label(cap, Vector3(0.0, 0.0, label_z), caption, height, Color(1.0, 0.96, 0.90, 0.94))
+	if bill:
+		lbl.position.y = 0.004
+	if id == "ForceReload":
+		_reload_caption = lbl
+	if id.begins_with("BillUp"):
+		var text_width: float = _font.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, lbl.font_size).x
+		lbl.pixel_size = minf(lbl.pixel_size, (size.x - 0.012) / text_width)
 	lbl.outline_size = 5 if is_large else 4
 	lbl.outline_modulate = Color(0.02, 0.15, 0.13, 0.78) if bill else Color(0.24, 0.02, 0.06, 0.78)
 	lbl.render_priority = 0
@@ -959,7 +1109,17 @@ func _batch_static_parts(root: Node3D) -> void:
 	var groups: Dictionary = {}
 	for child: Node in root.get_children():
 		if child is Node3D and not child is MeshInstance3D and child.get_child_count() > 0:
-			if child.name != &"StackTopCap" and not (child is Area3D):
+			var cname: StringName = child.name
+			if (
+				cname != &"StackTopCap"
+				and cname != &"ScannerOverlay"
+				and cname != &"ForceReloadControl"
+				and cname != &"ReloadBlankingPlate"
+				and cname != &"BillButtonsDefault"
+				and cname != &"BillButtonsUpgraded"
+				and cname != &"LuckyMagnetMount"
+				and not (child is Area3D)
+			):
 				_batch_static_parts(child as Node3D)
 		var part: MeshInstance3D = child as MeshInstance3D
 		if part == null or part.get_child_count() != 0:
@@ -967,7 +1127,14 @@ func _batch_static_parts(root: Node3D) -> void:
 		if _frames.has(part):
 			continue
 		var n: String = String(part.name)
-		if n == "TicketStack" or n == "CreditDigits" or n == "BillSlotRim" or n.ends_with("Cap"):
+		if (
+			n == "TicketStack"
+			or n == "CreditDigits"
+			or n == "BillSlotRim"
+			or n == "HighBillGoldLed"
+			or n == "HighBillGoldHalo"
+			or n.ends_with("Cap")
+		):
 			continue
 		var material: StandardMaterial3D = part.material_override as StandardMaterial3D
 		if material == null or material.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
@@ -1136,6 +1303,7 @@ func _change_station(station: String) -> void:
 
 func _select(index: int, play_sfx: bool = false) -> void:
 	_selected = index
+	_reload_caption.text = "换新盒 · 列%d   $%d" % [index + 1, Catalog.FORCE_RELOAD_COST]
 	for i: int in range(_frames.size()):
 		_frames[i].material_override = _active if i == index else _steel
 	if play_sfx:
@@ -1152,6 +1320,121 @@ func _set_dispensing(active: bool) -> void:
 func _show_stock(index: int, remaining_override: int = -1) -> void:
 	var shown: int = _in_current_magazine(index, _pools[index].get_remaining_count()) if remaining_override < 0 else remaining_override
 	_stocks[index].text = "余 %d 张" % shown
+	_refresh_scanner_display(index)
+
+
+func _refresh_scanner_display(index: int) -> void:
+	if index < 0 or index >= _scanner_labels.size() or index >= _pools.size():
+		return
+	var pool: DealPool = _pools[index]
+	var jackpots: int = pool.get_remaining_jackpot_count()
+	var rtp: float = pool.get_remaining_expected_rtp()
+	var lbl: Label3D = _scanner_labels[index]
+	var led_mat: StandardMaterial3D = _scanner_led_mats[index]
+	if jackpots <= 0:
+		lbl.text = "大奖:0!  RTP:%.0f%%" % rtp
+		lbl.modulate = Color("#ff4769")
+		led_mat.albedo_color = Color("#ff3355")
+		led_mat.emission = Color("#ff3355")
+		led_mat.emission_energy_multiplier = 1.9
+	else:
+		lbl.text = "大奖:%d  RTP:%.0f%%" % [jackpots, rtp]
+		var hot: bool = rtp >= 100.0
+		lbl.modulate = WARM if hot else MINT
+		led_mat.albedo_color = WARM if hot else MINT
+		led_mat.emission = WARM if hot else MINT
+		led_mat.emission_energy_multiplier = 1.65 if hot else 1.35
+
+
+func _on_upgrade_state_changed(item_id: String, _value: int) -> void:
+	if (
+		item_id == Catalog.ID_DEAL_SCANNER
+		or item_id == Catalog.ID_HIGH_BILL_MODULE
+		or item_id == Catalog.ID_LUCKY_MAGNET
+	):
+		_sync_machine_upgrades()
+
+
+func _sync_machine_upgrades() -> void:
+	var has_scanner: bool = GameState.has_upgrade(Catalog.ID_DEAL_SCANNER)
+	for i: int in range(_scanner_roots.size()):
+		_sample_holders[i].scale = Vector3(0.85, 0.85, 1.0) if has_scanner else Vector3.ONE
+		_scanner_roots[i].visible = has_scanner
+		if has_scanner:
+			_refresh_scanner_display(i)
+	_reload_cover.visible = not has_scanner
+	_set_button_group_enabled(_force_reload_root, has_scanner)
+
+	var magnet_level: int = GameState.get_upgrade_level(Catalog.ID_LUCKY_MAGNET)
+	if _magnet_root != null:
+		_magnet_root.visible = magnet_level > 0
+		if _magnet_lv1 != null:
+			_magnet_lv1.visible = magnet_level == 1
+		if _magnet_lv2 != null:
+			_magnet_lv2.visible = magnet_level >= 2
+
+	var has_high_bill: bool = GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE)
+	_set_button_group_enabled(_bill_buttons_default, not has_high_bill)
+	_set_button_group_enabled(_bill_buttons_upgraded, has_high_bill)
+	if _high_bill_led_mat != null:
+		if has_high_bill:
+			_high_bill_led_mat.albedo_color = Color("ffd559")
+			_high_bill_led_mat.emission_enabled = true
+			_high_bill_led_mat.emission = Color("ffbe3b")
+			_high_bill_led_mat.emission_energy_multiplier = 2.0
+		else:
+			_high_bill_led_mat.albedo_color = Color("3c3322")
+			_high_bill_led_mat.emission_enabled = false
+			_high_bill_led_mat.emission_energy_multiplier = 0.0
+	if _high_bill_led_halo != null:
+		_high_bill_led_halo.visible = has_high_bill
+
+
+func _set_button_group_enabled(group: Node3D, enabled: bool) -> void:
+	if group == null:
+		return
+	if not enabled and _hovered != null and group.is_ancestor_of(_hovered):
+		_leave(_hovered)
+	group.visible = enabled
+	for child: Node in group.get_children():
+		if child is Area3D:
+			(child as Area3D).input_ray_pickable = enabled
+
+
+func _request_force_reload() -> void:
+	if not _at_machine or _dispensing:
+		return
+	if not GameState.has_upgrade(Catalog.ID_DEAL_SCANNER):
+		return
+	EventBus.force_reload_column_requested.emit(_selected)
+
+
+func _on_force_reload_column_requested(column_index: int) -> void:
+	if _dispensing:
+		return
+	if column_index < 0 or column_index >= _pools.size():
+		return
+	if not GameState.has_upgrade(Catalog.ID_DEAL_SCANNER):
+		return
+	if not GameState.pay_force_reload(Catalog.FORCE_RELOAD_COST):
+		_status.text = "现金不足"
+		EventBus.toast_requested.emit("现金不足，强制换新盒需要 $%d" % Catalog.FORCE_RELOAD_COST, "normal")
+		return
+	_set_dispensing(true)
+	_leave(_hovered)
+	_leave_chute()
+	_pools[column_index].reset_box()
+	_box_numbers[column_index] += 1
+	await _play_reload_animation(column_index)
+	_set_dispensing(false)
+	_show_stock(column_index)
+	_set_stack_ratio(column_index, _magazine_ratio(column_index, _pools[column_index].get_remaining_count()), false)
+	EventBus.deal_updated.emit(
+		column_index,
+		_pools[column_index].get_remaining_count(),
+		_pools[column_index].get_remaining_jackpot_count()
+	)
+	_refresh_affordable()
 
 
 func _in_current_magazine(index: int, pool_remaining: int) -> int:
@@ -1300,6 +1583,27 @@ func _affordable_count() -> int:
 	return floori(float(GameState.machine_credit) / _themes[_selected].price)
 
 
+func _pulse_high_bill_gold_led() -> void:
+	if _high_bill_led_mat == null:
+		return
+	if _high_bill_led_tween != null and _high_bill_led_tween.is_valid():
+		_high_bill_led_tween.kill()
+	_high_bill_led_mat.emission_enabled = true
+	_high_bill_led_mat.albedo_color = Color("fff2a8")
+	_high_bill_led_mat.emission = Color("ffd859")
+	_high_bill_led_mat.emission_energy_multiplier = 4.6
+	if _high_bill_led_halo != null:
+		_high_bill_led_halo.visible = true
+		_high_bill_led_halo.scale = Vector3.ONE * 1.55
+	_high_bill_led_tween = create_tween()
+	_high_bill_led_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_high_bill_led_tween.tween_property(_high_bill_led_mat, "emission_energy_multiplier", 2.0, 0.42)
+	_high_bill_led_tween.parallel().tween_property(_high_bill_led_mat, "albedo_color", Color("ffd559"), 0.42)
+	_high_bill_led_tween.parallel().tween_property(_high_bill_led_mat, "emission", Color("ffbe3b"), 0.42)
+	if _high_bill_led_halo != null:
+		_high_bill_led_tween.parallel().tween_property(_high_bill_led_halo, "scale", Vector3.ONE, 0.42)
+
+
 func _insert(amount: int) -> void:
 	if _dispensing:
 		return
@@ -1307,6 +1611,8 @@ func _insert(amount: int) -> void:
 		_status.text = "现金不足"
 		EventBus.toast_requested.emit("现金不足，无法投入 $%d" % amount, "normal")
 		return
+	if GameState.last_bill_bonus_credit > 0:
+		_pulse_high_bill_gold_led()
 	EventBus.sfx_requested.emit("bill_insert", 1.0)
 	var bill: MeshInstance3D = _box(self, NOTE_SLOT + Vector3(0, -0.046, 0.27),
 			Vector3(0.337, 0.002, 0.155), _material(Color("96da86"), 0.54), 0)
@@ -1325,6 +1631,10 @@ func _insert(amount: int) -> void:
 
 
 func _on_game_reset() -> void:
+	if _high_bill_led_tween != null and _high_bill_led_tween.is_valid():
+		_high_bill_led_tween.kill()
+	if _high_bill_led_halo != null:
+		_high_bill_led_halo.scale = Vector3.ONE
 	_leave(_hovered)
 	_leave_chute()
 	_clear_stack_immediately()
@@ -1344,6 +1654,7 @@ func _on_game_reset() -> void:
 	_select(0, false)
 	_update_cash(GameState.cash, 0)
 	_update_credit(GameState.machine_credit)
+	_sync_machine_upgrades()
 	_refresh_affordable()
 
 
@@ -1369,7 +1680,8 @@ func _buy(all_credit: bool) -> void:
 		await _play_reload_animation(col_index)
 	var before_remaining: int = pool.get_remaining_count()
 	var remaining_in_mag: int = _in_current_magazine(col_index, before_remaining)
-	var drawn: Array[TicketData] = pool.draw_tickets(affordable if all_credit else 1)
+	var advantage_chance: float = GameState.get_lucky_magnet_advantage_chance()
+	var drawn: Array[TicketData] = pool.draw_tickets(affordable if all_credit else 1, advantage_chance)
 
 	# 分段驱动视觉出票：每抽空当前一摞（如 200 张），先降到空仓并播放机械装填动画，再继续出票。
 	var ejected: int = 0

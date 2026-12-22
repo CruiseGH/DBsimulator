@@ -4,6 +4,7 @@ class_name StationCamera
 @export var machine_marker: Marker3D
 @export var table_marker: Marker3D
 @export var cashout_marker: Marker3D
+@export var vault_shop_marker: Marker3D
 
 const TRAVEL_TIME: float = 0.45
 const MAX_SHAKE: float = 0.012
@@ -46,9 +47,11 @@ func _on_station_changed(station_name: String) -> void:
 			target = table_marker
 		"cashout":
 			target = cashout_marker
+		"vault_shop":
+			target = vault_shop_marker
 		_:
 			return
-	if target == _destination:
+	if target == null or target == _destination:
 		return
 	_destination = target
 	if _travel != null and _travel.is_valid():

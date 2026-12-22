@@ -5,8 +5,10 @@ class_name PityBowl
 ## 接管 TearTableRoot 右侧外沿的黄铜包边小碟，实时显示桌面废票累积进度；
 ## 攒满每批 40 张后亮起脉冲金绿光晕，左键点击批量吸入整批废票（保留余数）并返现现金。
 
+const Props = preload("res://scripts/scene/shop_prop_builder.gd")
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
+const Catalog = preload("res://scripts/core/shop_catalog.gd")
 
 const DEFAULT_BOWL_POS: Vector3 = Vector3(0.643, -0.004, -0.196)
 const LABEL_BASE_POS: Vector3 = Vector3(0.0, 0.094, 0.026)
@@ -49,6 +51,11 @@ var _ready_halo: MeshInstance3D
 var _bowl_light: OmniLight3D
 var _status_label: Label3D
 var _click_area: Area3D
+var _upgrade_ring_lv1: Node3D
+var _upgrade_ring_lv2: Node3D
+var _crown_glow: StandardMaterial3D
+var _upgrade_brass_mat: StandardMaterial3D
+var _upgrade_level: int = 0
 
 var _scale_tween: Tween
 var _flash_tween: Tween
@@ -66,13 +73,14 @@ func set_base_materials(steel_mat: StandardMaterial3D, brass_mat: StandardMateri
 
 
 func _ready() -> void:
-	GameState.pity_tickets_required = maxi(1, tickets_per_rebate)
 	_init_resources()
 	_build_bowl_visuals()
 	_build_click_area()
+	_apply_upgrade_level(GameState.get_upgrade_level(Catalog.ID_PITY_BOWL_UPGRADE))
 
 	EventBus.trash_count_changed.connect(_on_trash_count_changed)
 	EventBus.station_changed.connect(_on_station_changed)
+	EventBus.upgrade_state_changed.connect(_on_upgrade_state_changed)
 	EventBus.game_reset.connect(_on_game_reset)
 
 	_at_table = GameState.current_station == "table"
@@ -89,13 +97,15 @@ func _exit_tree() -> void:
 
 func _process(delta: float) -> void:
 	var ready: bool = is_ready_to_claim()
-	if not ready and not _hovered and _flash_boost <= 0.001:
+	if _upgrade_level < 2 and not ready and not _hovered and _flash_boost <= 0.001:
 		return
 
 	_pulse_time += delta
 	var wave: float = 0.5 + 0.5 * sin(_pulse_time * 4.4)
 	var hover_boost: float = 0.55 if _hovered else 0.0
 
+	if _upgrade_level == 2:
+		_crown_glow.emission_energy_multiplier = 0.65 + wave * 0.9 + hover_boost + _flash_boost
 	if ready:
 		var pulse_color: Color = COLOR_READY_GOLD.lerp(COLOR_READY_EMERALD, wave)
 		_glow_ring_mat.albedo_color = pulse_color
@@ -199,8 +209,29 @@ func _on_station_changed(station_name: String) -> void:
 		_on_area_mouse_exited()
 
 
-func _on_game_reset() -> void:
+func _on_upgrade_state_changed(item_id: String, value: int) -> void:
+	if item_id != Catalog.ID_PITY_BOWL_UPGRADE:
+		return
+	_apply_upgrade_level(value)
+	_refresh_visuals()
+
+
+func _apply_upgrade_level(level: int) -> void:
+	_upgrade_level = clampi(level, 0, 2)
+	var spec: Dictionary = Catalog.get_pity_bowl_spec(_upgrade_level)
+	tickets_per_rebate = int(spec.get("tickets_required", 40))
+	rebate_amount = int(spec.get("rebate_amount", 10))
 	GameState.pity_tickets_required = maxi(1, tickets_per_rebate)
+	if _upgrade_ring_lv1 != null:
+		_upgrade_ring_lv1.visible = _upgrade_level >= 1
+	if _upgrade_ring_lv2 != null:
+		_upgrade_ring_lv2.visible = _upgrade_level >= 2
+	if _upgrade_brass_mat != null:
+		_upgrade_brass_mat.emission_energy_multiplier = 0.0 if _upgrade_level == 0 else (0.32 if _upgrade_level == 1 else 0.58)
+
+
+func _on_game_reset() -> void:
+	_apply_upgrade_level(0)
 	_trash_count = GameState.trash_count
 	_at_table = GameState.current_station == "table"
 	_flash_boost = 0.0
@@ -317,6 +348,12 @@ func _build_bowl_visuals() -> void:
 	rim_mesh.material_override = _brass_mat
 	_visual_root.add_child(rim_mesh)
 
+	var props: Props = Props.new()
+	_upgrade_ring_lv1 = props.build_rim(_visual_root, _upgrade_brass_mat)
+	_crown_glow = _upgrade_brass_mat.duplicate() as StandardMaterial3D
+	_crown_glow.albedo_color = COLOR_READY_GOLD
+	_upgrade_ring_lv2 = props.build_crown(_visual_root, _crown_glow)
+
 	# 碗口内侧发光状态指示环（未满暗金微光，满批脉冲金绿光晕）。
 	var ring_mesh: MeshInstance3D = MeshInstance3D.new()
 	ring_mesh.name = "GlowIndicatorRing"
@@ -348,7 +385,7 @@ func _build_bowl_visuals() -> void:
 	_ready_halo = MeshInstance3D.new()
 	_ready_halo.name = "ReadyHalo"
 	var halo_plane: PlaneMesh = PlaneMesh.new()
-	halo_plane.size = Vector2(0.245, 0.245)
+	halo_plane.size = Vector2(0.164, 0.164)
 	_ready_halo.mesh = halo_plane
 	_ready_halo.material_override = _halo_mat
 	_ready_halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -407,7 +444,7 @@ func _on_area_mouse_entered() -> void:
 		return
 	_hovered = true
 	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND)
-	_tween_bowl_scale(Vector3(1.045, 1.045, 1.045), 0.12)
+	_tween_bowl_scale(Vector3(1.0, 1.045, 1.0), 0.12)
 	_refresh_visuals()
 
 
@@ -434,6 +471,7 @@ func _on_area_input_event(
 	try_claim_rebate()
 
 
+# Animate height only. The outer rim must stay at x >= 0.643 - 0.097 even on overshoot.
 func _tween_bowl_scale(target: Vector3, duration: float) -> void:
 	if _visual_root == null:
 		return
@@ -448,9 +486,9 @@ func _play_nudge_feedback() -> void:
 		return
 	if _scale_tween != null and _scale_tween.is_valid():
 		_scale_tween.kill()
-	var rest_scale: Vector3 = Vector3(1.045, 1.045, 1.045) if _hovered else Vector3.ONE
+	var rest_scale: Vector3 = Vector3(1.0, 1.045, 1.0) if _hovered else Vector3.ONE
 	_scale_tween = create_tween()
-	_scale_tween.tween_property(_visual_root, "scale", Vector3(1.07, 0.94, 1.07), 0.06).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_scale_tween.tween_property(_visual_root, "scale", Vector3(1.0, 0.94, 1.0), 0.06).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	_scale_tween.tween_property(_visual_root, "scale", rest_scale, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
@@ -458,10 +496,10 @@ func _play_claim_fx(payout: int, batches: int) -> void:
 	if _visual_root != null:
 		if _scale_tween != null and _scale_tween.is_valid():
 			_scale_tween.kill()
-		var rest_scale: Vector3 = Vector3(1.045, 1.045, 1.045) if _hovered else Vector3.ONE
+		var rest_scale: Vector3 = Vector3(1.0, 1.045, 1.0) if _hovered else Vector3.ONE
 		_scale_tween = create_tween()
-		_scale_tween.tween_property(_visual_root, "scale", Vector3(1.13, 0.88, 1.13), 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		_scale_tween.tween_property(_visual_root, "scale", Vector3(0.97, 1.09, 0.97), 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		_scale_tween.tween_property(_visual_root, "scale", Vector3(1.0, 0.88, 1.0), 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		_scale_tween.tween_property(_visual_root, "scale", Vector3(1.0, 1.09, 1.0), 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 		_scale_tween.tween_property(_visual_root, "scale", rest_scale, 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 
 	if _flash_tween != null and _flash_tween.is_valid():
@@ -715,6 +753,14 @@ func _init_resources() -> void:
 	_coin_mat.emission_enabled = true
 	_coin_mat.emission = Color("#ffcf40")
 	_coin_mat.emission_energy_multiplier = 0.45
+
+	_upgrade_brass_mat = StandardMaterial3D.new()
+	_upgrade_brass_mat.albedo_color = Color("#ffca58")
+	_upgrade_brass_mat.metallic = 0.84
+	_upgrade_brass_mat.roughness = 0.20
+	_upgrade_brass_mat.emission_enabled = true
+	_upgrade_brass_mat.emission = Color("#ffbe3b")
+	_upgrade_brass_mat.emission_energy_multiplier = 0.0
 
 
 func _add_camera_trauma(amount: float) -> void:

@@ -6,6 +6,13 @@ var theme_id: String = ""
 var price: int = 0
 var windows: Array[Dictionary] = []
 var total_payout: int = 0
+var payout_multiplier: int = 1
+var is_near_miss_patched: bool = false
+var near_miss_tape_payout: int = 0
+var is_precision_cut: bool = false
+var precision_cut_multiplier: float = 1.5
+var cold_streak_stacks: int = 0
+var cold_streak_multiplier: float = 1.0
 var is_registered: bool = false
 
 func _init(uid: int = 0, ticket_theme_id: String = "", ticket_price: int = 0) -> void:
@@ -26,10 +33,27 @@ func add_window(symbols: Array[String], payout: int = 0, near_miss: bool = false
 	})
 	total_payout += payout
 
-func recalculate_total_payout() -> int:
-	total_payout = 0
+func get_base_payout() -> int:
+	var base_payout: int = 0
 	for window: Dictionary in windows:
-		total_payout += int(window.get("payout", 0))
+		base_payout += int(window.get("payout", 0))
+	return base_payout
+
+func has_near_miss() -> bool:
+	for window: Dictionary in windows:
+		if bool(window.get("is_near_miss", false)):
+			return true
+	return false
+
+func recalculate_total_payout() -> int:
+	var effective_base: int = get_base_payout()
+	if effective_base == 0 and is_near_miss_patched and near_miss_tape_payout > 0:
+		effective_base = near_miss_tape_payout
+	if is_precision_cut and effective_base > 0:
+		effective_base = ceili(float(effective_base) * precision_cut_multiplier)
+	if cold_streak_stacks > 0 and effective_base > 0:
+		effective_base = (effective_base * (10 + cold_streak_stacks) + 9) / 10
+	total_payout = effective_base * maxi(1, payout_multiplier)
 	return total_payout
 
 func is_fully_opened() -> bool:
