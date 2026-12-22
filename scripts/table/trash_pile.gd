@@ -163,7 +163,6 @@ func _ready() -> void:
 	EventBus.game_reset.connect(_on_game_reset)
 
 	set_physics_process(false)
-	_sync_trash_count()
 
 
 func set_module_active(active: bool) -> void:
@@ -266,17 +265,18 @@ func _physics_process(delta: float) -> void:
 
 func clear_table() -> void:
 	var cleared_count: int = _entries.size()
-	_clear_all_internal()
+	_clear_all_internal(true)
 	if cleared_count > 0:
 		EventBus.sfx_requested.emit("trash_clear", 1.0)
 		EventBus.toast_requested.emit("已清理桌面 %d 张废票" % cleared_count, "normal")
 
 
 func _on_game_reset() -> void:
-	_clear_all_internal()
+	_clear_all_internal(false)
 
 
-func _clear_all_internal() -> void:
+func _clear_all_internal(deduct_pity_points: bool = true) -> void:
+	var cleared_count: int = _entries.size()
 	for record: _TrashRecord in _entries:
 		if record == null:
 			continue
@@ -332,7 +332,8 @@ func _clear_all_internal() -> void:
 		_cell_max_y[c] = 0.0
 
 	set_physics_process(false)
-	_sync_trash_count()
+	if deduct_pity_points and cleared_count > 0:
+		GameState.consume_pity_trash_points(cleared_count)
 
 
 ## 批量消耗桌面废票（供后续回收/保底机制调用）。
@@ -388,7 +389,8 @@ func consume_trash_tickets(count: int, target_local_pos: Vector3 = Vector3.ZERO)
 	if not target_local_pos.is_zero_approx():
 		_spawn_consume_suction_fx(removed, target_local_pos)
 
-	_sync_trash_count()
+	if actual_count > 0:
+		GameState.consume_pity_trash_points(actual_count)
 	return actual_count
 
 
@@ -426,7 +428,7 @@ func get_pile_center_height() -> float:
 
 
 func _on_pity_rebate_requested(ticket_count: int, target_local_pos: Vector3) -> void:
-	if ticket_count <= 0:
+	if not _module_active or ticket_count <= 0:
 		return
 	consume_trash_tickets(ticket_count, target_local_pos)
 
@@ -438,11 +440,13 @@ func _on_ticket_finished(ticket: TicketData) -> void:
 
 
 func _spawn_trash_ticket(ticket: TicketData) -> void:
+	var evicted_count: int = 0
 	if max_trash_count > 0:
 		var need_refresh: bool = false
 		while _entries.size() >= max_trash_count:
 			var oldest: _TrashRecord = _entries.pop_front()
 			if oldest != null:
+				evicted_count += 1
 				oldest.consumed = true
 				if oldest.frozen:
 					_remove_record_from_batches(oldest)
@@ -516,7 +520,9 @@ func _spawn_trash_ticket(ticket: TicketData) -> void:
 	_entries.append(record)
 	_active_entries.append(record)
 	set_physics_process(true)
-	_sync_trash_count()
+	if evicted_count > 0:
+		GameState.consume_pity_trash_points(evicted_count)
+	GameState.add_pity_trash_points(1)
 
 
 func _freeze_record(record: _TrashRecord) -> void:

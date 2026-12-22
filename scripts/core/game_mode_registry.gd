@@ -87,16 +87,16 @@ static func _ensure_initialized() -> void:
 		GameModeConfig.new(
 			MODE_SCRATCH_OFF,
 			"高倍刮刮乐",
-			"$5 起步",
-			250,
-			Color("ff8a2b"),
-			Color("ffd23f"),
-			"",
-			"",
+			"$5 / $10 / $20",
+			300,
+			Color("18e08e"),
+			Color("ffd24c"),
+			"res://scenes/scratch_dispenser.tscn",
+			"res://scripts/modules/scratch_table_module.gd",
 			PayoutVoucher.VISUAL_SCRATCH_CARD,
 			"license_scratch_off",
-			"引入金属涂层高倍宽幅刮刮卡机台与桌面硬币刮奖玩法（模块底座已就绪，购照可提前入驻预览）。",
-			false
+			"高面额金属箔刮刮乐：涵盖 $5 翡翠幸运星、$10 黄金倍增王、$20 黑金大满贯，支持 10X 乘数、BONUS 速赢与最高 $10,000 头奖。",
+			true
 		),
 		GameModeConfig.new(
 			MODE_TABLE_GAME,

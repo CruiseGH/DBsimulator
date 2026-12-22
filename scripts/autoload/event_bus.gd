@@ -60,3 +60,9 @@ signal game_mode_changed(mode_id: String)
 signal license_rack_toggled(is_open: bool)
 signal license_rack_toggle_requested(open: bool)
 signal license_rack_item_hovered(mode_id: String)
+
+## 高面额刮刮乐（阶段 2C）
+signal scratch_cards_dispensed(cards: Array)
+signal scratch_zone_revealed(card: ScratchCardData, zone_index: int, zone_payout: int, is_multiplier: bool, is_near_miss: bool)
+signal scratch_card_finished(card: ScratchCardData)
+signal active_scratch_card_changed(has_active: bool)

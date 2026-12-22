@@ -36,6 +36,8 @@ func _ready() -> void:
 	_build_screen_overlay()
 
 	EventBus.ticket_window_opened.connect(_on_ticket_window_opened)
+	EventBus.scratch_zone_revealed.connect(_on_scratch_zone_revealed)
+	EventBus.scratch_card_finished.connect(_on_scratch_card_finished)
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.game_reset.connect(_on_game_reset)
 
@@ -93,6 +95,103 @@ func _on_ticket_window_opened(
 		EventBus.sfx_requested.emit("win_small", randf_range(0.98, 1.04))
 		_add_camera_trauma(0.18)
 		_play_small_win_fx(ticket)
+
+
+func _on_scratch_zone_revealed(
+	card: ScratchCardData,
+	_zone_index: int,
+	zone_payout: int,
+	is_multiplier: bool,
+	_is_near_miss: bool
+) -> void:
+	if card == null:
+		return
+	if zone_payout >= 1000:
+		trigger_tiered_win_fx(zone_payout, true)
+	elif zone_payout >= 100:
+		trigger_tiered_win_fx(zone_payout, true)
+	elif zone_payout > 0:
+		EventBus.sfx_requested.emit("win_small", randf_range(0.98, 1.06))
+		_add_camera_trauma(0.14)
+		_align_anchor_to_active_scratch_card()
+		var warm_emerald: Color = COLOR_SMALL_WIN_LIGHT.lerp(Color("#ffe07d"), 0.45)
+		_pulse_light(warm_emerald, 1.30, 0.04, 0.30)
+		_pulse_vignette(Color("#18e08e").lerp(COLOR_BIG_WIN_VIGNETTE, 0.40), 0.30, 0.04, 0.30)
+		_fire_emitter(_small_sparkle_left)
+		_fire_emitter(_small_sparkle_right)
+	elif is_multiplier and card.multiplier_value >= 5:
+		_align_anchor_to_active_scratch_card()
+		_pulse_light(COLOR_BIG_WIN_LIGHT, 1.65, 0.04, 0.34)
+		_add_camera_trauma(0.16)
+		_fire_emitter(_small_sparkle_left)
+		_fire_emitter(_small_sparkle_right)
+
+
+func _on_scratch_card_finished(card: ScratchCardData) -> void:
+	if card == null or card.total_payout <= 0:
+		return
+	if card.total_payout >= 100:
+		trigger_tiered_win_fx(card.total_payout, true)
+
+
+## 统一分级胜利特效入口（$100+ 大奖 / $1,000+ 超级头奖多波次爆发）。
+func trigger_tiered_win_fx(payout: int, use_scratch_anchor: bool = false) -> void:
+	if payout <= 0:
+		return
+	if use_scratch_anchor:
+		_align_anchor_to_active_scratch_card()
+	if payout >= 1000:
+		EventBus.sfx_requested.emit("win_big", 1.06)
+		_add_camera_trauma(0.72)
+		_pulse_light_jackpot(Color("#ffe56b"), 3.4)
+		_pulse_vignette_jackpot(Color("#18e08e").lerp(COLOR_BIG_WIN_VIGNETTE, 0.65), 0.78)
+		_fire_emitter(_big_confetti_left)
+		_fire_emitter(_big_confetti_right)
+		_fire_emitter(_big_confetti_top)
+		_fire_emitter(_small_sparkle_left)
+		_fire_emitter(_small_sparkle_right)
+		# 第二波超级头奖彩纸喷涌
+		if DisplayServer.get_name() != "headless" and is_inside_tree():
+			var wave2: Tween = create_tween()
+			wave2.tween_interval(0.32)
+			wave2.tween_callback(func() -> void:
+				if not is_instance_valid(self):
+					return
+				_fire_emitter(_big_confetti_left)
+				_fire_emitter(_big_confetti_right)
+				_fire_emitter(_big_confetti_top)
+				_add_camera_trauma(0.36)
+			)
+	elif payout >= 100:
+		EventBus.sfx_requested.emit("win_big", randf_range(0.98, 1.03))
+		_add_camera_trauma(0.42)
+		_pulse_light_jackpot(COLOR_BIG_WIN_LIGHT, 2.45)
+		_pulse_vignette_jackpot(COLOR_BIG_WIN_VIGNETTE, 0.58)
+		_fire_emitter(_big_confetti_left)
+		_fire_emitter(_big_confetti_right)
+		_fire_emitter(_big_confetti_top)
+	else:
+		EventBus.sfx_requested.emit("win_small", randf_range(0.98, 1.04))
+		_add_camera_trauma(0.16)
+		_pulse_light(COLOR_SMALL_WIN_LIGHT, 1.25, 0.04, 0.30)
+		_fire_emitter(_small_sparkle_left)
+		_fire_emitter(_small_sparkle_right)
+
+
+func _align_anchor_to_active_scratch_card() -> void:
+	if _fx_anchor == null:
+		return
+	var root: Node = get_parent()
+	if root != null:
+		var table_bay: Node = root.get_node_or_null("TearTableRoot/TableBay/ActiveTableModule")
+		if table_bay != null:
+			for mod: Node in table_bay.get_children():
+				if mod.has_method("get_active_card"):
+					var card: Node3D = mod.call("get_active_card") as Node3D
+					if card != null and is_instance_valid(card) and card.is_inside_tree():
+						_fx_anchor.global_transform = card.global_transform
+						return
+	_fx_anchor.global_transform = _default_closeup_world
 
 
 func _play_small_win_fx(ticket: TicketData) -> void:

@@ -81,6 +81,7 @@ func _ready() -> void:
 	EventBus.trash_count_changed.connect(_on_trash_count_changed)
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.upgrade_state_changed.connect(_on_upgrade_state_changed)
+	EventBus.game_mode_changed.connect(_on_game_mode_changed)
 	EventBus.game_reset.connect(_on_game_reset)
 
 	_at_table = GameState.current_station == "table"
@@ -155,12 +156,19 @@ func try_claim_rebate() -> int:
 	var per_batch_cash: int = maxi(1, rebate_amount)
 	var current_trash: int = GameState.trash_count
 
+	var is_scratch_mode: bool = GameState.active_game_mode == GameModeRegistry.MODE_SCRATCH_OFF
 	if current_trash < threshold:
 		EventBus.sfx_requested.emit("button_click", 0.90)
-		EventBus.toast_requested.emit(
-			"废票不足 %d 张（当前 %d/%d），攒满可换 $%d" % [threshold, current_trash, threshold, per_batch_cash],
-			"normal"
-		)
+		if is_scratch_mode:
+			EventBus.toast_requested.emit(
+				"废卡点数不足 %d 点（当前 %d/%d；$5=+2/$10=+3/$20=+5），攒满可换 $%d" % [threshold, current_trash, threshold, per_batch_cash],
+				"normal"
+			)
+		else:
+			EventBus.toast_requested.emit(
+				"废票不足 %d 张（当前 %d/%d），攒满可换 $%d" % [threshold, current_trash, threshold, per_batch_cash],
+				"normal"
+			)
 		_play_nudge_feedback()
 		return 0
 
@@ -169,8 +177,9 @@ func try_claim_rebate() -> int:
 	var prev_trash: int = current_trash
 
 	EventBus.pity_rebate_requested.emit(consume_count, get_suction_target_local_pos())
-	if EventBus.pity_rebate_requested.get_connections().is_empty():
-		GameState.set_trash_count(prev_trash - consume_count)
+	var consumed_so_far: int = prev_trash - GameState.trash_count
+	if consumed_so_far < consume_count:
+		GameState.consume_pity_trash_points(consume_count - consumed_so_far)
 
 	var actual_consumed: int = prev_trash - GameState.trash_count
 	if actual_consumed < threshold:
@@ -185,7 +194,9 @@ func try_claim_rebate() -> int:
 	EventBus.sfx_requested.emit("trash_clear", randf_range(0.96, 1.04))
 	EventBus.sfx_requested.emit("cash_register", randf_range(0.98, 1.04))
 	EventBus.toast_requested.emit(
-		"废票回收成功！消耗 %d 张换得 +$%d" % [actual_consumed, payout],
+		"废卡回收成功！消耗 %d 点换得 +$%d" % [actual_consumed, payout]
+		if is_scratch_mode
+		else "废票回收成功！消耗 %d 张换得 +$%d" % [actual_consumed, payout],
 		"win"
 	)
 
@@ -213,6 +224,10 @@ func _on_upgrade_state_changed(item_id: String, value: int) -> void:
 	if item_id != Catalog.ID_PITY_BOWL_UPGRADE:
 		return
 	_apply_upgrade_level(value)
+	_refresh_visuals()
+
+
+func _on_game_mode_changed(_mode_id: String) -> void:
 	_refresh_visuals()
 
 
@@ -260,6 +275,7 @@ func _refresh_visuals() -> void:
 	var per_batch_cash: int = maxi(1, rebate_amount)
 	var ready: bool = _trash_count >= threshold
 
+	var is_scratch_mode: bool = GameState.active_game_mode == GameModeRegistry.MODE_SCRATCH_OFF
 	if ready:
 		var batches: int = _trash_count / threshold
 		var consume_count: int = batches * threshold
@@ -267,16 +283,28 @@ func _refresh_visuals() -> void:
 		if batches == 1:
 			_status_label.text = "点击换 $%d" % payout
 		else:
-			_status_label.text = "点击换 $%d\n(%d张)" % [payout, consume_count]
+			_status_label.text = (
+				"点击换 $%d\n(%d点)" % [payout, consume_count]
+				if is_scratch_mode
+				else "点击换 $%d\n(%d张)" % [payout, consume_count]
+			)
 		_status_label.modulate = Color.WHITE if _hovered else COLOR_LABEL_READY
 		_status_label.outline_modulate = Color("#071a10")
 	elif _trash_count > 0:
-		_status_label.text = "废票 %d/%d" % [_trash_count, threshold]
+		_status_label.text = (
+			"废卡点数 %d/%d\n$5=2 $10=3 $20=5" % [_trash_count, threshold]
+			if is_scratch_mode
+			else "废票 %d/%d" % [_trash_count, threshold]
+		)
 		_status_label.modulate = Color.WHITE if _hovered else COLOR_LABEL_PROGRESS
 		_status_label.outline_modulate = Color("#160e05")
 		_status_label.position = LABEL_BASE_POS
 	else:
-		_status_label.text = "回收碗 0/%d" % threshold
+		_status_label.text = (
+			"废卡点数 0/%d\n$5=2 $10=3 $20=5" % threshold
+			if is_scratch_mode
+			else "回收碗 0/%d" % threshold
+		)
 		_status_label.modulate = COLOR_LABEL_PROGRESS if _hovered else COLOR_LABEL_IDLE
 		_status_label.outline_modulate = Color("#120c06")
 		_status_label.position = LABEL_BASE_POS

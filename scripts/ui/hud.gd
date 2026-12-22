@@ -124,6 +124,9 @@ func _ready() -> void:
 	EventBus.machine_credit_changed.connect(_on_machine_credit_changed)
 	EventBus.tickets_dispensed.connect(_on_tickets_dispensed)
 	EventBus.ticket_finished.connect(_on_ticket_finished)
+	EventBus.scratch_cards_dispensed.connect(_on_scratch_cards_dispensed)
+	EventBus.scratch_card_finished.connect(_on_scratch_card_finished)
+	EventBus.active_scratch_card_changed.connect(_on_active_scratch_card_changed)
 	EventBus.payout_voucher_added.connect(_on_payout_voucher_added)
 	EventBus.payout_vouchers_cashed.connect(_on_winning_tickets_cashed)
 	EventBus.station_changed.connect(_on_station_changed)
@@ -730,6 +733,23 @@ func _on_ticket_finished(_ticket: TicketData) -> void:
 	_schedule_bankruptcy_check()
 
 
+func _on_scratch_cards_dispensed(_cards: Array) -> void:
+	_refresh_stats()
+	_refresh_table_bar(GameState.table_state)
+	_schedule_bankruptcy_check()
+
+
+func _on_scratch_card_finished(_card: ScratchCardData) -> void:
+	_refresh_stats()
+	_refresh_cashout_bar()
+	_schedule_bankruptcy_check()
+
+
+func _on_active_scratch_card_changed(_has_active: bool) -> void:
+	_refresh_table_bar(GameState.table_state)
+	_schedule_bankruptcy_check()
+
+
 func _on_payout_voucher_added(_voucher: PayoutVoucher) -> void:
 	_refresh_stats()
 	_refresh_cashout_bar()
@@ -981,25 +1001,33 @@ func _refresh_table_bar(state: Dictionary) -> void:
 		_table_bar.visible = false
 		return
 
+	var is_scratch: bool = GameState.active_game_mode == GameModeRegistry.MODE_SCRATCH_OFF
 	var has_active: bool = bool(state.get("has_active", false))
-	var unopened: int = GameState.unopened_tickets.size()
+	var unopened: int = (
+		GameState.unopened_scratch_cards.size()
+		if is_scratch
+		else GameState.unopened_tickets.size()
+	)
 	var has_tickets: bool = has_active or unopened > 0
 
 	if not has_tickets:
 		_table_bar.visible = false
 		return
 
+	var quick_word: String = "快刮" if is_scratch else "快撕"
+	var auto_word: String = "连刮" if is_scratch else "连撕"
+
 	_table_bar.visible = true
 	_quick_tear_btn.visible = true
 	_auto_tear_btn.visible = true
-	_flip_btn.visible = has_active
+	_flip_btn.visible = has_active and not is_scratch
 
 	if not has_active:
 		_table_status_panel.visible = false
 		if has_tickets:
-			_quick_tear_btn.text = "快撕 [Space]"
+			_quick_tear_btn.text = "%s [Space]" % quick_word
 			_quick_tear_btn.disabled = false
-			_auto_tear_btn.text = "连撕 [Auto]"
+			_auto_tear_btn.text = "%s [Auto]" % auto_word
 			_apply_button_theme(_auto_tear_btn, Color(0.13, 0.06, 0.19, 0.92), Color(0.85, 0.357, 1.0, 0.65), COLOR_TEXT)
 			_auto_tear_btn.disabled = false
 		return
@@ -1025,7 +1053,7 @@ func _refresh_table_bar(state: Dictionary) -> void:
 	else:
 		_table_status_label.text = "%s $%d · 余 %d 张%s" % [title, price, unopened, stamp_suffix]
 		_table_status_label.add_theme_color_override("font_color", COLOR_AMBER_BRIGHT)
-		_quick_tear_btn.text = "快撕 [Space]"
+		_quick_tear_btn.text = "%s [Space]" % quick_word
 
 	var status_width: float = _bold_font.get_string_size(_table_status_label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
 	_table_status_label.add_theme_font_size_override("font_size", clampi(floori(15.0 * 720.0 / maxf(1.0, status_width)), 12, 15))
@@ -1033,13 +1061,13 @@ func _refresh_table_bar(state: Dictionary) -> void:
 	_flip_btn.disabled = ticket_flying
 
 	if auto_tear and big_win_pause:
-		_auto_tear_btn.text = "连撕 [暂停]"
+		_auto_tear_btn.text = "%s [暂停]" % auto_word
 		_apply_button_theme(_auto_tear_btn, Color(0.32, 0.18, 0.04, 0.96), COLOR_AMBER, COLOR_AMBER_BRIGHT)
 	elif auto_tear:
-		_auto_tear_btn.text = "连撕 [开]"
+		_auto_tear_btn.text = "%s [开]" % auto_word
 		_apply_button_theme(_auto_tear_btn, Color(0.06, 0.25, 0.16, 0.98), COLOR_LIME, Color.WHITE)
 	else:
-		_auto_tear_btn.text = "连撕 [Auto]"
+		_auto_tear_btn.text = "%s [Auto]" % auto_word
 		_apply_button_theme(_auto_tear_btn, Color(0.13, 0.06, 0.19, 0.92), Color(0.85, 0.357, 1.0, 0.65), COLOR_TEXT)
 	_auto_tear_btn.disabled = false
 

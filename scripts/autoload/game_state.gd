@@ -11,12 +11,14 @@ var total_spent: int = 0
 var total_won: int = 0
 var tickets_opened_count: int = 0
 var unopened_tickets: Array[TicketData] = []
+var unopened_scratch_cards: Array[ScratchCardData] = []
 var pending_win_tickets: Array[TicketData] = []
 var pending_vouchers: Array[PayoutVoucher] = []
 var _next_voucher_id: int = 1
 
 var current_station: String = "machine"
 var has_active_ticket: bool = false
+var has_active_scratch_card: bool = false
 var is_dispensing: bool = false
 var trash_count: int = 0
 var pity_tickets_required: int = PITY_TICKETS_REQUIRED
@@ -157,6 +159,96 @@ func pop_next_ticket() -> TicketData:
 	if unopened_tickets.is_empty():
 		return null
 	return unopened_tickets.pop_front()
+
+
+## 高面额刮刮乐整批出票：严格校验总价 <= machine_credit 后扣减额度、累加 total_spent 并入队。
+func add_dispensed_scratch_cards(cards: Array[ScratchCardData]) -> bool:
+	if cards.is_empty():
+		return false
+	var cost: int = 0
+	for card: ScratchCardData in cards:
+		if card == null or card.price < 0 or card.is_registered:
+			return false
+		cost += card.price
+	if cost > machine_credit:
+		return false
+	machine_credit -= cost
+	total_spent += cost
+	unopened_scratch_cards.append_array(cards)
+	if cost > 0:
+		EventBus.machine_credit_changed.emit(machine_credit)
+	EventBus.scratch_cards_dispensed.emit(cards)
+	return true
+
+
+func pop_next_scratch_card() -> ScratchCardData:
+	if unopened_scratch_cards.is_empty():
+		return null
+	return unopened_scratch_cards.pop_front()
+
+
+func set_has_active_scratch_card(active: bool) -> void:
+	if has_active_scratch_card == active:
+		return
+	has_active_scratch_card = active
+	EventBus.active_scratch_card_changed.emit(has_active_scratch_card)
+
+
+func register_finished_scratch_card(card: ScratchCardData) -> void:
+	if card == null or card.is_registered or not card.is_fully_revealed():
+		return
+	card.is_registered = true
+	tickets_opened_count += 1
+
+	card.cold_streak_stacks = 0
+	card.cold_streak_multiplier = 1.0
+	card.payout_multiplier = 1
+	var base_payout: int = card.compute_base_payout()
+	card.recalculate_total_payout()
+
+	if base_payout > 0 and card.total_payout > 0:
+		var prev_streak: int = loss_streak
+		if has_upgrade(Catalog.ID_COLD_STREAK_POLICY):
+			var stacks: int = Catalog.get_cold_streak_stacks(loss_streak)
+			if stacks > 0:
+				card.cold_streak_stacks = stacks
+				card.cold_streak_multiplier = Catalog.get_cold_streak_multiplier(loss_streak)
+				card.recalculate_total_payout()
+				EventBus.sfx_requested.emit("insurance_claim", randf_range(0.98, 1.05))
+				EventBus.toast_requested.emit(
+					"连黑保底理赔！%d 层怨气 → 刮刮乐奖金 +%d%% → $%d" % [stacks, stacks * 10, card.total_payout],
+					"jackpot" if stacks >= 5 else "win"
+				)
+
+		if prev_streak != 0:
+			loss_streak = 0
+			EventBus.loss_streak_changed.emit(loss_streak)
+
+		if double_stamp_charges > 0:
+			double_stamp_charges -= 1
+			card.payout_multiplier = 2
+			card.recalculate_total_payout()
+			EventBus.upgrade_state_changed.emit(Catalog.ID_DOUBLE_STAMP, double_stamp_charges)
+			EventBus.toast_requested.emit(
+				"狂热双倍印章生效！刮刮乐奖金 ×2 → $%d（剩余 %d 次）" % [card.total_payout, double_stamp_charges],
+				"jackpot"
+			)
+
+		var is_big: bool = card.is_big_win()
+		create_payout_voucher(
+			PayoutVoucher.MODE_SCRATCH_OFF,
+			PayoutVoucher.VISUAL_SCRATCH_CARD,
+			card.total_payout,
+			card.price,
+			card.display_title,
+			is_big,
+			card
+		)
+	else:
+		loss_streak += 1
+		EventBus.loss_streak_changed.emit(loss_streak)
+
+	EventBus.scratch_card_finished.emit(card)
 
 
 func register_finished_ticket(ticket: TicketData) -> void:
@@ -819,6 +911,20 @@ func set_trash_count(count: int) -> void:
 	EventBus.trash_count_changed.emit(trash_count)
 
 
+func add_pity_trash_points(points: int) -> void:
+	if points <= 0:
+		return
+	set_trash_count(trash_count + points)
+
+
+func consume_pity_trash_points(points: int) -> int:
+	if points <= 0 or trash_count <= 0:
+		return 0
+	var consumed: int = mini(points, trash_count)
+	set_trash_count(trash_count - consumed)
+	return consumed
+
+
 func update_table_state(state: Dictionary) -> void:
 	table_state = state.duplicate()
 	EventBus.table_state_changed.emit(table_state)
@@ -839,9 +945,11 @@ func is_bankrupt() -> bool:
 		cash <= 0
 		and machine_credit <= 0
 		and unopened_tickets.is_empty()
+		and unopened_scratch_cards.is_empty()
 		and pending_vouchers.is_empty()
 		and pending_win_tickets.is_empty()
 		and not has_active_ticket
+		and not has_active_scratch_card
 		and not is_dispensing
 		and trash_count < maxi(1, pity_tickets_required)
 	)
@@ -854,10 +962,12 @@ func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
 	total_won = 0
 	tickets_opened_count = 0
 	unopened_tickets.clear()
+	unopened_scratch_cards.clear()
 	pending_win_tickets.clear()
 	pending_vouchers.clear()
 	_next_voucher_id = 1
 	has_active_ticket = false
+	has_active_scratch_card = false
 	is_dispensing = false
 	trash_count = 0
 	pity_tickets_required = PITY_TICKETS_REQUIRED
@@ -891,6 +1001,7 @@ func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
 	EventBus.game_mode_changed.emit(active_game_mode)
 	roll_vault_shop_slots(false)
 	EventBus.active_ticket_changed.emit(false)
+	EventBus.active_scratch_card_changed.emit(false)
 	EventBus.machine_dispensing_changed.emit(false)
 	EventBus.trash_count_changed.emit(0)
 	EventBus.money_changed.emit(cash, 0)

@@ -40,6 +40,9 @@ const CANONICAL_SOUNDS: Array[StringName] = [
 	&"dice_win",
 	&"dice_lose",
 	&"mode_switch",
+	&"foil_scratch",
+	&"zone_reveal",
+	&"multiplier_pop",
 ]
 
 const ALIASES: Dictionary = {
@@ -226,13 +229,19 @@ func _default_volume_db(kind: StringName) -> float:
 			return -6.5
 		&"mode_switch":
 			return -5.5
+		&"foil_scratch":
+			return -10.5
+		&"zone_reveal":
+			return -8.5
+		&"multiplier_pop":
+			return -6.5
 		_:
 			return -6.0
 
 
 func _default_polyphony(kind: StringName) -> int:
 	match kind:
-		&"dispense_clack", &"ticket_deal", &"win_small":
+		&"dispense_clack", &"ticket_deal", &"win_small", &"foil_scratch", &"zone_reveal":
 			return 6
 		&"trash_clear":
 			return 2
@@ -298,6 +307,12 @@ func _sound_length(kind: StringName) -> float:
 			return 0.44
 		&"mode_switch":
 			return 0.46
+		&"foil_scratch":
+			return 0.085
+		&"zone_reveal":
+			return 0.16
+		&"multiplier_pop":
+			return 0.34
 		_:
 			return 0.14
 
@@ -681,6 +696,37 @@ func _synthesize_stream(kind: StringName) -> AudioStreamWAV:
 						+ 0.16 * sin(TAU * 1318.51 * nt)
 					)
 				sample = relay + slide + lock_in + neon_chime
+
+			&"foil_scratch":
+				# 金属箔刮擦颗粒感：高通微噪 + 轻金属硬币共振，短促干脆防爆音
+				var scratch_env: float = sin(PI * u) * (0.72 + 0.28 * sin(TAU * 42.0 * t))
+				var grit_noise: float = 0.44 * hp_fast + 0.18 * bp
+				var coin_sheen: float = 0.11 * sin(TAU * (3120.0 + 620.0 * u) * t) + 0.06 * sin(TAU * 5480.0 * t)
+				sample = scratch_env * (grit_noise + coin_sheen)
+
+			&"zone_reveal":
+				# 单区残余银箔清空揭晓：清脆金属叮响 + 柔和上扬泛音
+				var sparkle_t: float = exp(-18.0 * t) * (0.28 * sin(TAU * 1567.98 * t) + 0.22 * sin(TAU * 2349.32 * t))
+				var high_ping: float = 0.0
+				if t >= 0.032:
+					var pt: float = t - 0.032
+					high_ping = exp(-14.0 * pt) * (0.30 * sin(TAU * 2093.0 * pt) + 0.16 * sin(TAU * 3135.96 * pt))
+				var sweep: float = exp(-48.0 * t) * 0.18 * hp_fast
+				sample = sparkle_t + high_ping + sweep
+
+			&"multiplier_pop":
+				# 乘数区 2X/5X/10X 或 BONUS 爆奖上扬爆发音
+				var pop_notes: Array[float] = [659.25, 987.77, 1318.51, 1975.53]
+				var p_idx: int = mini(int(t / 0.058), pop_notes.size() - 1)
+				var p_dt: float = maxf(0.0, t - float(p_idx) * 0.058)
+				var p_freq: float = pop_notes[p_idx]
+				var pop_burst: float = exp(-9.0 * p_dt) * (
+					0.36 * sin(TAU * p_freq * t)
+					+ 0.18 * sin(TAU * p_freq * 2.0 * t)
+					+ 0.09 * sin(TAU * p_freq * 3.0 * t)
+				)
+				var coin_snap: float = exp(-65.0 * t) * (0.24 * sin(TAU * 2793.83 * t) + 0.18 * hp_fast)
+				sample = pop_burst + coin_snap
 
 		prev_n2 = prev_n1
 		prev_n1 = n

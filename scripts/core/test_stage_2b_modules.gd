@@ -424,7 +424,7 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 	gs.set("cash", 1000)
 	assert(bool(rack.call("interact_plaque", 1)), "现金充足时点击未解锁执照牌应成功购入")
 	assert(bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SCRATCH_OFF)))
-	assert(int(gs.get("cash")) == 750, "购入 $250 刮刮乐执照后余额应为 $750，实际 $%d" % int(gs.get("cash")))
+	assert(int(gs.get("cash")) == 700, "购入 $300 刮刮乐执照后余额应为 $700，实际 $%d" % int(gs.get("cash")))
 	assert(not lock1.visible, "解锁后锁扣应立即移除")
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_PULL_TAB, "首次购照后应停留当前项目，再次点击再切入")
 
