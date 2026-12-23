@@ -24,6 +24,7 @@ var trash_count: int = 0
 var pity_tickets_required: int = PITY_TICKETS_REQUIRED
 var table_state: Dictionary = {}
 var is_muted: bool = false
+var is_test_mode: bool = false
 
 ## 多博彩项目模式管理状态
 var unlocked_game_modes: Array[String] = [GameModeRegistry.MODE_PULL_TAB]
@@ -940,6 +941,79 @@ func set_muted(muted: bool) -> void:
 	EventBus.audio_mute_changed.emit(is_muted)
 
 
+func set_test_mode(enabled: bool) -> void:
+	if is_test_mode == enabled:
+		return
+	is_test_mode = enabled
+	EventBus.test_mode_changed.emit(is_test_mode)
+
+
+func toggle_test_mode() -> bool:
+	set_test_mode(not is_test_mode)
+	return is_test_mode
+
+
+func debug_add_cash(amount: int) -> void:
+	if amount <= 0:
+		return
+	add_cash(amount)
+
+
+func debug_clear_cash(include_machine_credit: bool = true) -> void:
+	if cash != 0:
+		var delta: int = -cash
+		cash = 0
+		EventBus.money_changed.emit(cash, delta)
+	if include_machine_credit and machine_credit != 0:
+		machine_credit = 0
+		EventBus.machine_credit_changed.emit(machine_credit)
+
+
+func debug_unlock_all_game_modes() -> int:
+	var newly_unlocked: int = 0
+	for cfg: GameModeConfig in GameModeRegistry.get_all_modes():
+		if cfg != null and unlock_game_mode(cfg.mode_id):
+			newly_unlocked += 1
+	return newly_unlocked
+
+
+func debug_max_all_upgrades(consumable_charges: int = 10) -> int:
+	var target_charges: int = maxi(1, consumable_charges)
+	var changed_count: int = 0
+	for item: Catalog.ShopItemData in Catalog.get_all_items():
+		if item == null:
+			continue
+		if item.item_type == Catalog.TYPE_CONSUMABLE:
+			if item.item_id == Catalog.ID_DOUBLE_STAMP:
+				if double_stamp_charges < target_charges:
+					double_stamp_charges = target_charges
+					changed_count += 1
+					EventBus.upgrade_state_changed.emit(item.item_id, double_stamp_charges)
+			elif item.item_id == Catalog.ID_NEAR_MISS_TAPE:
+				if near_miss_tape_charges < target_charges:
+					near_miss_tape_charges = target_charges
+					changed_count += 1
+					EventBus.upgrade_state_changed.emit(item.item_id, near_miss_tape_charges)
+			else:
+				var cur_val: int = get_upgrade_level(item.item_id)
+				if cur_val < target_charges:
+					owned_upgrades[item.item_id] = target_charges
+					changed_count += 1
+					EventBus.upgrade_state_changed.emit(item.item_id, target_charges)
+		else:
+			var cur_lv: int = get_upgrade_level(item.item_id)
+			if cur_lv < item.max_level:
+				owned_upgrades[item.item_id] = item.max_level
+				if item.item_id == Catalog.ID_PITY_BOWL_UPGRADE:
+					var spec: Dictionary = Catalog.get_pity_bowl_spec(item.max_level)
+					pity_tickets_required = int(spec.get("tickets_required", PITY_TICKETS_REQUIRED))
+				changed_count += 1
+				EventBus.upgrade_state_changed.emit(item.item_id, item.max_level)
+	if changed_count > 0:
+		roll_vault_shop_slots(false)
+	return changed_count
+
+
 func is_bankrupt() -> bool:
 	return (
 		cash <= 0
@@ -982,6 +1056,7 @@ func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
 	loss_streak = 0
 	is_vault_open = false
 	is_license_rack_open = false
+	is_test_mode = false
 	last_cashout_bonus = 0
 	last_cashout_dice_result.clear()
 	last_bill_bonus_credit = 0
@@ -992,6 +1067,7 @@ func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
 	current_station = "machine"
 
 	EventBus.game_reset.emit()
+	EventBus.test_mode_changed.emit(false)
 	EventBus.vault_shop_toggled.emit(false)
 	EventBus.license_rack_toggled.emit(false)
 	for item: Catalog.ShopItemData in Catalog.get_all_items():

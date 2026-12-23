@@ -37,9 +37,13 @@ var _cold_streak_label: Label
 var _displayed_cash: int = 100
 var _cash_tween: Tween
 
-# Top-right compact audio mute button
+# Top-right compact audio mute button & hidden test mode panel
+var _top_right_margin: MarginContainer
 var _mute_btn: Button
 var _corner_actions: VBoxContainer
+var _test_mode_panel: PanelContainer
+var _test_unlock_btn: Button
+var _test_max_upgrades_btn: Button
 
 var _current_station: String = "machine"
 
@@ -109,7 +113,10 @@ func _ready() -> void:
 	_build_top_left_card()
 	_build_top_right_audio_button()
 	_build_bottom_action_area()
+	_build_test_mode_panel()
 	_build_bankruptcy_modal()
+	if _top_right_margin != null:
+		move_child(_top_right_margin, -1)
 
 	_toast = FeedbackToastScript.new()
 	add_child(_toast)
@@ -147,6 +154,7 @@ func _ready() -> void:
 	EventBus.license_rack_item_hovered.connect(_on_license_rack_item_hovered)
 	EventBus.game_reset.connect(_on_game_reset)
 	EventBus.audio_mute_changed.connect(_on_audio_mute_changed)
+	EventBus.test_mode_changed.connect(_on_test_mode_changed)
 
 	_refresh_all()
 
@@ -163,6 +171,16 @@ func _process(delta: float) -> void:
 func _input(event: InputEvent) -> void:
 	var key: InputEventKey = event as InputEventKey
 	if key == null or not key.pressed:
+		return
+	if (
+		key.keycode == KEY_D
+		and not key.echo
+		and key.ctrl_pressed
+		and key.shift_pressed
+		and not key.alt_pressed
+	):
+		_toggle_test_mode()
+		get_viewport().set_input_as_handled()
 		return
 	if key.keycode == KEY_M and not key.echo and key.get_modifiers_mask() == 0:
 		_toggle_mute()
@@ -327,14 +345,14 @@ func _build_top_left_card() -> void:
 
 
 func _build_top_right_audio_button() -> void:
-	var anchor_margin: MarginContainer = MarginContainer.new()
-	anchor_margin.name = "TopRightMargin"
-	anchor_margin.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	anchor_margin.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	anchor_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	anchor_margin.add_theme_constant_override("margin_right", 16)
-	anchor_margin.add_theme_constant_override("margin_top", 14)
-	add_child(anchor_margin)
+	_top_right_margin = MarginContainer.new()
+	_top_right_margin.name = "TopRightMargin"
+	_top_right_margin.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	_top_right_margin.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_top_right_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_top_right_margin.add_theme_constant_override("margin_right", 16)
+	_top_right_margin.add_theme_constant_override("margin_top", 14)
+	add_child(_top_right_margin)
 
 	_mute_btn = _make_action_button("音效: 开 [M]", Vector2(118.0, 34.0), 13)
 	_mute_btn.name = "AudioMuteButton"
@@ -343,9 +361,102 @@ func _build_top_right_audio_button() -> void:
 	_corner_actions = VBoxContainer.new()
 	_corner_actions.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_corner_actions.add_theme_constant_override("separation", 8)
-	anchor_margin.add_child(_corner_actions)
+	_top_right_margin.add_child(_corner_actions)
 	_mute_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
 	_corner_actions.add_child(_mute_btn)
+
+
+func _build_test_mode_panel() -> void:
+	_test_mode_panel = PanelContainer.new()
+	_test_mode_panel.name = "HiddenTestModePanel"
+	_test_mode_panel.custom_minimum_size = Vector2(236.0, 0.0)
+	_test_mode_panel.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_test_mode_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_test_mode_panel.visible = GameState.is_test_mode
+	_test_mode_panel.add_theme_stylebox_override("panel", _make_panel_style(
+		Color(0.06, 0.035, 0.11, 0.94),
+		Color("#55ffda"),
+		2,
+		10,
+		10.0,
+		8.0,
+		Color(0.33, 1.0, 0.85, 0.28),
+		12
+	))
+	_corner_actions.add_child(_test_mode_panel)
+
+	var vb: VBoxContainer = VBoxContainer.new()
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_theme_constant_override("separation", 6)
+	_test_mode_panel.add_child(vb)
+
+	var header: HBoxContainer = HBoxContainer.new()
+	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	header.add_theme_constant_override("separation", 6)
+	vb.add_child(header)
+
+	var title_lbl: Label = _make_label("测试模式 [Ctrl+Shift+D]", 12, Color("#55ffda"), true)
+	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	header.add_child(title_lbl)
+
+	var hide_btn: Button = _make_action_button("×", Vector2(24.0, 22.0), 13)
+	hide_btn.name = "TestHideButton"
+	_apply_button_theme(hide_btn, Color(0.14, 0.07, 0.22, 0.92), Color(0.33, 1.0, 0.85, 0.65), COLOR_TEXT)
+	hide_btn.pressed.connect(func() -> void:
+		_play_button_click()
+		GameState.set_test_mode(false)
+	)
+	header.add_child(hide_btn)
+
+	var divider: ColorRect = ColorRect.new()
+	divider.custom_minimum_size = Vector2(0.0, 1.0)
+	divider.color = Color(0.33, 1.0, 0.85, 0.35)
+	divider.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(divider)
+
+	var cash_row: HBoxContainer = HBoxContainer.new()
+	cash_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cash_row.add_theme_constant_override("separation", 6)
+	vb.add_child(cash_row)
+
+	var add_1k_btn: Button = _make_action_button("+$1,000", Vector2(102.0, 30.0), 13)
+	add_1k_btn.name = "TestAddCash1kButton"
+	add_1k_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_apply_button_theme(add_1k_btn, Color(0.06, 0.22, 0.14, 0.96), COLOR_LIME, COLOR_LIME)
+	add_1k_btn.pressed.connect(_on_test_add_cash_pressed.bind(1000))
+	cash_row.add_child(add_1k_btn)
+
+	var add_10k_btn: Button = _make_action_button("+$10,000", Vector2(102.0, 30.0), 13)
+	add_10k_btn.name = "TestAddCash10kButton"
+	add_10k_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_apply_button_theme(add_10k_btn, Color(0.24, 0.14, 0.03, 0.96), COLOR_AMBER, COLOR_AMBER_BRIGHT)
+	add_10k_btn.pressed.connect(_on_test_add_cash_pressed.bind(10000))
+	cash_row.add_child(add_10k_btn)
+
+	_test_unlock_btn = _make_action_button("解锁全部执照", Vector2(212.0, 30.0), 13)
+	_test_unlock_btn.name = "TestUnlockAllLicensesButton"
+	_apply_button_theme(_test_unlock_btn, Color(0.06, 0.17, 0.22, 0.96), Color("#55ffda"), Color("#9cffeb"))
+	_test_unlock_btn.pressed.connect(_on_test_unlock_all_pressed)
+	vb.add_child(_test_unlock_btn)
+
+	_test_max_upgrades_btn = _make_action_button("满级黑市道具 & 充能", Vector2(212.0, 30.0), 13)
+	_test_max_upgrades_btn.name = "TestMaxUpgradesButton"
+	_apply_button_theme(_test_max_upgrades_btn, Color(0.22, 0.06, 0.28, 0.96), COLOR_MAGENTA, COLOR_AMBER_BRIGHT)
+	_test_max_upgrades_btn.pressed.connect(_on_test_max_upgrades_pressed)
+	vb.add_child(_test_max_upgrades_btn)
+
+	var clear_cash_btn: Button = _make_action_button("清空现金 (测破产)", Vector2(212.0, 30.0), 13)
+	clear_cash_btn.name = "TestClearCashButton"
+	_apply_button_theme(clear_cash_btn, Color(0.25, 0.05, 0.10, 0.96), COLOR_RED, Color("#ff9cb0"))
+	clear_cash_btn.pressed.connect(_on_test_clear_cash_pressed)
+	vb.add_child(clear_cash_btn)
+
+	var reset_btn: Button = _make_action_button("恢复正常重开 ($100)", Vector2(212.0, 30.0), 13)
+	reset_btn.name = "TestResetNormalButton"
+	_apply_button_theme(reset_btn, Color(0.14, 0.08, 0.21, 0.96), Color(0.75, 0.56, 0.90, 0.72), COLOR_TEXT)
+	reset_btn.pressed.connect(_on_test_reset_normal_pressed)
+	vb.add_child(reset_btn)
 
 
 func _build_bottom_action_area() -> void:
@@ -781,6 +892,7 @@ func _on_upgrade_state_changed(_item_id: String, _value: int) -> void:
 	_refresh_table_bar(GameState.table_state)
 	_refresh_cashout_bar()
 	_refresh_vault_bar()
+	_refresh_test_mode_panel()
 
 
 func _on_loss_streak_changed(_streak: int) -> void:
@@ -803,6 +915,7 @@ func _on_game_mode_changed(_mode_id: String) -> void:
 
 func _on_game_mode_unlocked(_mode_id: String) -> void:
 	_refresh_license_bar()
+	_refresh_test_mode_panel()
 
 
 func _on_license_rack_toggled(is_open: bool) -> void:
@@ -854,6 +967,64 @@ func _on_audio_mute_changed(_muted: bool) -> void:
 	_refresh_mute_button()
 
 
+func _on_test_mode_changed(_enabled: bool) -> void:
+	_refresh_test_mode_panel()
+
+
+func _toggle_test_mode() -> void:
+	_play_button_click()
+	var enabled: bool = GameState.toggle_test_mode()
+	EventBus.toast_requested.emit(
+		"隐藏测试模式已开启 [Ctrl+Shift+D]" if enabled else "隐藏测试模式已隐藏",
+		"normal"
+	)
+
+
+func _on_test_add_cash_pressed(amount: int) -> void:
+	_play_button_click()
+	GameState.debug_add_cash(amount)
+	EventBus.toast_requested.emit(
+		"测试模式：已注入现金 +$%d（当前 $%d）" % [amount, GameState.cash],
+		"win"
+	)
+
+
+func _on_test_unlock_all_pressed() -> void:
+	_play_button_click()
+	var count: int = GameState.debug_unlock_all_game_modes()
+	if count > 0:
+		EventBus.toast_requested.emit(
+			"测试模式：已解锁全部 %d 项剩余执照，按 [Tab] 或去执照架切换" % count,
+			"win"
+		)
+	else:
+		EventBus.toast_requested.emit("测试模式：全部项目执照均已解锁", "normal")
+
+
+func _on_test_max_upgrades_pressed() -> void:
+	_play_button_click()
+	var changed: int = GameState.debug_max_all_upgrades(10)
+	if changed > 0:
+		EventBus.toast_requested.emit("测试模式：黑市道具已全部满级，消耗品充能已补足至 10 次", "jackpot")
+	else:
+		EventBus.toast_requested.emit("测试模式：黑市道具已满级且充能充足", "normal")
+
+
+func _on_test_clear_cash_pressed() -> void:
+	_play_button_click()
+	GameState.debug_clear_cash(true)
+	if GameState.is_bankrupt():
+		EventBus.toast_requested.emit("测试模式：现金与机台额度已清空，触发破产测试", "meme")
+	else:
+		EventBus.toast_requested.emit("测试模式：现金与机台额度已清空（仍有未结算票据/奖金/可回收废票）", "normal")
+
+
+func _on_test_reset_normal_pressed() -> void:
+	_play_button_click()
+	_hide_bankruptcy_modal()
+	GameState.reset_game(GameState.DEFAULT_STARTING_CASH)
+
+
 func _toggle_mute() -> void:
 	var next_muted: bool = not GameState.is_muted
 	GameState.set_muted(next_muted)
@@ -885,10 +1056,43 @@ func _refresh_all() -> void:
 	_refresh_near_miss_tape_badge()
 	_refresh_cold_streak_badge()
 	_refresh_mute_button()
+	_refresh_test_mode_panel()
 	_refresh_table_bar(GameState.table_state)
 	_refresh_cashout_bar()
 	_refresh_vault_bar()
 	_refresh_license_bar()
+
+
+func _refresh_test_mode_panel() -> void:
+	if _test_mode_panel == null:
+		return
+	_test_mode_panel.visible = GameState.is_test_mode
+	if not GameState.is_test_mode:
+		return
+
+	if _test_unlock_btn != null:
+		var all_modes: Array[GameModeConfig] = GameModeRegistry.get_all_modes()
+		var total_count: int = all_modes.size()
+		var unlocked_count: int = 0
+		for cfg: GameModeConfig in all_modes:
+			if cfg != null and GameState.is_game_mode_unlocked(cfg.mode_id):
+				unlocked_count += 1
+		if unlocked_count >= total_count:
+			_test_unlock_btn.text = "✓ 全部执照已解锁 (%d/%d)" % [unlocked_count, total_count]
+		else:
+			_test_unlock_btn.text = "解锁全部执照 (%d/%d)" % [unlocked_count, total_count]
+
+	if _test_max_upgrades_btn != null:
+		var all_perm_maxed: bool = true
+		for item: Catalog.ShopItemData in Catalog.get_all_items():
+			if item != null and item.item_type != Catalog.TYPE_CONSUMABLE:
+				if not GameState.is_shop_item_maxed(item.item_id):
+					all_perm_maxed = false
+					break
+		if all_perm_maxed:
+			_test_max_upgrades_btn.text = "✓ 道具已满级 (补充能至10)"
+		else:
+			_test_max_upgrades_btn.text = "满级黑市道具 & 充能"
 
 
 func _refresh_double_stamp_badge() -> void:

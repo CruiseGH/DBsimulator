@@ -66,3 +66,6 @@ signal scratch_cards_dispensed(cards: Array)
 signal scratch_zone_revealed(card: ScratchCardData, zone_index: int, zone_payout: int, is_multiplier: bool, is_near_miss: bool)
 signal scratch_card_finished(card: ScratchCardData)
 signal active_scratch_card_changed(has_active: bool)
+
+## 隐藏测试模式状态同步
+signal test_mode_changed(enabled: bool)
