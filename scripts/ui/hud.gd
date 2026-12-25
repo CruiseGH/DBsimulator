@@ -131,9 +131,8 @@ func _ready() -> void:
 	EventBus.machine_credit_changed.connect(_on_machine_credit_changed)
 	EventBus.tickets_dispensed.connect(_on_tickets_dispensed)
 	EventBus.ticket_finished.connect(_on_ticket_finished)
-	EventBus.scratch_cards_dispensed.connect(_on_scratch_cards_dispensed)
-	EventBus.scratch_card_finished.connect(_on_scratch_card_finished)
-	EventBus.active_scratch_card_changed.connect(_on_active_scratch_card_changed)
+	EventBus.slot_spin_finished.connect(_on_slot_spin_finished)
+	EventBus.slot_state_changed.connect(_on_slot_state_changed)
 	EventBus.payout_voucher_added.connect(_on_payout_voucher_added)
 	EventBus.payout_vouchers_cashed.connect(_on_winning_tickets_cashed)
 	EventBus.station_changed.connect(_on_station_changed)
@@ -844,20 +843,14 @@ func _on_ticket_finished(_ticket: TicketData) -> void:
 	_schedule_bankruptcy_check()
 
 
-func _on_scratch_cards_dispensed(_cards: Array) -> void:
-	_refresh_stats()
-	_refresh_table_bar(GameState.table_state)
-	_schedule_bankruptcy_check()
-
-
-func _on_scratch_card_finished(_card: ScratchCardData) -> void:
+func _on_slot_spin_finished(_result: SlotSpinResult) -> void:
 	_refresh_stats()
 	_refresh_cashout_bar()
 	_schedule_bankruptcy_check()
 
 
-func _on_active_scratch_card_changed(_has_active: bool) -> void:
-	_refresh_table_bar(GameState.table_state)
+func _on_slot_state_changed(_state: Dictionary) -> void:
+	_refresh_stats()
 	_schedule_bankruptcy_check()
 
 
@@ -1201,30 +1194,25 @@ func _refresh_stats() -> void:
 func _refresh_table_bar(state: Dictionary) -> void:
 	if _table_bar == null:
 		return
-	if _current_station != "table":
+	if _current_station != "table" or GameState.active_game_mode != GameModeRegistry.MODE_PULL_TAB:
 		_table_bar.visible = false
 		return
 
-	var is_scratch: bool = GameState.active_game_mode == GameModeRegistry.MODE_SCRATCH_OFF
 	var has_active: bool = bool(state.get("has_active", false))
-	var unopened: int = (
-		GameState.unopened_scratch_cards.size()
-		if is_scratch
-		else GameState.unopened_tickets.size()
-	)
+	var unopened: int = GameState.unopened_tickets.size()
 	var has_tickets: bool = has_active or unopened > 0
 
 	if not has_tickets:
 		_table_bar.visible = false
 		return
 
-	var quick_word: String = "快刮" if is_scratch else "快撕"
-	var auto_word: String = "连刮" if is_scratch else "连撕"
+	var quick_word: String = "快撕"
+	var auto_word: String = "连撕"
 
 	_table_bar.visible = true
 	_quick_tear_btn.visible = true
 	_auto_tear_btn.visible = true
-	_flip_btn.visible = has_active and not is_scratch
+	_flip_btn.visible = has_active
 
 	if not has_active:
 		_table_status_panel.visible = false

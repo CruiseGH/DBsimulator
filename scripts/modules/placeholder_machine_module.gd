@@ -1,7 +1,7 @@
 extends StationModuleBase
 class_name PlaceholderMachineModule
 
-## 通用中槽占位/预览机台模块：用于新解锁的后续博彩项目（刮刮乐/筹码桌/老虎机）及自动化测试验证热切换闭环。
+## 通用中槽占位/预览机台模块：用于新解锁的后续博彩项目（如黑市筹码桌等）及自动化测试验证热切换闭环。
 
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")

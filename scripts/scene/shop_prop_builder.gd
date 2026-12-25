@@ -135,6 +135,16 @@ func build_display(parent: Node3D, kind: String) -> void:
 			build_policy(parent)
 		"cashout_dice":
 			build_dice_set(parent, true)
+		"slot_turbo_motor":
+			_build_slot_turbo_motor(_mount(parent, "SlotTurboMotor"))
+		"slot_weighted_lever":
+			_build_slot_weighted_lever(_mount(parent, "SlotWeightedLever"))
+		"slot_magnetic_brake":
+			_build_slot_magnetic_brake(_mount(parent, "SlotMagneticBrake"))
+		"slot_heat_sensor":
+			_build_slot_heat_sensor(_mount(parent, "SlotHeatSensor"))
+		"slot_lucky_oil":
+			_build_slot_lucky_oil(_mount(parent, "SlotLuckyOil"))
 
 
 # Cross sections run from the lower edge through the fuller and spine to the upper edge.
@@ -2594,3 +2604,91 @@ func _build_casino_die(
 			var gem: MeshInstance3D = _part(die, p_center - n * 1.82, gem_mesh, pip_crimson if is_red else pip_gold)
 			gem.quaternion = q_up
 	return die
+
+
+#region Slot Machine Black Market Upgrade Props (mm scale, +Z toward viewer)
+
+func _build_slot_turbo_motor(root: Node3D) -> void:
+	var housing: StandardMaterial3D = _finish("3a3d52", 0.34, 0.58, &"brushed")
+	var ember: StandardMaterial3D = _lit("ff6b4a", 0.95)
+	_box(root, Vector3(0, 8, 0), Vector3(178, 16, 118), _brass, 4)
+	_box(root, Vector3(0, 18, 0), Vector3(166, 6, 106), _ink, 2)
+	var cyl: MeshInstance3D = _part(root, Vector3(-10, 74, 0), _geo.cylinder(46, 128), housing)
+	cyl.rotation.z = PI * 0.5
+	for i: int in range(-4, 5):
+		var fin: MeshInstance3D = _part(root, Vector3(-10 + i * 13, 74, 0), _geo.cylinder(54, 4.5), _steel)
+		fin.rotation.z = PI * 0.5
+	var shaft: MeshInstance3D = _part(root, Vector3(68, 74, 0), _geo.cylinder(14, 34), _chrome)
+	shaft.rotation.z = PI * 0.5
+	var pulley: MeshInstance3D = _part(root, Vector3(82, 74, 0), _geo.cylinder(30, 14), _gold)
+	pulley.rotation.z = PI * 0.5
+	_box(root, Vector3(-10, 126, 0), Vector3(72, 22, 46), _steel, 4)
+	_box(root, Vector3(-10, 126, 24), Vector3(56, 10, 4), ember, 1)
+	_mark_fitted(root, Vector3(0, 12, 60.5), "TURBO ×1.5", 13.0, 130.0, "ffe8a3")
+
+
+func _build_slot_weighted_lever(root: Node3D) -> void:
+	var ruby_glow: StandardMaterial3D = _lit("ff2e63", 0.65)
+	_box(root, Vector3(0, 10, 0), Vector3(148, 20, 112), _velvet, 6)
+	_box(root, Vector3(0, 22, 0), Vector3(142, 4, 106), _brass, 2)
+	_part(root, Vector3(-28, 38, 0), _geo.cylinder(28, 32), _brass)
+	_part(root, Vector3(-28, 56, 0), _geo.cylinder(18, 14), _chrome)
+	var arm: MeshInstance3D = _part(root, Vector3(4, 108, 0), _geo.cylinder(9.5, 118), _chrome)
+	arm.rotation.z = -0.34
+	_part(root, Vector3(26, 152, 0), _geo.cylinder(15, 14), _brass)
+	var ball: MeshInstance3D = _part(root, Vector3(32, 178, 0), _geo.dome(32, 32), _gold)
+	var ball_bot: MeshInstance3D = _part(root, Vector3(32, 178, 0), _geo.dome(32, 32), _gold)
+	ball_bot.rotation.x = PI
+	ball.name = "GoldKnobTop"
+	_band(root, 176, 33.5, 5, ruby_glow)
+	_mark_fitted(root, Vector3(0, 11, 57.5), "3X WILD", 14.0, 115.0, "ffe599")
+
+
+func _build_slot_magnetic_brake(root: Node3D) -> void:
+	var cyan: StandardMaterial3D = _lit("45f2ff", 1.15)
+	var coil_copper: StandardMaterial3D = _finish("c86b32", 0.30, 0.72, &"brushed")
+	_box(root, Vector3(0, 8, 0), Vector3(168, 16, 106), _steel, 4)
+	for side: int in [-1, 1]:
+		_box(root, Vector3(side * 46, 68, 0), Vector3(34, 108, 48), _steel, 6)
+		for j: int in range(5):
+			_box(root, Vector3(side * 46, 34 + j * 17, 0), Vector3(42, 9, 56), coil_copper, 3)
+		_box(root, Vector3(side * 46, 128, 0), Vector3(36, 14, 50), _chrome, 3)
+	_box(root, Vector3(0, 132, 0), Vector3(124, 18, 44), _steel, 5)
+	_box(root, Vector3(0, 68, 22), Vector3(58, 8, 6), cyan, 2)
+	_box(root, Vector3(0, 96, 22), Vector3(58, 8, 6), cyan, 2)
+	_mark_fitted(root, Vector3(0, 8, 54.5), "MAG BRAKE", 13.0, 130.0, "9bf6ff")
+
+
+func _build_slot_heat_sensor(root: Node3D) -> void:
+	var shell: StandardMaterial3D = _finish("2d2640", 0.50, 0.22, &"polymer")
+	var crimson: StandardMaterial3D = _lit("ff2e63", 1.05)
+	var amber: StandardMaterial3D = _lit("ff9f1c", 0.95)
+	var mint: StandardMaterial3D = _lit("55ffda", 0.85)
+	_box(root, Vector3(0, 82, 0), Vector3(172, 152, 58), shell, 12)
+	_box(root, Vector3(0, 82, 29), Vector3(156, 136, 10), _brass, 6)
+	_box(root, Vector3(0, 96, 34), Vector3(140, 86, 6), _ink, 3)
+	for i: int in range(9):
+		var bar_h: float = 16.0 + float((i * 19 + 13) % 52)
+		var bmat: StandardMaterial3D = crimson if i >= 6 else (amber if i >= 3 else mint)
+		_box(root, Vector3(-56 + i * 14, 62 + bar_h * 0.5, 38), Vector3(8, bar_h, 3), bmat, 1)
+	_part(root, Vector3(-48, 168, 0), _geo.cylinder(6, 24), _chrome)
+	_part(root, Vector3(-48, 184, 0), _geo.dome(10, 10), crimson)
+	_mark_fitted(root, Vector3(0, 32, 36.5), "RTP SCAN", 16.0, 126.0, "ffe599")
+
+
+func _build_slot_lucky_oil(root: Node3D) -> void:
+	var oil_amber: StandardMaterial3D = _lit("ffbe3b", 0.72)
+	var bottle_mat: StandardMaterial3D = _finish("c98b2e", 0.22, 0.78, &"brushed")
+	_box(root, Vector3(0, 7, 0), Vector3(136, 14, 108), _brass, 4)
+	_turn(root, Vector3(0, 14, 0), PackedVector2Array([
+		Vector2(0, 0), Vector2(44, 0), Vector2(48, 14), Vector2(46, 86),
+		Vector2(34, 112), Vector2(18, 124), Vector2(18, 144), Vector2(12, 168),
+		Vector2(4, 198), Vector2(0, 198)
+	]), bottle_mat)
+	_band(root, 44, 49, 6, _gold)
+	_band(root, 90, 48, 6, _gold)
+	_box(root, Vector3(0, 67, 46), Vector3(58, 34, 5), _ink, 2)
+	_mark_fitted(root, Vector3(0, 67, 49.5), "OIL ×3", 16.0, 50.0, "ffe599")
+	_part(root, Vector3(0, 202, 0), _geo.dome(6, 9), oil_amber)
+
+#endregion

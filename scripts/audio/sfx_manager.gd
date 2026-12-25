@@ -40,9 +40,16 @@ const CANONICAL_SOUNDS: Array[StringName] = [
 	&"dice_win",
 	&"dice_lose",
 	&"mode_switch",
-	&"foil_scratch",
-	&"zone_reveal",
 	&"multiplier_pop",
+	&"lever_pull",
+	&"reel_tick",
+	&"reel_stop",
+	&"reel_near_miss",
+	&"slot_win_small",
+	&"slot_win_big",
+	&"slot_jackpot",
+	&"tito_print",
+	&"lucky_oil",
 ]
 
 const ALIASES: Dictionary = {
@@ -229,19 +236,33 @@ func _default_volume_db(kind: StringName) -> float:
 			return -6.5
 		&"mode_switch":
 			return -5.5
-		&"foil_scratch":
-			return -10.5
-		&"zone_reveal":
-			return -8.5
 		&"multiplier_pop":
 			return -6.5
+		&"lever_pull":
+			return -6.0
+		&"reel_tick":
+			return -13.5
+		&"reel_stop":
+			return -6.0
+		&"reel_near_miss":
+			return -5.5
+		&"slot_win_small":
+			return -6.0
+		&"slot_win_big":
+			return -4.5
+		&"slot_jackpot":
+			return -3.5
+		&"tito_print":
+			return -8.0
+		&"lucky_oil":
+			return -6.0
 		_:
 			return -6.0
 
 
 func _default_polyphony(kind: StringName) -> int:
 	match kind:
-		&"dispense_clack", &"ticket_deal", &"win_small", &"foil_scratch", &"zone_reveal":
+		&"dispense_clack", &"ticket_deal", &"win_small", &"reel_tick", &"reel_stop":
 			return 6
 		&"trash_clear":
 			return 2
@@ -307,12 +328,26 @@ func _sound_length(kind: StringName) -> float:
 			return 0.44
 		&"mode_switch":
 			return 0.46
-		&"foil_scratch":
-			return 0.085
-		&"zone_reveal":
-			return 0.16
 		&"multiplier_pop":
 			return 0.34
+		&"lever_pull":
+			return 0.24
+		&"reel_tick":
+			return 0.042
+		&"reel_stop":
+			return 0.14
+		&"reel_near_miss":
+			return 0.65
+		&"slot_win_small":
+			return 0.34
+		&"slot_win_big":
+			return 0.72
+		&"slot_jackpot":
+			return 1.15
+		&"tito_print":
+			return 0.26
+		&"lucky_oil":
+			return 0.36
 		_:
 			return 0.14
 
@@ -697,25 +732,8 @@ func _synthesize_stream(kind: StringName) -> AudioStreamWAV:
 					)
 				sample = relay + slide + lock_in + neon_chime
 
-			&"foil_scratch":
-				# 金属箔刮擦颗粒感：高通微噪 + 轻金属硬币共振，短促干脆防爆音
-				var scratch_env: float = sin(PI * u) * (0.72 + 0.28 * sin(TAU * 42.0 * t))
-				var grit_noise: float = 0.44 * hp_fast + 0.18 * bp
-				var coin_sheen: float = 0.11 * sin(TAU * (3120.0 + 620.0 * u) * t) + 0.06 * sin(TAU * 5480.0 * t)
-				sample = scratch_env * (grit_noise + coin_sheen)
-
-			&"zone_reveal":
-				# 单区残余银箔清空揭晓：清脆金属叮响 + 柔和上扬泛音
-				var sparkle_t: float = exp(-18.0 * t) * (0.28 * sin(TAU * 1567.98 * t) + 0.22 * sin(TAU * 2349.32 * t))
-				var high_ping: float = 0.0
-				if t >= 0.032:
-					var pt: float = t - 0.032
-					high_ping = exp(-14.0 * pt) * (0.30 * sin(TAU * 2093.0 * pt) + 0.16 * sin(TAU * 3135.96 * pt))
-				var sweep: float = exp(-48.0 * t) * 0.18 * hp_fast
-				sample = sparkle_t + high_ping + sweep
-
 			&"multiplier_pop":
-				# 乘数区 2X/5X/10X 或 BONUS 爆奖上扬爆发音
+				# 乘数区或百搭爆奖上扬爆发音
 				var pop_notes: Array[float] = [659.25, 987.77, 1318.51, 1975.53]
 				var p_idx: int = mini(int(t / 0.058), pop_notes.size() - 1)
 				var p_dt: float = maxf(0.0, t - float(p_idx) * 0.058)
@@ -727,6 +745,86 @@ func _synthesize_stream(kind: StringName) -> AudioStreamWAV:
 				)
 				var coin_snap: float = exp(-65.0 * t) * (0.24 * sin(TAU * 2793.83 * t) + 0.18 * hp_fast)
 				sample = pop_burst + coin_snap
+
+			&"lever_pull":
+				# 老虎机机械摇杆棘轮咔嗒 + 弹簧张力低鸣
+				var r_pulse: float = pow(maxf(0.0, sin(TAU * 28.0 * t)), 6.0)
+				var ratchet: float = exp(-9.0 * t) * r_pulse * (0.34 * hp_fast + 0.26 * sin(TAU * 720.0 * t))
+				var spring_tone: float = exp(-11.0 * t) * 0.24 * sin(TAU * lerpf(160.0, 290.0, u) * t)
+				var latch: float = 0.0
+				if t >= 0.14:
+					var lt2: float = t - 0.14
+					latch = exp(-42.0 * lt2) * (0.42 * sin(TAU * 195.0 * lt2) + 0.22 * bp)
+				sample = ratchet + spring_tone + latch
+
+			&"reel_tick":
+				# 机械滚筒高速运转微弱嗒声
+				sample = exp(-85.0 * t) * (0.36 * sin(TAU * 420.0 * t) + 0.28 * bp)
+
+			&"reel_stop":
+				# 重型金属滚轮卡位撞击 + 刹停闷响
+				var thud: float = exp(-34.0 * t) * (0.52 * sin(TAU * lerpf(145.0, 82.0, u) * t) + 0.18 * n)
+				var click_hi: float = exp(-110.0 * t) * (0.28 * sin(TAU * 1620.0 * t) + 0.20 * hp_fast)
+				sample = thud + click_hi
+
+			&"reel_near_miss":
+				# 第 3 轴听牌悬念：快速上扬脉冲与心跳高频颤音
+				var pulse_rate: float = lerpf(8.0, 22.0, u)
+				var env_nm: float = sin(PI * u)
+				var carrier: float = sin(TAU * lerpf(380.0, 960.0, u) * t)
+				var pulse_mod: float = 0.45 + 0.55 * maxf(0.0, sin(TAU * pulse_rate * t))
+				sample = env_nm * pulse_mod * (0.38 * carrier + 0.14 * sin(TAU * lerpf(760.0, 1920.0, u) * t))
+
+			&"slot_win_small":
+				# 清脆赌场电子铃三连音
+				var sw_notes: Array[float] = [783.99, 987.77, 1318.51]
+				var sw_idx: int = mini(int(t / 0.085), sw_notes.size() - 1)
+				var sw_dt: float = maxf(0.0, t - float(sw_idx) * 0.085)
+				var sw_f: float = sw_notes[sw_idx]
+				sample = exp(-10.0 * sw_dt) * (0.38 * sin(TAU * sw_f * t) + 0.18 * sin(TAU * sw_f * 2.0 * t))
+
+			&"slot_win_big":
+				# 赌场大奖上行号角 + 金属硬币叮当声
+				var bw_notes: Array[float] = [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98]
+				var bw_idx: int = mini(int(t / 0.095), bw_notes.size() - 1)
+				var bw_dt: float = maxf(0.0, t - float(bw_idx) * 0.095)
+				var bw_f: float = bw_notes[bw_idx]
+				var horn: float = exp(-6.5 * bw_dt) * (0.34 * sin(TAU * bw_f * t) + 0.18 * sin(TAU * bw_f * 2.0 * t))
+				var coin_ring: float = pow(maxf(0.0, sin(TAU * 16.0 * t)), 8.0) * 0.22 * sin(TAU * 3680.0 * t) * (1.0 - 0.5 * u)
+				sample = horn + coin_ring
+
+			&"slot_jackpot":
+				# 超级头奖：经典老虎机警报钟声 + 密集硬币落斗
+				var bell_phase: float = fmod(t, 0.11)
+				var bell_hit: float = exp(-14.0 * bell_phase) * (
+					0.36 * sin(TAU * 1760.0 * t)
+					+ 0.22 * sin(TAU * 2637.02 * t)
+					+ 0.14 * sin(TAU * 3520.0 * t)
+				)
+				var fanfare_f: float = 1046.5 if int(t * 5.0) % 2 == 0 else 1318.51
+				var fanfare: float = (1.0 - 0.35 * u) * 0.24 * sin(TAU * fanfare_f * t)
+				var coins: float = pow(maxf(0.0, sin(TAU * 24.0 * t)), 6.0) * 0.18 * hp_fast
+				sample = bell_hit + fanfare + coins
+
+			&"tito_print":
+				# 热敏票据打印机步进马达滋滋声 + 切纸咔嚓
+				var motor: float = 0.0
+				if t < 0.19:
+					motor = sin(PI * (t / 0.19)) * (0.24 * bp + 0.16 * sin(TAU * 540.0 * t) * (0.6 + 0.4 * sin(TAU * 48.0 * t)))
+				var cut: float = 0.0
+				if t >= 0.19:
+					var ct: float = t - 0.19
+					cut = exp(-55.0 * ct) * (0.38 * hp_fast + 0.24 * sin(TAU * 1420.0 * ct))
+				sample = motor + cut
+
+			&"lucky_oil":
+				# 润滑油轻推重转：顺滑金属滑动 + 清亮改命提示音
+				var glide: float = sin(PI * u) * 0.22 * sin(TAU * lerpf(320.0, 920.0, u) * t)
+				var chime: float = 0.0
+				if t >= 0.12:
+					var ct2: float = t - 0.12
+					chime = exp(-9.0 * ct2) * (0.34 * sin(TAU * 1174.66 * ct2) + 0.22 * sin(TAU * 1760.0 * ct2))
+				sample = glide + chime
 
 		prev_n2 = prev_n1
 		prev_n1 = n

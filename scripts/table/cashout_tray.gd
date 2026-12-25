@@ -14,7 +14,6 @@ const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
 
 const STACK_STEP_Y: float = 0.0025
-const SCRATCH_STACK_STEP_Y: float = 0.0028
 const CHIP_HEIGHT: float = 0.0052
 const TITO_STACK_STEP_Y: float = 0.0019
 const STACK_BASE_POS: Vector3 = Vector3(0.0, 0.045, 0.14)
@@ -26,7 +25,6 @@ const TICKET_BORDER_SIZE: Vector3 = Vector3(0.114, 0.0015, 0.180)
 const BREW_FACE_WIDTH: float = 0.090
 const BREW_FACE_HEIGHT: float = 0.180
 const BREW_BORDER_SIZE: Vector3 = Vector3(0.098, 0.0015, 0.188)
-const SCRATCH_CARD_SIZE: Vector3 = Vector3(0.144, 0.0022, 0.102)
 const TITO_SLIP_SIZE: Vector3 = Vector3(0.152, 0.0014, 0.068)
 const CHIP_RADIUS: float = 0.024
 const BILL_SIZE: Vector3 = Vector3(0.148, 0.0024, 0.068)
@@ -63,9 +61,6 @@ var _high_bill_mat: StandardMaterial3D
 var _gold_bill_mat: StandardMaterial3D
 var _gold_bill_ink_mat: StandardMaterial3D
 var _gold_bill_strap_mat: StandardMaterial3D
-var _scratch_base_mat: StandardMaterial3D
-var _scratch_foil_mat: StandardMaterial3D
-var _scratch_reveal_mat: StandardMaterial3D
 var _tito_paper_mat: StandardMaterial3D
 var _tito_header_mat: StandardMaterial3D
 var _tito_ink_mat: StandardMaterial3D
@@ -85,9 +80,6 @@ var _karrots_flap_mesh: BoxMesh
 var _brew_flap_mesh: BoxMesh
 var _one_nation_flap_mesh: BoxMesh
 var _strip_flap_mesh: BoxMesh
-var _scratch_body_mesh: BoxMesh
-var _scratch_rim_mesh: BoxMesh
-var _scratch_foil_mesh: BoxMesh
 var _tito_body_mesh: BoxMesh
 var _tito_header_mesh: BoxMesh
 var _chip_cyl_mesh: CylinderMesh
@@ -359,15 +351,6 @@ func _stack_voucher(voucher: PayoutVoucher, animate: bool) -> void:
 	var target_rot: Vector3 = Vector3(0.0, randf_range(-0.055, 0.055), 0.0)
 
 	match voucher.visual_kind:
-		PayoutVoucher.VISUAL_SCRATCH_CARD:
-			item_node = _build_scratch_card_mesh(voucher)
-			item_node.name = "WinScratchCard_%d_%d" % [stack_index, voucher.voucher_id]
-			target_pos = Vector3(
-				STACK_BASE_POS.x + randf_range(-0.012, 0.012),
-				_stack_top_y + SCRATCH_CARD_SIZE.y * 0.5,
-				STACK_BASE_POS.z + randf_range(-0.010, 0.010)
-			)
-			_stack_top_y += SCRATCH_STACK_STEP_Y
 		PayoutVoucher.VISUAL_CASINO_CHIP:
 			var chip_count: int = _chip_count_for_payout(voucher.payout)
 			item_node = _build_casino_chip_stack_mesh(voucher, chip_count)
@@ -445,62 +428,6 @@ func _build_generic_pull_tab_voucher_mesh(voucher: PayoutVoucher) -> Node3D:
 	lbl.modulate = Color("#24170a")
 	lbl.text = "$%d" % voucher.payout
 	card.add_child(lbl)
-	return card
-
-
-func _build_scratch_card_mesh(voucher: PayoutVoucher) -> Node3D:
-	var card: Node3D = Node3D.new()
-
-	var rim: MeshInstance3D = MeshInstance3D.new()
-	rim.name = "ScratchGoldRim"
-	rim.mesh = _scratch_rim_mesh
-	rim.material_override = _jackpot_border_mat if voucher.is_big_win else _gold_border_mat
-	card.add_child(rim)
-
-	var body: MeshInstance3D = MeshInstance3D.new()
-	body.name = "ScratchBody"
-	body.mesh = _scratch_body_mesh
-	body.material_override = _scratch_base_mat
-	body.position = Vector3(0.0, 0.0004, 0.0)
-	card.add_child(body)
-
-	# 顶部金属光泽标题条与 3 格已刮开银箔中奖区
-	var header: MeshInstance3D = MeshInstance3D.new()
-	header.mesh = _geo.box(Vector3(SCRATCH_CARD_SIZE.x - 0.012, 0.0004, 0.022), 0.0)
-	header.material_override = _gold_border_mat
-	header.position = Vector3(0.0, SCRATCH_CARD_SIZE.y * 0.5 + 0.00055, -0.032)
-	card.add_child(header)
-
-	for i: int in range(-1, 2):
-		var foil: MeshInstance3D = MeshInstance3D.new()
-		foil.name = "ScratchCell_%d" % (i + 1)
-		foil.mesh = _scratch_foil_mesh
-		foil.material_override = _scratch_reveal_mat if i == 0 else _scratch_foil_mat
-		foil.position = Vector3(float(i) * 0.041, SCRATCH_CARD_SIZE.y * 0.5 + 0.0006, 0.012)
-		card.add_child(foil)
-
-	var title_lbl: Label3D = Label3D.new()
-	title_lbl.font = _font
-	title_lbl.font_size = 34
-	title_lbl.pixel_size = 0.00034
-	title_lbl.position = Vector3(0.0, SCRATCH_CARD_SIZE.y * 0.5 + 0.0011, -0.032)
-	title_lbl.rotation.x = -PI * 0.5
-	title_lbl.modulate = Color("#1d1006")
-	title_lbl.text = voucher.display_title if not voucher.display_title.is_empty() else "SCRATCH WIN"
-	card.add_child(title_lbl)
-
-	var amt_lbl: Label3D = Label3D.new()
-	amt_lbl.font = _font
-	amt_lbl.font_size = 44
-	amt_lbl.pixel_size = 0.00040
-	amt_lbl.position = Vector3(0.0, SCRATCH_CARD_SIZE.y * 0.5 + 0.0012, 0.012)
-	amt_lbl.rotation.x = -PI * 0.5
-	amt_lbl.modulate = GOLD_BRIGHT if voucher.is_big_win else Color("#184f2b")
-	amt_lbl.outline_size = 6
-	amt_lbl.outline_modulate = Color("#0c0a12")
-	amt_lbl.text = "$%d" % voucher.payout
-	card.add_child(amt_lbl)
-
 	return card
 
 
@@ -1199,15 +1126,6 @@ func _init_resources() -> void:
 	_strip_flap_mesh = BoxMesh.new()
 	_strip_flap_mesh.size = Vector3(0.020, 0.0006, 0.018)
 
-	_scratch_body_mesh = BoxMesh.new()
-	_scratch_body_mesh.size = SCRATCH_CARD_SIZE
-
-	_scratch_rim_mesh = BoxMesh.new()
-	_scratch_rim_mesh.size = Vector3(SCRATCH_CARD_SIZE.x + 0.007, 0.0016, SCRATCH_CARD_SIZE.z + 0.007)
-
-	_scratch_foil_mesh = BoxMesh.new()
-	_scratch_foil_mesh.size = Vector3(0.036, 0.0004, 0.044)
-
 	_tito_body_mesh = BoxMesh.new()
 	_tito_body_mesh.size = TITO_SLIP_SIZE
 
@@ -1344,24 +1262,6 @@ func _init_resources() -> void:
 	_gold_bill_strap_mat.emission_enabled = true
 	_gold_bill_strap_mat.emission = Color("#ff4778")
 	_gold_bill_strap_mat.emission_energy_multiplier = 0.45
-
-	_scratch_base_mat = StandardMaterial3D.new()
-	_scratch_base_mat.albedo_color = Color("#1e2640")
-	_scratch_base_mat.metallic = 0.55
-	_scratch_base_mat.roughness = 0.26
-	_surfaces.apply(_scratch_base_mat, &"brushed", 0.08)
-
-	_scratch_foil_mat = StandardMaterial3D.new()
-	_scratch_foil_mat.albedo_color = Color("#ced6e6")
-	_scratch_foil_mat.metallic = 0.86
-	_scratch_foil_mat.roughness = 0.20
-
-	_scratch_reveal_mat = StandardMaterial3D.new()
-	_scratch_reveal_mat.albedo_color = Color("#fff2be")
-	_scratch_reveal_mat.roughness = 0.52
-	_scratch_reveal_mat.emission_enabled = true
-	_scratch_reveal_mat.emission = Color("#ffe082")
-	_scratch_reveal_mat.emission_energy_multiplier = 0.35
 
 	_tito_paper_mat = StandardMaterial3D.new()
 	_tito_paper_mat.albedo_color = Color("#f4f6f4")

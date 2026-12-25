@@ -6,7 +6,7 @@
 
 \- Keep all cross-module communication strictly via `EventBus` and `GameState` autoloads.
 
-\- Do not rely on external `.glb`, `.png`, or `.wav` assets; build clean procedural meshes (`BoxMesh`, `PlaneMesh`, `QuadMesh`, `StandardMaterial3D`) and procedural textures/audio so the project runs immediately out of the box, while keeping asset swap points clean.
+- Build all 3D models purely in Godot using procedural meshes (`BoxMesh`, `PlaneMesh`, `QuadMesh`, `SurfaceTool`, `StandardMaterial3D`) and procedural textures/audio (no Blender scripts or external `.glb` models); existing 2D `.png` icons/textures under `assets/textures/` and audio resources under `assets/audio/` may be kept, while keeping asset swap points clean.
 
 \- When creating `.tscn` files, keep them minimal and valid Godot 4 format (`format=3`), or assemble child meshes cleanly inside `\_ready()` to avoid broken SubResource IDs.
 

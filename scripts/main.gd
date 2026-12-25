@@ -547,12 +547,12 @@ func _neon() -> void:
 
 func _shelf(side: int, bottles: Array[StandardMaterial3D]) -> void:
 	var shelf: Node3D = _mount(_room, "LeftShelf" if side < 0 else "RightShelf", Vector3(side * 1.74, 1.55, -0.24))
-	_box(shelf, Vector3.ZERO, Vector3(1.37, 0.064, 0.39), _steel, 0.009)
-	for x: float in [-0.585, 0.585]:
-		_box(shelf, Vector3(x, -0.151, -0.172), Vector3(0.048, 0.257, 0.054), _steel)
-		_box(shelf, Vector3(x, -0.138, -0.018), Vector3(0.031, 0.361, 0.031), _steel).rotation.x = 0.87
 
 	if side < 0:
+		_box(shelf, Vector3.ZERO, Vector3(1.37, 0.064, 0.39), _steel, 0.009)
+		for x: float in [-0.585, 0.585]:
+			_box(shelf, Vector3(x, -0.151, -0.172), Vector3(0.048, 0.257, 0.054), _steel)
+			_box(shelf, Vector3(x, -0.138, -0.018), Vector3(0.031, 0.361, 0.031), _steel).rotation.x = 0.87
 		for x: float in [-0.585, 0.0, 0.585]:
 			_rod(shelf, Vector3(x, 0.032, 0.159), Vector3(x, 0.099, 0.159), 0.008, _brass)
 		_rod(shelf, Vector3(-0.638, 0.097, 0.159), Vector3(0.638, 0.097, 0.159), 0.007, _brass)
@@ -571,10 +571,55 @@ func _shelf(side: int, bottles: Array[StandardMaterial3D]) -> void:
 			_rod(shelf, foot + Vector3.UP * 0.046, foot + Vector3.UP * 0.112, radius + 0.0025, _brass)
 			_rod(shelf, foot + Vector3.UP * 0.071, foot + Vector3.UP * 0.085, radius + 0.005, _shell)
 	else:
-		# 右架改造为实体项目执照陈列架：前侧黄铜护栏压低为精致陈列低围栏（y = 0.054, z = 0.172），绝不遮挡执照铭牌文字
-		for x: float in [-0.62, -0.30, 0.0, 0.30, 0.62]:
-			_rod(shelf, Vector3(x, 0.032, 0.172), Vector3(x, 0.056, 0.172), 0.0065, _brass)
-		_rod(shelf, Vector3(-0.642, 0.054, 0.172), Vector3(0.642, 0.054, 0.172), 0.0055, _brass)
+		# 右架升级为「胡桃木 + 拉丝黄铜典藏荣誉陈列台」：严格保持架面顶高 y = 0.032 与背墙贴合深度
+		var walnut_rack: StandardMaterial3D = _finish("442416", 0.60, 0.04)
+		walnut_rack.metallic_specular = 0.26
+		_surfaces.apply(walnut_rack, &"walnut", 0.24)
+
+		# 1) 承重钢制底架 + 厚实深胡桃木展台面板（顶面精确位于 y = 0.032）
+		_box(shelf, Vector3(0.0, -0.020, -0.004), Vector3(1.36, 0.024, 0.382), _steel, 0.006)
+		_box(shelf, Vector3(0.0, 0.012, 0.0), Vector3(1.39, 0.040, 0.398), walnut_rack, 0.006)
+		# 前缘黄铜倒角收边条 + 上下阶梯压线 + 两侧包边 + 沉头黄铜铆钉
+		_mesh(shelf, Vector3(0.0, 0.014, 0.199), _geo.chamfered_bar(Vector3(1.394, 0.022, 0.012), 0.002, 0.002), _brass)
+		_box(shelf, Vector3(0.0, 0.029, 0.195), Vector3(1.392, 0.006, 0.010), _brass, 0.001)
+		_box(shelf, Vector3(0.0, -0.006, 0.192), Vector3(1.376, 0.005, 0.010), _brass, 0.001)
+		for sx: int in [-1, 1]:
+			_box(shelf, Vector3(sx * 0.695, 0.014, 0.002), Vector3(0.008, 0.024, 0.398), _brass, 0.002)
+		for rx: float in [-0.62, -0.31, 0.0, 0.31, 0.62]:
+			_rivet(shelf, Vector3(rx, 0.014, 0.205), 0.0042, _brass, Vector3.BACK)
+
+		# 2) 底部双侧重型壁挂支架 + 斜撑加强筋 + 黄铜法兰垫板与沉头螺栓
+		for x: float in [-0.585, 0.585]:
+			_box(shelf, Vector3(x, -0.151, -0.172), Vector3(0.052, 0.262, 0.054), _steel, 0.005)
+			_box(shelf, Vector3(x, -0.138, -0.018), Vector3(0.032, 0.362, 0.032), _steel, 0.004).rotation.x = 0.87
+			# 内侧三角斜撑加强筋与黄铜锚固垫片
+			_box(shelf, Vector3(x, -0.095, -0.072), Vector3(0.012, 0.190, 0.018), _brass, 0.002).rotation.x = 0.87
+			_box(shelf, Vector3(x, -0.034, 0.098), Vector3(0.056, 0.010, 0.068), _brass, 0.002)
+			_box(shelf, Vector3(x, -0.258, -0.145), Vector3(0.060, 0.036, 0.012), _brass, 0.002)
+			_box(shelf, Vector3(x, -0.062, -0.145), Vector3(0.060, 0.032, 0.012), _brass, 0.002)
+			for by: float in [-0.062, -0.258]:
+				_hex_bolt(shelf, Vector3(x - 0.016, by, -0.139), 0.0052, Vector3.BACK)
+				_hex_bolt(shelf, Vector3(x + 0.016, by, -0.139), 0.0052, Vector3.BACK)
+
+		# 3) 前侧车削黄铜低围栏（z = 0.174, y <= 0.060，精致且绝不遮挡执照牌底部文字）
+		var post_profile: PackedVector2Array = PackedVector2Array([
+			Vector2(0.0, 0.0), Vector2(0.0115, 0.0), Vector2(0.0115, 0.0035),
+			Vector2(0.0085, 0.0055), Vector2(0.0052, 0.0095), Vector2(0.0064, 0.0155),
+			Vector2(0.0050, 0.0205), Vector2(0.0076, 0.0235), Vector2(0.0080, 0.0260),
+			Vector2(0.0058, 0.0282), Vector2(0.0, 0.0290)
+		])
+		for x: float in [-0.635, -0.315, 0.0, 0.315, 0.635]:
+			_turn(shelf, Vector3(x, 0.032, 0.174), post_profile, _brass, 20)
+		_rod(shelf, Vector3(-0.650, 0.050, 0.174), Vector3(0.650, 0.050, 0.174), 0.0046, _brass)
+		var end_cap_profile: PackedVector2Array = PackedVector2Array([
+			Vector2(0.0, 0.0), Vector2(0.0065, 0.0), Vector2(0.0068, 0.0025),
+			Vector2(0.0046, 0.0045), Vector2(0.0075, 0.0082), Vector2(0.0076, 0.0112),
+			Vector2(0.0052, 0.0138), Vector2(0.0, 0.0146)
+		])
+		for sx: int in [-1, 1]:
+			var cap_m: MeshInstance3D = _turn(shelf, Vector3(sx * 0.648, 0.050, 0.174), end_cap_profile, _brass, 18)
+			cap_m.rotation.z = -sx * PI * 0.5
+
 		var license_rack: LicenseRackScript = LicenseRackScript.new()
 		license_rack.name = "LicenseRack"
 		shelf.add_child(license_rack)

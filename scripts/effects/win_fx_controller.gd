@@ -36,8 +36,7 @@ func _ready() -> void:
 	_build_screen_overlay()
 
 	EventBus.ticket_window_opened.connect(_on_ticket_window_opened)
-	EventBus.scratch_zone_revealed.connect(_on_scratch_zone_revealed)
-	EventBus.scratch_card_finished.connect(_on_scratch_card_finished)
+	EventBus.slot_spin_finished.connect(_on_slot_spin_finished)
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.game_reset.connect(_on_game_reset)
 
@@ -73,7 +72,7 @@ func _on_game_reset() -> void:
 
 
 func _on_station_changed(station_name: String) -> void:
-	if station_name != "table":
+	if station_name != "table" and station_name != "machine":
 		clear_fx()
 
 
@@ -97,54 +96,35 @@ func _on_ticket_window_opened(
 		_play_small_win_fx(ticket)
 
 
-func _on_scratch_zone_revealed(
-	card: ScratchCardData,
-	_zone_index: int,
-	zone_payout: int,
-	is_multiplier: bool,
-	_is_near_miss: bool
-) -> void:
-	if card == null:
+func _on_slot_spin_finished(result: SlotSpinResult) -> void:
+	if result == null or result.total_payout <= 0:
 		return
-	if zone_payout >= 1000:
-		trigger_tiered_win_fx(zone_payout, true)
-	elif zone_payout >= 100:
-		trigger_tiered_win_fx(zone_payout, true)
-	elif zone_payout > 0:
-		EventBus.sfx_requested.emit("win_small", randf_range(0.98, 1.06))
+	_align_anchor_to_slot_machine()
+	if result.is_jackpot or result.total_payout >= 250:
+		EventBus.sfx_requested.emit("slot_jackpot", 1.0)
+		trigger_tiered_win_fx(maxi(1000, result.total_payout), false)
+	elif result.is_big_win() or result.total_payout >= 100:
+		EventBus.sfx_requested.emit("slot_win_big", randf_range(0.98, 1.04))
+		trigger_tiered_win_fx(maxi(100, result.total_payout), false)
+	else:
+		EventBus.sfx_requested.emit("slot_win_small", randf_range(0.97, 1.05))
 		_add_camera_trauma(0.14)
-		_align_anchor_to_active_scratch_card()
-		var warm_emerald: Color = COLOR_SMALL_WIN_LIGHT.lerp(Color("#ffe07d"), 0.45)
-		_pulse_light(warm_emerald, 1.30, 0.04, 0.30)
-		_pulse_vignette(Color("#18e08e").lerp(COLOR_BIG_WIN_VIGNETTE, 0.40), 0.30, 0.04, 0.30)
+		_pulse_light(Color("#ff9f1c").lerp(COLOR_BIG_WIN_LIGHT, 0.5), 1.35, 0.04, 0.30)
+		_pulse_vignette(Color("#ff2e63").lerp(COLOR_BIG_WIN_VIGNETTE, 0.55), 0.32, 0.04, 0.30)
 		_fire_emitter(_small_sparkle_left)
 		_fire_emitter(_small_sparkle_right)
-	elif is_multiplier and card.multiplier_value >= 5:
-		_align_anchor_to_active_scratch_card()
-		_pulse_light(COLOR_BIG_WIN_LIGHT, 1.65, 0.04, 0.34)
-		_add_camera_trauma(0.16)
-		_fire_emitter(_small_sparkle_left)
-		_fire_emitter(_small_sparkle_right)
-
-
-func _on_scratch_card_finished(card: ScratchCardData) -> void:
-	if card == null or card.total_payout <= 0:
-		return
-	if card.total_payout >= 100:
-		trigger_tiered_win_fx(card.total_payout, true)
 
 
 ## 统一分级胜利特效入口（$100+ 大奖 / $1,000+ 超级头奖多波次爆发）。
-func trigger_tiered_win_fx(payout: int, use_scratch_anchor: bool = false) -> void:
+func trigger_tiered_win_fx(payout: int, play_default_sfx: bool = true) -> void:
 	if payout <= 0:
 		return
-	if use_scratch_anchor:
-		_align_anchor_to_active_scratch_card()
 	if payout >= 1000:
-		EventBus.sfx_requested.emit("win_big", 1.06)
+		if play_default_sfx:
+			EventBus.sfx_requested.emit("win_big", 1.06)
 		_add_camera_trauma(0.72)
 		_pulse_light_jackpot(Color("#ffe56b"), 3.4)
-		_pulse_vignette_jackpot(Color("#18e08e").lerp(COLOR_BIG_WIN_VIGNETTE, 0.65), 0.78)
+		_pulse_vignette_jackpot(Color("#ff2e63").lerp(COLOR_BIG_WIN_VIGNETTE, 0.65), 0.78)
 		_fire_emitter(_big_confetti_left)
 		_fire_emitter(_big_confetti_right)
 		_fire_emitter(_big_confetti_top)
@@ -163,7 +143,8 @@ func trigger_tiered_win_fx(payout: int, use_scratch_anchor: bool = false) -> voi
 				_add_camera_trauma(0.36)
 			)
 	elif payout >= 100:
-		EventBus.sfx_requested.emit("win_big", randf_range(0.98, 1.03))
+		if play_default_sfx:
+			EventBus.sfx_requested.emit("win_big", randf_range(0.98, 1.03))
 		_add_camera_trauma(0.42)
 		_pulse_light_jackpot(COLOR_BIG_WIN_LIGHT, 2.45)
 		_pulse_vignette_jackpot(COLOR_BIG_WIN_VIGNETTE, 0.58)
@@ -171,27 +152,26 @@ func trigger_tiered_win_fx(payout: int, use_scratch_anchor: bool = false) -> voi
 		_fire_emitter(_big_confetti_right)
 		_fire_emitter(_big_confetti_top)
 	else:
-		EventBus.sfx_requested.emit("win_small", randf_range(0.98, 1.04))
+		if play_default_sfx:
+			EventBus.sfx_requested.emit("win_small", randf_range(0.98, 1.04))
 		_add_camera_trauma(0.16)
 		_pulse_light(COLOR_SMALL_WIN_LIGHT, 1.25, 0.04, 0.30)
 		_fire_emitter(_small_sparkle_left)
 		_fire_emitter(_small_sparkle_right)
 
 
-func _align_anchor_to_active_scratch_card() -> void:
+func _align_anchor_to_slot_machine() -> void:
 	if _fx_anchor == null:
 		return
 	var root: Node = get_parent()
 	if root != null:
-		var table_bay: Node = root.get_node_or_null("TearTableRoot/TableBay/ActiveTableModule")
-		if table_bay != null:
-			for mod: Node in table_bay.get_children():
-				if mod.has_method("get_active_card"):
-					var card: Node3D = mod.call("get_active_card") as Node3D
-					if card != null and is_instance_valid(card) and card.is_inside_tree():
-						_fx_anchor.global_transform = card.global_transform
-						return
-	_fx_anchor.global_transform = _default_closeup_world
+		var marker: Node3D = root.get_node_or_null("MachineMarker") as Node3D
+		if marker != null:
+			var mx: Transform3D = marker.global_transform
+			var origin: Vector3 = mx.origin - mx.basis.z * 0.42 + mx.basis.y * 0.02
+			_fx_anchor.global_transform = Transform3D(mx.basis.orthonormalized(), origin)
+			return
+	_fx_anchor.global_transform = Transform3D(Basis.IDENTITY, Vector3(0.0, 1.22, 0.58))
 
 
 func _play_small_win_fx(ticket: TicketData) -> void:

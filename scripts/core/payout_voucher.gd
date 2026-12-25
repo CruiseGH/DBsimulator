@@ -1,15 +1,13 @@
 extends RefCounted
 class_name PayoutVoucher
 
-## 通用待兑现凭证：统一表达所有博彩项目（拉片票、刮刮卡、筹码桌、老虎机等）产生的待兑奖资产。
+## 通用待兑现凭证：统一表达所有博彩项目（拉片票、赌场老虎机、筹码桌等）产生的待兑奖资产。
 
 const MODE_PULL_TAB: String = "pull_tab"
-const MODE_SCRATCH_OFF: String = "scratch_off"
+const MODE_SLOT_MACHINE: String = "slot_machine"
 const MODE_TABLE_GAME: String = "table_game"
-const MODE_HIGH_SLOT: String = "high_slot"
 
 const VISUAL_PULL_TAB_TICKET: String = "pull_tab_ticket"
-const VISUAL_SCRATCH_CARD: String = "scratch_card"
 const VISUAL_CASINO_CHIP: String = "casino_chip"
 const VISUAL_TITO_SLIP: String = "tito_slip"
 

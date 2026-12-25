@@ -14,9 +14,11 @@ const SCOPE_LICENSE: String = "license"
 
 const GAME_ID_ALL: String = "all"
 const GAME_ID_PULL_TAB: String = "pull_tab"
+const GAME_ID_SLOT_MACHINE: String = "slot_machine"
 
 const LABEL_SCOPE_GLOBAL: String = "全馆通用"
 const LABEL_SCOPE_PULL_TAB: String = "撕撕乐专精"
+const LABEL_SCOPE_SLOT_MACHINE: String = "老虎机专精"
 const LABEL_SCOPE_LICENSE: String = "项目执照"
 
 const ID_DEAL_SCANNER: String = "deal_scanner"
@@ -29,6 +31,11 @@ const ID_NEAR_MISS_TAPE: String = "near_miss_tape"
 const ID_LUCKY_MAGNET: String = "lucky_magnet"
 const ID_COLD_STREAK_POLICY: String = "cold_streak_policy"
 const ID_CASHOUT_DICE: String = "cashout_dice"
+const ID_SLOT_TURBO_MOTOR: String = "slot_turbo_motor"
+const ID_SLOT_WEIGHTED_LEVER: String = "slot_weighted_lever"
+const ID_SLOT_MAGNETIC_BRAKE: String = "slot_magnetic_brake"
+const ID_SLOT_HEAT_SENSOR: String = "slot_heat_sensor"
+const ID_SLOT_LUCKY_OIL: String = "slot_lucky_oil"
 
 const VIP_CASHOUT_THRESHOLD: int = 100
 const VIP_CASHOUT_BONUS_RATE: float = 0.15
@@ -55,6 +62,13 @@ const COLD_STREAK_BONUS_PER_STACK: float = 0.10
 const CASHOUT_DICE_WIN_CHANCE: float = 0.50
 const CASHOUT_DICE_WIN_MULTIPLIER: float = 2.0
 const CASHOUT_DICE_LOSE_MULTIPLIER: float = 0.5
+
+const SLOT_TURBO_CRIT_CHANCE: float = 0.30
+const SLOT_TURBO_CRIT_MULTIPLIER: float = 1.5
+const SLOT_TURBO_MAX_BET_MULT: int = 3
+const SLOT_MAGNETIC_BRAKE_LV1: float = 0.18
+const SLOT_MAGNETIC_BRAKE_LV2: float = 0.35
+const SLOT_HEAT_ANNEAL_COST: int = 10
 
 const SHOP_TOP_SLOT_COUNT: int = 3
 const SHOP_BOTTOM_SLOT_COUNT: int = 3
@@ -259,6 +273,16 @@ static func get_lucky_magnet_chance(upgrade_level: int) -> float:
 			return LUCKY_MAGNET_ADVANTAGE_LV2 if upgrade_level > 2 else 0.0
 
 
+static func get_slot_magnetic_brake_chance(upgrade_level: int) -> float:
+	match upgrade_level:
+		1:
+			return SLOT_MAGNETIC_BRAKE_LV1
+		2:
+			return SLOT_MAGNETIC_BRAKE_LV2
+		_:
+			return SLOT_MAGNETIC_BRAKE_LV2 if upgrade_level > 2 else 0.0
+
+
 static func get_cold_streak_stacks(loss_streak: int) -> int:
 	if loss_streak <= 0:
 		return 0
@@ -444,6 +468,92 @@ static func _ensure_initialized() -> void:
 			1,
 			1,
 			Color("#45f2ff")
+		),
+		# 下层：赌场老虎机专精池（5 款）
+		_make_item(
+			ID_SLOT_TURBO_MOTOR,
+			"涡轮加速马达",
+			"涡轮马达",
+			"滚轮旋转与停顿节奏提速 40%；且小额中奖（≤ 注额×3）有 30% 概率触发「超频复算」，奖金 ×1.5（向上取整，可与连黑保底/双倍印章叠加）。",
+			TYPE_PERMANENT,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_SLOT_MACHINE,
+			LABEL_SCOPE_SLOT_MACHINE,
+			[55],
+			1,
+			0,
+			"slot_turbo_motor",
+			1,
+			0,
+			Color("#ff6b4a")
+		),
+		_make_item(
+			ID_SLOT_WEIGHTED_LEVER,
+			"配重铅芯拉杆",
+			"配重拉杆",
+			"右侧摇杆球头升级为鎏金重球；所有包含 2X WILD 百搭的中奖线倍率升级为 ×3（双百搭 ×9），大幅拉高五线爆奖天花板。",
+			TYPE_PERMANENT,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_SLOT_MACHINE,
+			LABEL_SCOPE_SLOT_MACHINE,
+			[65],
+			1,
+			0,
+			"slot_weighted_lever",
+			1,
+			1,
+			Color("#ffd54f")
+		),
+		_make_item(
+			ID_SLOT_MAGNETIC_BRAKE,
+			"磁力滚轴刹车",
+			"磁力刹车",
+			"在滚轮腔外挂电磁制动线圈：Lv1 18% 概率、Lv2 35% 概率在每次旋转时额外模拟一组停轴结果并择高输出。",
+			TYPE_TIERED,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_SLOT_MACHINE,
+			LABEL_SCOPE_SLOT_MACHINE,
+			[50, 105],
+			2,
+			0,
+			"slot_magnetic_brake",
+			1,
+			2,
+			Color("#45f2ff")
+		),
+		_make_item(
+			ID_SLOT_HEAT_SENSOR,
+			"热机频谱探测仪",
+			"热机探测仪",
+			"机台顶部外挂频谱指示仪，实时显示当前有效期望 RTP% 与近期命中率，并解锁 $10「冷机退火」键（下一转 3 选 1 择高热机爆发）。",
+			TYPE_PERMANENT,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_SLOT_MACHINE,
+			LABEL_SCOPE_SLOT_MACHINE,
+			[50],
+			1,
+			0,
+			"slot_heat_sensor",
+			1,
+			0,
+			Color("#ff2e63")
+		),
+		_make_item(
+			ID_SLOT_LUCKY_OIL,
+			"幸运润滑油",
+			"幸运润滑油 +3",
+			"消耗品（可叠加）：每次购买 +3 次充能。当本轮未中奖且前两轴触发高奖听牌（777/2X/钻石）时，自动消耗 1 次触发第 3 轴免费轻推重转！",
+			TYPE_CONSUMABLE,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_SLOT_MACHINE,
+			LABEL_SCOPE_SLOT_MACHINE,
+			[30],
+			999,
+			3,
+			"slot_lucky_oil",
+			1,
+			1,
+			Color("#ffbe3b")
 		),
 	]
 	for item: ShopItemData in defs:

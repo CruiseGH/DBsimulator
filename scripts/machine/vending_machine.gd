@@ -748,25 +748,84 @@ func _build_chute() -> void:
 
 
 func _build_lucky_magnet_mount() -> void:
-	# 挂载于售货机右侧立柱外缘安全空位（x = 0.722, y = 1.34），完全避让票仓视窗、按钮与门锁。
+	# 挂载于售货机右侧中上部立柱外缘安全空位（y = 1.135），在主镜头下彻底避开背景管道压力表（x=0.997, y=1.303），
+	# 同时严格避让下方 T-Handle 安全门锁（y <= 0.928）与前缘蓝色霓虹灯管。
 	_magnet_root = Node3D.new()
 	_magnet_root.name = "LuckyMagnetMount"
-	_magnet_root.position = Vector3(0.724, 1.345, 0.014)
-	_magnet_root.rotation = Vector3(0.0, -0.18, -PI * 0.5)
+	_magnet_root.position = Vector3(0.718, 1.135, 0.014)
+	_magnet_root.rotation = Vector3(0.0, -0.14, 0.0)
 	_magnet_root.visible = false
 	add_child(_magnet_root)
+
+	# 黑市外挂改装抱箍/L型角铁安装座 + 防刮橡胶垫片 + 紧固螺栓 + 接线柱与编织电源线
+	var retrofit: Node3D = Node3D.new()
+	retrofit.name = "RetrofitBracket"
+	_magnet_root.add_child(retrofit)
+
+	# 1) 贴合机台右侧立柱的橡胶防刮垫片与重型钢制背板
+	_box(retrofit, Vector3(-0.002, 0.0, 0.0), Vector3(0.006, 0.128, 0.060), _rubber_mat, 0.001)
+	_box(retrofit, Vector3(0.005, 0.0, 0.0), Vector3(0.009, 0.120, 0.054), _steel, 0.002)
+	# 上下 L 型角铁抱箍耳片 + 黄铜加强筋 + 紧固六角螺栓
+	for sy: float in [-1.0, 1.0]:
+		_box(retrofit, Vector3(0.022, sy * 0.048, 0.0), Vector3(0.036, 0.010, 0.048), _steel, 0.002)
+		_box(retrofit, Vector3(0.018, sy * 0.039, 0.021), Vector3(0.024, 0.014, 0.005), _gold, 0.001)
+		_box(retrofit, Vector3(0.018, sy * 0.039, -0.021), Vector3(0.024, 0.014, 0.005), _gold, 0.001)
+		for sz: float in [-0.017, 0.017]:
+			var bolt: MeshInstance3D = _mesh(retrofit, Vector3(0.011, sy * 0.054, sz), _geo.hex_prism(0.0042, 0.006), _chrome)
+			bolt.rotation.z = PI * 0.5
+		_mesh(retrofit, Vector3(0.028, sy * 0.056, 0.0), _geo.hex_prism(0.0045, 0.008), _gold)
+
+	# 2) 下方黑市供电接线盒 + 铜接线柱 + 短段编织电源线接入机台侧缝
+	var jbox: Node3D = Node3D.new()
+	jbox.position = Vector3(0.008, -0.072, -0.004)
+	retrofit.add_child(jbox)
+	_box(jbox, Vector3.ZERO, Vector3(0.022, 0.026, 0.034), _polymer, 0.003)
+	_box(jbox, Vector3(0.010, 0.0, 0.0), Vector3(0.004, 0.020, 0.026), _gold, 0.001)
+	for sz: float in [-0.007, 0.007]:
+		var term: MeshInstance3D = _mesh(jbox, Vector3(0.014, 0.003, sz), _geo.cylinder(0.0032, 0.007), _gold)
+		term.rotation.z = PI * 0.5
+	var tap_led: MeshInstance3D = _mesh(jbox, Vector3(0.012, -0.006, 0.0), _geo.dome(0.0028, 0.0024, 10, 4), _amber_led)
+	tap_led.rotation.z = -PI * 0.5
+
+	var cable_mat: StandardMaterial3D = _material(Color("1a1d24"))
+	cable_mat.roughness = 0.82
+	cable_mat.metallic = 0.08
+	_surfaces.apply(cable_mat, &"rubber_rib", 0.24)
+	var cable_pts: PackedVector3Array = PackedVector3Array([
+		Vector3(0.016, -0.068, 0.006),
+		Vector3(0.026, -0.084, 0.002),
+		Vector3(0.022, -0.104, -0.018),
+		Vector3(0.006, -0.114, -0.044),
+		Vector3(-0.008, -0.110, -0.064),
+	])
+	_mesh(retrofit, Vector3.ZERO, _geo.tube(cable_pts, 0.0042), cable_mat)
+	var coil_lead: PackedVector3Array = PackedVector3Array([
+		Vector3(0.018, -0.062, -0.006),
+		Vector3(0.036, -0.056, -0.002),
+		Vector3(0.058, -0.044, 0.004),
+	])
+	_mesh(retrofit, Vector3.ZERO, _geo.tube(coil_lead, 0.0024), _gold)
+	var grommet: MeshInstance3D = _mesh(retrofit, Vector3(-0.006, -0.110, -0.064), _geo.cylinder(0.0085, 0.006), _rubber_mat)
+	grommet.rotation.z = PI * 0.5
+
+	# 3) 磁铁本体挂点（精准坐入抱箍马鞍槽，保留 Lv1 / Lv2 外观切换）
+	var mag_holder: Node3D = Node3D.new()
+	mag_holder.name = "MagnetHolder"
+	mag_holder.position = Vector3(0.010, 0.0, 0.0)
+	mag_holder.rotation = Vector3(0.0, 0.0, -PI * 0.5)
+	_magnet_root.add_child(mag_holder)
 
 	var props: Props = Props.new()
 	_magnet_lv1 = Node3D.new()
 	_magnet_lv1.name = "MagnetLv1"
 	_magnet_lv1.visible = false
-	_magnet_root.add_child(_magnet_lv1)
+	mag_holder.add_child(_magnet_lv1)
 	props.build_magnet(_magnet_lv1, false, 1)
 
 	_magnet_lv2 = Node3D.new()
 	_magnet_lv2.name = "MagnetLv2"
 	_magnet_lv2.visible = false
-	_magnet_root.add_child(_magnet_lv2)
+	mag_holder.add_child(_magnet_lv2)
 	props.build_magnet(_magnet_lv2, false, 2)
 
 

@@ -61,11 +61,11 @@ signal license_rack_toggled(is_open: bool)
 signal license_rack_toggle_requested(open: bool)
 signal license_rack_item_hovered(mode_id: String)
 
-## 高面额刮刮乐（阶段 2C）
-signal scratch_cards_dispensed(cards: Array)
-signal scratch_zone_revealed(card: ScratchCardData, zone_index: int, zone_payout: int, is_multiplier: bool, is_near_miss: bool)
-signal scratch_card_finished(card: ScratchCardData)
-signal active_scratch_card_changed(has_active: bool)
+## 3×3 机械老虎机
+signal slot_spin_started(bet_amount: int)
+signal slot_reel_stopped(reel_index: int, is_near_miss_active: bool)
+signal slot_spin_finished(result: SlotSpinResult)
+signal slot_state_changed(state: Dictionary)
 
 ## 隐藏测试模式状态同步
 signal test_mode_changed(enabled: bool)

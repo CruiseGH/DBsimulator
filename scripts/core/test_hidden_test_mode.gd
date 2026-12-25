@@ -83,7 +83,7 @@ func _test_game_state_debug_api() -> void:
 
 	# 3) 一键解锁全部项目执照（支持立即测试高消费项目）
 	var total_modes: int = GameModeRegistry.get_all_modes().size()
-	assert(total_modes >= 4)
+	assert(total_modes >= 3)
 	var unlocked_now: int = int(gs.call("debug_unlock_all_game_modes"))
 	assert(unlocked_now == total_modes - 1, "应解锁除默认撕撕乐外的全部 %d 个项目" % (total_modes - 1))
 	for cfg: GameModeConfig in GameModeRegistry.get_all_modes():
@@ -178,8 +178,8 @@ func _test_hud_hidden_panel_and_shortcut() -> void:
 	assert(int(gs.get("cash")) == 11100)
 
 	btn_unlock.pressed.emit()
-	assert(bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SCRATCH_OFF)))
-	assert(bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_HIGH_SLOT)))
+	assert(bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SLOT_MACHINE)))
+	assert(bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_TABLE_GAME)))
 	assert("已解锁" in btn_unlock.text)
 
 	btn_max.pressed.emit()

@@ -71,17 +71,15 @@ func _test_payout_voucher_and_mode_registry() -> void:
 	assert(v_chip.payout == 250 and v_chip.base_bet == 25)
 	assert(v_chip.get_ticket_payload() == null)
 
-	# 2) GameModeRegistry 默认项目与注额递增梯度
+	# 2) GameModeRegistry 默认项目与注额递增梯度（3 槽：撕撕乐 → 赌场老虎机 → 黑市筹码桌）
 	var modes: Array[GameModeConfig] = GameModeRegistry.get_all_modes()
-	assert(modes.size() >= 4, "应至少注册 4 个梯度项目")
+	assert(modes.size() >= 3, "应至少注册 3 个梯度项目")
 	var pull_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_PULL_TAB)
 	assert(pull_cfg != null and pull_cfg.unlock_price == 0 and pull_cfg.stake_tier_label == "$1 起步")
-	var scratch_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_SCRATCH_OFF)
-	assert(scratch_cfg != null and scratch_cfg.unlock_price > 0)
+	var slot_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_SLOT_MACHINE)
+	assert(slot_cfg != null and slot_cfg.unlock_price > 0 and slot_cfg.is_implemented)
 	var table_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_TABLE_GAME)
-	assert(table_cfg != null and table_cfg.unlock_price > scratch_cfg.unlock_price)
-	var slot_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_HIGH_SLOT)
-	assert(slot_cfg != null and slot_cfg.unlock_price > table_cfg.unlock_price)
+	assert(table_cfg != null and table_cfg.unlock_price > slot_cfg.unlock_price)
 
 	# 动态注册与注销扩展校验
 	var custom_cfg: GameModeConfig = GameModeConfig.new(
@@ -93,7 +91,7 @@ func _test_payout_voucher_and_mode_registry() -> void:
 		Color("ff66cc"),
 		"",
 		"",
-		PayoutVoucher.VISUAL_SCRATCH_CARD,
+		PayoutVoucher.VISUAL_TITO_SLIP,
 		"",
 		"临时校验项目",
 		false
@@ -114,27 +112,26 @@ func _test_game_state_mixed_vouchers_and_guards() -> void:
 	# 默认仅解锁 pull_tab 且当前处于 pull_tab
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_PULL_TAB)
 	assert(bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_PULL_TAB)))
-	assert(not bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SCRATCH_OFF)))
+	assert(not bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SLOT_MACHINE)))
 
 	# 未解锁项目请求切换应被阻断
-	assert(not bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SCRATCH_OFF)))
+	assert(not bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_PULL_TAB)
 
-	# 购买 VIP 返利卡 ($75) + 混入 4 种不同类型凭证
+	# 购买 VIP 返利卡 ($75) + 混入 3 种不同类型凭证
 	assert(bool(gs.call("purchase_shop_item", Catalog.ID_VIP_CASHOUT_CARD)))
 	var t_win: TicketData = _make_opened_ticket(2001, 20)
 	gs.call("register_finished_ticket", t_win)
 	assert((gs.get("pending_vouchers") as Array).size() == 1)
 	assert((gs.get("pending_win_tickets") as Array).size() == 1)
 
-	gs.call("create_payout_voucher", PayoutVoucher.MODE_SCRATCH_OFF, PayoutVoucher.VISUAL_SCRATCH_CARD, 30, 5, "金箔刮刮乐", false)
-	gs.call("create_payout_voucher", PayoutVoucher.MODE_TABLE_GAME, PayoutVoucher.VISUAL_CASINO_CHIP, 50, 25, "红筹码", true)
-	gs.call("create_payout_voucher", PayoutVoucher.MODE_HIGH_SLOT, PayoutVoucher.VISUAL_TITO_SLIP, 100, 10, "TITO #88", true)
+	gs.call("create_payout_voucher", PayoutVoucher.MODE_TABLE_GAME, PayoutVoucher.VISUAL_CASINO_CHIP, 80, 25, "红筹码", true)
+	gs.call("create_payout_voucher", PayoutVoucher.MODE_SLOT_MACHINE, PayoutVoucher.VISUAL_TITO_SLIP, 100, 10, "TITO #88", true)
 
-	assert((gs.get("pending_vouchers") as Array).size() == 4, "4 种凭证应统一进入 pending_vouchers")
+	assert((gs.get("pending_vouchers") as Array).size() == 3, "3 种凭证应统一进入 pending_vouchers")
 	assert(int(gs.call("get_pending_win_total")) == 200, "混堆待兑现总额应为 $200")
 
-	# 统一 cash_out_all 结算全部 4 种凭证并叠加 VIP +15% ($200 + $30 = $230)
+	# 统一 cash_out_all 结算全部凭证并叠加 VIP +15% ($200 + $30 = $230)
 	var cash_before: int = int(gs.get("cash"))
 	var cashed: int = int(gs.call("cash_out_all"))
 	assert(cashed == 230, "混堆 VIP 兑现应实收 $230，实际 $%d" % cashed)
@@ -142,25 +139,25 @@ func _test_game_state_mixed_vouchers_and_guards() -> void:
 	assert((gs.get("pending_vouchers") as Array).is_empty())
 	assert((gs.get("pending_win_tickets") as Array).is_empty())
 
-	# 通过黑市执照购买解锁 scratch_off
-	var scratch_lic: Catalog.ShopItemData = Catalog.get_license_for_mode(GameModeRegistry.MODE_SCRATCH_OFF)
-	assert(scratch_lic != null)
-	assert(bool(gs.call("purchase_game_mode_license", scratch_lic.item_id)))
-	assert(bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SCRATCH_OFF)))
+	# 通过黑市执照购买解锁 slot_machine
+	var slot_lic: Catalog.ShopItemData = Catalog.get_license_for_mode(GameModeRegistry.MODE_SLOT_MACHINE)
+	assert(slot_lic != null)
+	assert(bool(gs.call("purchase_game_mode_license", slot_lic.item_id)))
+	assert(bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SLOT_MACHINE)))
 
-	# 安全守卫：出票中或发收票动画中必须阻断切换
+	# 安全守卫：出票中、旋转中或发收票动画中必须阻断切换
 	gs.call("set_dispensing", true)
-	assert(not bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SCRATCH_OFF)), "出票中必须阻断项目切换")
+	assert(not bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)), "出票中必须阻断项目切换")
 	gs.call("set_dispensing", false)
 
 	gs.call("update_table_state", {"ticket_flying": true})
-	assert(not bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SCRATCH_OFF)), "桌面动画中必须阻断项目切换")
+	assert(not bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)), "桌面动画中必须阻断项目切换")
 	gs.call("update_table_state", {"ticket_flying": false})
 
 	# 安全后允许切换并正确同步 active_game_mode / active_game_id
-	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SCRATCH_OFF)))
-	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_SCRATCH_OFF)
-	assert(str(gs.get("active_game_id")) == GameModeRegistry.MODE_SCRATCH_OFF)
+	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
+	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_SLOT_MACHINE)
+	assert(str(gs.get("active_game_id")) == GameModeRegistry.MODE_SLOT_MACHINE)
 
 	gs.call("reset_game", 100)
 
@@ -181,22 +178,20 @@ func _test_cashout_tray_multi_voucher_stacking() -> void:
 	assert(int(tray.call("get_stacked_count")) == 1, "拉片票结算应恰好堆叠 1 个模型，实际 %d" % int(tray.call("get_stacked_count")))
 	assert(int(tray.call("get_pending_total")) == 25)
 
-	# 2) 依次追加刮刮卡、高额筹码、TITO 条码凭条，验证同盘混堆与实时累加
-	gs.call("create_payout_voucher", PayoutVoucher.MODE_SCRATCH_OFF, PayoutVoucher.VISUAL_SCRATCH_CARD, 45, 5, "黄金刮刮卡", false)
-	gs.call("create_payout_voucher", PayoutVoucher.MODE_TABLE_GAME, PayoutVoucher.VISUAL_CASINO_CHIP, 150, 25, "红筹码堆", true)
-	gs.call("create_payout_voucher", PayoutVoucher.MODE_HIGH_SLOT, PayoutVoucher.VISUAL_TITO_SLIP, 300, 100, "TITO-9901", true)
+	# 2) 依次追加高额筹码、TITO 条码凭条，验证同盘混堆与实时累加
+	gs.call("create_payout_voucher", PayoutVoucher.MODE_TABLE_GAME, PayoutVoucher.VISUAL_CASINO_CHIP, 195, 25, "红筹码堆", true)
+	gs.call("create_payout_voucher", PayoutVoucher.MODE_SLOT_MACHINE, PayoutVoucher.VISUAL_TITO_SLIP, 300, 25, "TITO-9901", true)
 
-	assert(int(tray.call("get_stacked_count")) == 4, "4 种不同凭证应全部混堆在同一托盘，实际 %d" % int(tray.call("get_stacked_count")))
+	assert(int(tray.call("get_stacked_count")) == 3, "3 种不同凭证应全部混堆在同一托盘，实际 %d" % int(tray.call("get_stacked_count")))
 	assert(int(tray.call("get_pending_total")) == 520, "混堆总额应为 $520，实际 $%d" % int(tray.call("get_pending_total")))
 	assert(str(tray.call("get_winnings_text")).contains("$520"), "VFD 显示应包含 $520，实际 %s" % str(tray.call("get_winnings_text")))
 
 	var stack_root: Node3D = tray.get_node_or_null("WinningTicketStack") as Node3D
-	assert(stack_root != null and stack_root.get_child_count() == 4)
+	assert(stack_root != null and stack_root.get_child_count() == 3)
 	var kinds_seen: Dictionary = {}
 	for child: Node in stack_root.get_children():
 		kinds_seen[str(child.get_meta("visual_kind", ""))] = true
 	assert(kinds_seen.has(PayoutVoucher.VISUAL_PULL_TAB_TICKET))
-	assert(kinds_seen.has(PayoutVoucher.VISUAL_SCRATCH_CARD))
 	assert(kinds_seen.has(PayoutVoucher.VISUAL_CASINO_CHIP))
 	assert(kinds_seen.has(PayoutVoucher.VISUAL_TITO_SLIP))
 
@@ -254,8 +249,8 @@ func _test_main_scene_three_bay_round_trip_no_leaks() -> void:
 	var expected_pending: int = int(gs.call("get_pending_win_total"))
 	assert(expected_unopened == 1 and expected_pending == 35)
 
-	# 3) 解锁 scratch_off 与 table_game，执行多次往返热切换
-	assert(bool(gs.call("unlock_game_mode", GameModeRegistry.MODE_SCRATCH_OFF)))
+	# 3) 解锁 slot_machine 与 table_game，执行多次往返热切换
+	assert(bool(gs.call("unlock_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
 	assert(bool(gs.call("unlock_game_mode", GameModeRegistry.MODE_TABLE_GAME)))
 
 	var active_m_container: Node3D = main_inst.get_node("VendingMachineRoot/MachineBay/ActiveMachineModule") as Node3D
@@ -266,19 +261,19 @@ func _test_main_scene_three_bay_round_trip_no_leaks() -> void:
 	assert(pull_m != null and pull_m.is_mode_active and pull_m.visible)
 	assert(pull_t != null and pull_t.is_mode_active and pull_t.visible)
 
-	# 切换 pull_tab -> scratch_off -> table_game -> pull_tab
-	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SCRATCH_OFF)))
-	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_SCRATCH_OFF)
+	# 切换 pull_tab -> slot_machine -> table_game -> pull_tab
+	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
+	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_SLOT_MACHINE)
 	assert(not pull_m.visible and not pull_m.is_mode_active, "切走后 pull_tab 中槽模块应休眠隐藏")
 	assert(not pull_t.visible and not pull_t.is_mode_active, "切走后 pull_tab 左槽模块应休眠隐藏")
-	var scratch_m: StationModuleBase = main_inst.call("get_active_machine_module") as StationModuleBase
-	var scratch_t: StationModuleBase = main_inst.call("get_active_table_module") as StationModuleBase
-	assert(scratch_m != null and scratch_m.mode_id == GameModeRegistry.MODE_SCRATCH_OFF and scratch_m.visible)
-	assert(scratch_t != null and scratch_t.mode_id == GameModeRegistry.MODE_SCRATCH_OFF and scratch_t.visible)
-	var scratch_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_SCRATCH_OFF)
-	var colors_scratch: Array[Color] = main_inst.call("get_room_atmosphere_colors") as Array[Color]
-	assert(colors_scratch[0].is_equal_approx(scratch_cfg.neon_left_color), "房间左霓虹色应同步为刮刮乐主题色")
-	assert(colors_scratch[1].is_equal_approx(scratch_cfg.neon_right_color), "房间右霓虹色应同步为刮刮乐主题色")
+	var slot_m: StationModuleBase = main_inst.call("get_active_machine_module") as StationModuleBase
+	var slot_t: StationModuleBase = main_inst.call("get_active_table_module") as StationModuleBase
+	assert(slot_m != null and slot_m.mode_id == GameModeRegistry.MODE_SLOT_MACHINE and slot_m.visible)
+	assert(slot_t != null and slot_t.mode_id == GameModeRegistry.MODE_SLOT_MACHINE and slot_t.visible)
+	var slot_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_SLOT_MACHINE)
+	var colors_slot: Array[Color] = main_inst.call("get_room_atmosphere_colors") as Array[Color]
+	assert(colors_slot[0].is_equal_approx(slot_cfg.neon_left_color), "房间左霓虹色应同步为老虎机主题色")
+	assert(colors_slot[1].is_equal_approx(slot_cfg.neon_right_color), "房间右霓虹色应同步为老虎机主题色")
 
 	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_TABLE_GAME)))
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_TABLE_GAME)
@@ -294,7 +289,7 @@ func _test_main_scene_three_bay_round_trip_no_leaks() -> void:
 
 	# 再次执行 3 轮往返切换，严格校验零节点泄漏与零数据丢失
 	for _round: int in range(3):
-		assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SCRATCH_OFF)))
+		assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
 		assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_TABLE_GAME)))
 		assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_PULL_TAB)))
 
@@ -311,7 +306,7 @@ func _test_main_scene_three_bay_round_trip_no_leaks() -> void:
 	assert(main_inst.get_node_or_null("CashoutTrayRoot/CashoutTray") != null, "右槽兑奖台应始终常驻")
 
 	# 释放非默认缓存模块校验
-	main_inst.call("dispose_mode_modules", GameModeRegistry.MODE_SCRATCH_OFF)
+	main_inst.call("dispose_mode_modules", GameModeRegistry.MODE_SLOT_MACHINE)
 	assert(int(main_inst.call("get_cached_machine_module_count")) == 2)
 	assert(int(main_inst.call("get_cached_table_module_count")) == 2)
 
@@ -327,7 +322,7 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 
 	# 1) VaultShop 不再包含 ContractBay，但 ShopCatalog 执照目录仍保留供 LicenseRack 复用
 	var licenses: Array[Catalog.ShopItemData] = Catalog.get_license_items()
-	assert(licenses.size() >= 3, "ShopCatalog 应保留至少 3 项高额项目执照目录元数据")
+	assert(licenses.size() >= 2, "ShopCatalog 应保留至少 2 项高额项目执照目录元数据")
 	var vault_script: GDScript = ResourceLoader.load("res://scripts/table/vault_shop.gd") as GDScript
 	var shop: Node3D = vault_script.new() as Node3D
 	shop.call("_ready")
@@ -366,14 +361,13 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 	var left_mesh_count: int = _count_visual_instances(left_shelf)
 	assert(left_mesh_count >= 12, "LeftShelf 原有钢木架与 7 瓶装饰酒瓶不应受破坏，实际可见网格节点数 %d" % left_mesh_count)
 
-	# 校验 RightShelf/LicenseRack 4 席全项目陈列（含 pull_tab）与 3D AABB 零穿模安全包络
+	# 校验 RightShelf/LicenseRack 3 席全项目陈列（含 pull_tab / slot_machine / table_game）与 3D AABB 零穿模安全包络
 	var rack: Node3D = main_inst.get_node_or_null("Room/RightShelf/LicenseRack") as Node3D
 	assert(rack != null, "缺少 Room/RightShelf/LicenseRack")
-	assert(int(rack.call("get_plaque_count")) == 4, "LicenseRack 应陈列全部 4 席项目执照，实际 %d" % int(rack.call("get_plaque_count")))
+	assert(int(rack.call("get_plaque_count")) == 3, "LicenseRack 应陈列全部 3 席项目执照，实际 %d" % int(rack.call("get_plaque_count")))
 	assert(str(rack.call("get_plaque_mode_id", 0)) == GameModeRegistry.MODE_PULL_TAB, "第 1 席应为初始项目 pull_tab")
-	assert(str(rack.call("get_plaque_mode_id", 1)) == GameModeRegistry.MODE_SCRATCH_OFF, "第 2 席应为 scratch_off")
+	assert(str(rack.call("get_plaque_mode_id", 1)) == GameModeRegistry.MODE_SLOT_MACHINE, "第 2 席应为 slot_machine")
 	assert(str(rack.call("get_plaque_mode_id", 2)) == GameModeRegistry.MODE_TABLE_GAME, "第 3 席应为 table_game")
-	assert(str(rack.call("get_plaque_mode_id", 3)) == GameModeRegistry.MODE_HIGH_SLOT, "第 4 席应为 high_slot")
 
 	var plaque_aabbs: Array[AABB] = []
 	for idx: int in range(int(rack.call("get_plaque_count"))):
@@ -415,22 +409,22 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 
 	# 校验未解锁购照（现金不足阻断 -> 现金充足购入 -> 锁扣移除 -> 再次点击切台）
 	gs.set("cash", 100)
-	assert(not bool(rack.call("interact_plaque", 1)), "现金不足时购入 scratch_off 执照应失败")
-	assert(not bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SCRATCH_OFF)))
+	assert(not bool(rack.call("interact_plaque", 1)), "现金不足时购入 slot_machine 执照应失败")
+	assert(not bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SLOT_MACHINE)))
 	var plaque_1: Node3D = rack.call("get_plaque_root", 1) as Node3D
 	var lock1: Node3D = plaque_1.get_node_or_null("FramePivot/LockOverlay") as Node3D
 	assert(lock1 != null and lock1.visible, "未解锁态锁扣应显示")
 
 	gs.set("cash", 1000)
 	assert(bool(rack.call("interact_plaque", 1)), "现金充足时点击未解锁执照牌应成功购入")
-	assert(bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SCRATCH_OFF)))
-	assert(int(gs.get("cash")) == 700, "购入 $300 刮刮乐执照后余额应为 $700，实际 $%d" % int(gs.get("cash")))
+	assert(bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SLOT_MACHINE)))
+	assert(int(gs.get("cash")) == 700, "购入 $300 老虎机执照后余额应为 $700，实际 $%d" % int(gs.get("cash")))
 	assert(not lock1.visible, "解锁后锁扣应立即移除")
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_PULL_TAB, "首次购照后应停留当前项目，再次点击再切入")
 
-	# 再次点击已解锁执照牌 -> 切换至 scratch_off
+	# 再次点击已解锁执照牌 -> 切换至 slot_machine
 	assert(bool(rack.call("interact_plaque", 1)), "再次点击已解锁执照牌应触发热切换")
-	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_SCRATCH_OFF)
+	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_SLOT_MACHINE)
 	assert(not bool(rack.call("interact_plaque", 1)), "点击当前已激活执照牌应返回 false 并提示")
 
 	# 点击第 1 席切回 pull_tab
@@ -453,7 +447,7 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 	gs.call("reset_game", 100)
 	assert(not bool(rack.call("is_rack_open")) and not bool(gs.get("is_license_rack_open")), "reset_game 应重置执照架开关态")
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_PULL_TAB)
-	assert(not bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SCRATCH_OFF)))
+	assert(not bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SLOT_MACHINE)))
 	assert(lock1.visible, "reset_game 后未解锁项目锁扣应重新显示")
 
 	_free_node_tree(main_inst)
