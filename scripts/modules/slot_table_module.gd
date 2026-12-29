@@ -11,6 +11,8 @@ const ReelPrint = preload("res://scripts/slot/slot_reel_print.gd")
 const Props = preload("res://scripts/scene/shop_prop_builder.gd")
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
 
+const STAMP_FX_DURATION: float = 0.62
+
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
 var _font: SystemFont
@@ -232,7 +234,7 @@ func _process(delta: float) -> void:
 		return
 	_pulse_time += delta
 	_stamp_fx_time = maxf(0.0, _stamp_fx_time - delta)
-	Props.sample_motion(_stamp_root, Props.live_phase(_stamp_fx_time, 0.65), _pulse_time)
+	Props.sample_motion(_stamp_root, Props.live_phase(_stamp_fx_time, STAMP_FX_DURATION), _pulse_time)
 	if _stamp_fx_time <= 0 and GameState.double_stamp_charges <= 0:
 		_stamp_prop.hide()
 
@@ -265,7 +267,7 @@ func _on_slot_spin_finished(result: SlotSpinResult) -> void:
 	_refresh_stats()
 	if not is_mode_active or result == null or result.payout_multiplier != 2 or result.total_payout <= 0:
 		return
-	_stamp_fx_time = 0.65
+	_stamp_fx_time = STAMP_FX_DURATION
 	_sync_stamp()
 	if DisplayServer.get_name() != "headless":
 		_stamp_prop.show()

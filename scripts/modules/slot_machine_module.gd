@@ -12,11 +12,13 @@ class_name SlotMachineModule
 ## - 五款黑市附件：双速涡轮、配重杆、分级磁刹、退火仪和润滑油阀
 
 const AccessoryProps = preload("res://scripts/scene/shop_prop_builder.gd")
+const PropMotion = preload("res://scripts/scene/shop_prop_motion.gd")
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 const CabinetBuilder = preload("res://scripts/slot/slot_cabinet_builder.gd")
 const ReelPrint = preload("res://scripts/slot/slot_reel_print.gd")
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
+const CLIP_SHADER: Shader = preload("res://assets/shaders/prop_plane_clip.gdshader")
 const WIN_SHIMMER_SHADER: Shader = preload("res://assets/shaders/slot_win_shimmer.gdshader")
 
 const STEP_ANGLE: float = TAU / float(SlotMachineConfig.REEL_STOP_COUNT)
@@ -147,6 +149,9 @@ var _spin_under_glow_mat: StandardMaterial3D
 var _spin_well_glow_mat: StandardMaterial3D
 var _spin_breath_time: float = 0.0
 var _feeding_note: Node3D
+var _feeding_note_tween: Tween
+var _bill_paper_mat: ShaderMaterial
+var _bill_ink_mat: ShaderMaterial
 var _high_bill_btn_group: Node3D
 var _high_bill_blank_plate: Node3D
 var _high_bill_led_mat: StandardMaterial3D
@@ -156,8 +161,7 @@ var _high_bill_uv_bar: MeshInstance3D
 var _high_bill_uv_bar_mat: StandardMaterial3D
 var _high_bill_uv_sweep: MeshInstance3D
 var _high_bill_uv_sweep_mat: StandardMaterial3D
-var _high_bill_particles: CPUParticles3D
-var _high_bill_pop_label: Label3D
+var _high_bill_reward: Node3D
 var _high_bill_bonus_fx_time: float = 0.0
 
 ## 3×3 九窗霓虹中奖四层系统与左右 1–5 线指示牌
@@ -622,33 +626,9 @@ func _process(delta: float) -> void:
 	if _high_bill_bonus_fx_time > 0.0:
 		_high_bill_bonus_fx_time = maxf(0.0, _high_bill_bonus_fx_time - delta)
 
-	# 0) 全馆通用大面额验钞模块实时动效（双黄巡检灯交替闪烁 + 紫外导光条呼吸 + $100 触发高频爆闪扫光）
+	# 0) 全馆通用大面额验钞模块实时动效（与撕撕乐机台齐平：0.70s 紫外急扫 -> 翠绿认证 -> 暖金恢复 + 金钞返利演出）
 	if GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE):
-		var hb_burst: float = clampf(_high_bill_bonus_fx_time / 0.78, 0.0, 1.0)
-		var alt_f: float = 18.0 if hb_burst > 0.01 else 3.4
-		var wl: float = 0.5 + 0.5 * sin(_instrument_time * alt_f)
-		var wr: float = 0.5 - 0.5 * sin(_instrument_time * alt_f)
-		if _high_bill_led_mat != null:
-			_high_bill_led_mat.emission_energy_multiplier = 0.35 + wl * 1.65 + hb_burst * 3.2
-		if _high_bill_led_b_mat != null:
-			_high_bill_led_b_mat.emission_energy_multiplier = 0.35 + wr * 1.65 + hb_burst * 3.2
-		if _high_bill_led_halo != null:
-			var hs: float = 1.0 + wl * 0.22 + hb_burst * 0.85
-			_high_bill_led_halo.scale = Vector3(hs, hs, 1.0)
-		if _high_bill_uv_bar_mat != null:
-			var uv_col: Color = Color("#45f7d4").lerp(Color("#ffe066"), hb_burst * 0.55)
-			_high_bill_uv_bar_mat.albedo_color = uv_col
-			_high_bill_uv_bar_mat.emission = uv_col
-			_high_bill_uv_bar_mat.emission_energy_multiplier = 0.55 + (0.5 + 0.5 * sin(_instrument_time * 4.2)) * 0.45 + hb_burst * 2.6
-		if _high_bill_uv_sweep != null and _high_bill_uv_sweep_mat != null:
-			if hb_burst > 0.01:
-				_high_bill_uv_sweep.visible = true
-				_high_bill_uv_sweep.position.x = 0.360 + sin((1.0 - hb_burst) * TAU * 2.0) * 0.092
-				var sc_col: Color = Color(0.32, 1.0, 0.84).lerp(Color(1.0, 0.88, 0.35), hb_burst * 0.45)
-				_high_bill_uv_sweep_mat.albedo_color = Color(sc_col.r, sc_col.g, sc_col.b, clampf(hb_burst * 1.15, 0.0, 0.92))
-			else:
-				_high_bill_uv_sweep.visible = false
-				_high_bill_uv_sweep_mat.albedo_color.a = 0.0
+		_update_high_bill_fx(PropMotion.live_phase(_high_bill_bonus_fx_time, 0.70))
 
 	# 1) 涡轮加速马达实时动效：叶轮转速 + 增压压力表指针抖动爬升 + 拨片机械翻转 + 超频散热红热与排气喷焰
 	if _turbo_prop != null and _turbo_prop.visible:
@@ -1522,6 +1502,8 @@ func _init_materials() -> void:
 	_mint_soft_lit.roughness = 0.20
 	_green_led_mat = _make_lit(GREEN_LED, 1.45)
 	_tito_led_mat = _make_lit(GREEN_LED, 1.35)
+	_bill_paper_mat = _make_bill_clip_mat(Color("e7edbd"), 0.0)
+	_bill_ink_mat = _make_bill_clip_mat(Color("104635"), 0.0)
 
 	_marquee_phase_mats.clear()
 	for p: int in range(3):
@@ -2077,14 +2059,14 @@ func _build_mid_waist_instrument_belt() -> void:
 	_high_bill_uv_bar.name = "HighBillUvBar"
 	_high_bill_uv_bar.visible = false
 	var uv_grad: Gradient = Gradient.new()
-	uv_grad.colors = PackedColorArray([Color(1, 1, 1, 0), Color(1, 1, 1, 0.95), Color(1, 1, 1, 0)])
+	uv_grad.colors = PackedColorArray([Color(1, 1, 1, 0.95), Color(1, 1, 1, 0.42), Color(1, 1, 1, 0)])
 	uv_grad.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
 	var uv_tex: GradientTexture2D = GradientTexture2D.new()
 	uv_tex.gradient = uv_grad
 	uv_tex.width = 32
 	uv_tex.height = 16
-	uv_tex.fill = GradientTexture2D.FILL_LINEAR
-	uv_tex.fill_from = Vector2(0.0, 0.5)
+	uv_tex.fill = GradientTexture2D.FILL_RADIAL
+	uv_tex.fill_from = Vector2(0.5, 0.5)
 	uv_tex.fill_to = Vector2(1.0, 0.5)
 	_high_bill_uv_sweep_mat = StandardMaterial3D.new()
 	_high_bill_uv_sweep_mat.albedo_texture = uv_tex
@@ -2099,37 +2081,10 @@ func _build_mid_waist_instrument_belt() -> void:
 	_high_bill_uv_sweep.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_high_bill_uv_sweep.visible = false
 
-	var hb_spark_mesh: BoxMesh = BoxMesh.new()
-	hb_spark_mesh.size = Vector3(0.0068, 0.0068, 0.0068)
-	var hb_spark_mat: StandardMaterial3D = StandardMaterial3D.new()
-	hb_spark_mat.albedo_color = Color("#ffea7a")
-	hb_spark_mat.emission_enabled = true
-	hb_spark_mat.emission = Color("#ffc83d")
-	hb_spark_mat.emission_energy_multiplier = 3.2
-	hb_spark_mesh.material = hb_spark_mat
-	_high_bill_particles = CPUParticles3D.new()
-	_high_bill_particles.name = "SlotHighBillParticles"
-	_high_bill_particles.position = Vector3(bx, BELT_CENTER_Y + 0.035, 0.486)
-	_high_bill_particles.mesh = hb_spark_mesh
-	_high_bill_particles.amount = 20
-	_high_bill_particles.lifetime = 0.58
-	_high_bill_particles.one_shot = true
-	_high_bill_particles.explosiveness = 0.82
-	_high_bill_particles.emitting = false
-	_high_bill_particles.visible = false
-	_high_bill_particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_high_bill_particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	_high_bill_particles.emission_box_extents = Vector3(0.095, 0.012, 0.01)
-	_high_bill_particles.direction = Vector3(0.0, 0.75, 0.55).normalized()
-	_high_bill_particles.spread = 42.0
-	_high_bill_particles.gravity = Vector3(0.0, -0.45, 0.0)
-	_high_bill_particles.initial_velocity_min = 0.18
-	_high_bill_particles.initial_velocity_max = 0.42
-	add_child(_high_bill_particles)
-
-	_high_bill_pop_label = _label(self, Vector3(bx, BELT_CENTER_Y + 0.068, 0.492), "+$15", 0.036, Color("#ffe875"))
-	_high_bill_pop_label.name = "SlotHighBillBonusPop"
-	_high_bill_pop_label.visible = false
+	_high_bill_reward = AccessoryProps.new().build_bill_reward(self)
+	# Confine the award envelope strictly between the bill buttons (top y=0.992) and reel window frame (bottom y=1.110), clear of the VFD (x<=0.120).
+	_high_bill_reward.position = Vector3(bx, BELT_CENTER_Y + 0.046, 0.492)
+	_high_bill_reward.scale = Vector3.ONE * 0.0010
 
 	# 可点击圆角薄荷绿 LED 吞钞框（点击直接投 $10，悬停高亮）
 	var slot_mat: StandardMaterial3D = _make_lit(MINT_VFD, 0.85)
@@ -2693,6 +2648,9 @@ func _refresh_devices() -> void:
 #region Actions, Events & UI Sync
 
 func _clear_note() -> void:
+	if _feeding_note_tween != null and _feeding_note_tween.is_valid():
+		_feeding_note_tween.kill()
+	_feeding_note_tween = null
 	if is_instance_valid(_feeding_note):
 		_feeding_note.hide()
 		_feeding_note.queue_free()
@@ -2700,19 +2658,28 @@ func _clear_note() -> void:
 
 
 func _feed_note(amount: int) -> void:
+	_clear_note()
 	var mouth: Vector3 = Vector3(0.360, BELT_CENTER_Y + 0.035, 0.468)
+	var slot_world: Vector3 = to_global(mouth + Vector3(0.0, 0.0, 0.002))
+	var inward_world: Vector3 = (-global_transform.basis.z).normalized()
+	var clip_offset: float = inward_world.dot(slot_world)
+	for bmat: ShaderMaterial in [_bill_paper_mat, _bill_ink_mat]:
+		bmat.set_shader_parameter(&"clip_enabled", true)
+		bmat.set_shader_parameter(&"clip_world_space", true)
+		bmat.set_shader_parameter(&"clip_normal", inward_world)
+		bmat.set_shader_parameter(&"clip_offset", clip_offset)
 	var note: Node3D = _attachment("FeedingNote", mouth + Vector3(0, -0.052, 0.117), self)
 	_feeding_note = note
 	note.rotation.x = 0.42
-	var paper: StandardMaterial3D = _make_mat("e7edbd", 0.88, 0.0)
-	var ink: StandardMaterial3D = _make_mat("104635", 0.85, 0.0)
-	_box(note, Vector3.ZERO, Vector3(0.181, 0.001, 0.092), paper, 0)
-	_box(note, Vector3.UP * 0.0006, Vector3(0.174, 0.0004, 0.085), ink, 0)
-	_box(note, Vector3.UP * 0.001, Vector3(0.168, 0.0004, 0.079), paper, 0)
-	_mesh(note, Vector3.UP * 0.0014, _geo.lettering("$%d" % amount, 0.043), ink).rotation.x = -PI / 2
+	note.scale = Vector3.ONE
+	_box(note, Vector3.ZERO, Vector3(0.181, 0.001, 0.092), _bill_paper_mat, 0)
+	_box(note, Vector3.UP * 0.0006, Vector3(0.174, 0.0004, 0.085), _bill_ink_mat, 0)
+	_box(note, Vector3.UP * 0.001, Vector3(0.168, 0.0004, 0.079), _bill_paper_mat, 0)
+	_mesh(note, Vector3.UP * 0.0014, _geo.lettering("$%d" % amount, 0.043), _bill_ink_mat).rotation.x = -PI / 2
 	for side: int in [-1, 1]:
-		_box(note, Vector3(side * 0.073, 0.0014, 0), Vector3(0.008, 0.0003, 0.073), ink, 0)
+		_box(note, Vector3(side * 0.073, 0.0014, 0), Vector3(0.008, 0.0003, 0.073), _bill_ink_mat, 0)
 	var slide: Tween = note.create_tween()
+	_feeding_note_tween = slide
 	slide.tween_property(note, "position", mouth + Vector3.BACK * 0.048, 0.18)
 	slide.parallel().tween_property(note, "rotation:x", 0.0, 0.18)
 	slide.tween_property(note, "position:z", mouth.z - 0.068, 0.19)
@@ -2834,38 +2801,51 @@ func _sync_wild_print(multiplier: int) -> void:
 	_bake_canvas_to_material(ReelPrint.create_belly_glass_canvas(multiplier), ReelPrint.BELLY_TEX_SIZE, _belly_print, false)
 
 
+func _update_high_bill_fx(phase: float) -> void:
+	var scan: float = smoothstep(0.22, 0.53, phase)
+	var flash: float = smoothstep(0.48, 0.54, phase) - smoothstep(0.68, 0.94, phase)
+	var tint: Color = Color("ffbc32").lerp(Color("29ff91"), flash).lerp(Color("ffda49"), smoothstep(0.62, 0.74, phase))
+	var power: float = 0.74 + 0.21 * sin(_instrument_time * 2.2) + 3.0 * flash
+	if _high_bill_led_mat != null:
+		_high_bill_led_mat.albedo_color = tint
+		_high_bill_led_mat.emission_enabled = true
+		_high_bill_led_mat.emission = tint
+		_high_bill_led_mat.emission_energy_multiplier = power
+	if _high_bill_led_b_mat != null:
+		_high_bill_led_b_mat.albedo_color = tint
+		_high_bill_led_b_mat.emission_enabled = true
+		_high_bill_led_b_mat.emission = tint
+		_high_bill_led_b_mat.emission_energy_multiplier = power
+	if _high_bill_led_halo != null:
+		_high_bill_led_halo.scale = Vector3.ONE * (1.0 + 0.5 * flash)
+	if _high_bill_uv_bar_mat != null:
+		var bar_tint: Color = Color("56d7fa").lerp(Color("b4ff48"), flash)
+		_high_bill_uv_bar_mat.albedo_color = bar_tint
+		_high_bill_uv_bar_mat.emission_enabled = true
+		_high_bill_uv_bar_mat.emission = bar_tint
+		_high_bill_uv_bar_mat.emission_energy_multiplier = 0.65 + flash * 2.4
+	if _high_bill_uv_sweep != null and _high_bill_uv_sweep_mat != null:
+		_high_bill_uv_sweep.visible = scan > 0.0 and scan < 1.0
+		_high_bill_uv_sweep.position.x = 0.360 - cos(TAU * scan) * 0.078
+		_high_bill_uv_sweep_mat.albedo_color = Color(0.5, 0.65, 1.0, sin(PI * scan))
+	if _high_bill_reward != null:
+		PropMotion.bill_reward(_high_bill_reward, phase)
+
+
 func _trigger_high_bill_bonus_fx() -> void:
-	_high_bill_bonus_fx_time = 0.78
-	if DisplayServer.get_name() == "headless":
-		return
-	if _high_bill_particles != null:
-		_high_bill_particles.visible = true
-		_high_bill_particles.restart()
-		_high_bill_particles.emitting = true
-	if _high_bill_pop_label != null:
-		_high_bill_pop_label.visible = true
-		_high_bill_pop_label.position = Vector3(0.360, BELT_CENTER_Y + 0.056, 0.494)
-		_high_bill_pop_label.scale = Vector3.ONE * 0.55
-		_high_bill_pop_label.modulate = Color("#fff09c")
-		var ptw: Tween = _high_bill_pop_label.create_tween()
-		ptw.tween_property(_high_bill_pop_label, "scale", Vector3.ONE * 1.22, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		ptw.parallel().tween_property(_high_bill_pop_label, "position:y", BELT_CENTER_Y + 0.135, 0.62).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		ptw.tween_property(_high_bill_pop_label, "modulate:a", 0.0, 0.18)
-		ptw.tween_callback(func() -> void:
-			if is_instance_valid(_high_bill_pop_label):
-				_high_bill_pop_label.visible = false
-		)
+	_high_bill_bonus_fx_time = 0.70
 
 
 func _reset_high_bill_fx() -> void:
 	_high_bill_bonus_fx_time = 0.0
 	if _high_bill_uv_sweep != null:
 		_high_bill_uv_sweep.visible = false
-	if _high_bill_particles != null:
-		_high_bill_particles.emitting = false
-		_high_bill_particles.visible = false
-	if _high_bill_pop_label != null:
-		_high_bill_pop_label.visible = false
+	if _high_bill_uv_sweep_mat != null:
+		_high_bill_uv_sweep_mat.albedo_color.a = 0.0
+	if _high_bill_reward != null:
+		PropMotion.bill_reward(_high_bill_reward, 0.0)
+	if GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE):
+		_update_high_bill_fx(0.0)
 
 
 func _sync_upgrades() -> void:
@@ -2897,6 +2877,8 @@ func _sync_upgrades() -> void:
 			_high_bill_led_b_mat.emission_energy_multiplier = 0.0
 	if _high_bill_led_halo != null:
 		_high_bill_led_halo.visible = has_high_bill
+	if not has_high_bill:
+		_reset_high_bill_fx()
 
 	var has_weighted: bool = GameState.has_upgrade(Catalog.ID_SLOT_WEIGHTED_LEVER)
 	if _lever_knob != null:
@@ -4186,7 +4168,25 @@ func _make_lit(col: Color, energy: float) -> StandardMaterial3D:
 	return mat
 
 
-func _mesh(parent: Node3D, pos: Vector3, shape: Mesh, mat: StandardMaterial3D) -> MeshInstance3D:
+func _make_bill_clip_mat(color: Color, glow: float = 0.0) -> ShaderMaterial:
+	var mat: ShaderMaterial = ShaderMaterial.new()
+	mat.shader = CLIP_SHADER
+	mat.set_shader_parameter(&"albedo_color", color)
+	mat.set_shader_parameter(&"use_albedo_texture", false)
+	mat.set_shader_parameter(&"roughness", 0.90)
+	mat.set_shader_parameter(&"metallic", 0.0)
+	mat.set_shader_parameter(&"specular", 0.04)
+	mat.set_shader_parameter(&"emission_color", Vector3(color.r, color.g, color.b))
+	mat.set_shader_parameter(&"emission_energy", glow)
+	mat.set_shader_parameter(&"use_emission_texture", false)
+	mat.set_shader_parameter(&"clip_enabled", true)
+	mat.set_shader_parameter(&"clip_world_space", true)
+	mat.set_shader_parameter(&"clip_normal", Vector3.FORWARD)
+	mat.set_shader_parameter(&"clip_offset", 0.0)
+	return mat
+
+
+func _mesh(parent: Node3D, pos: Vector3, shape: Mesh, mat: Material) -> MeshInstance3D:
 	var part: MeshInstance3D = MeshInstance3D.new()
 	part.position = pos
 	part.mesh = shape
@@ -4195,7 +4195,7 @@ func _mesh(parent: Node3D, pos: Vector3, shape: Mesh, mat: StandardMaterial3D) -
 	return part
 
 
-func _box(parent: Node3D, pos: Vector3, size: Vector3, mat: StandardMaterial3D, bevel: float = 0.004) -> MeshInstance3D:
+func _box(parent: Node3D, pos: Vector3, size: Vector3, mat: Material, bevel: float = 0.004) -> MeshInstance3D:
 	return _mesh(parent, pos, _geo.box(size, bevel), mat)
 
 

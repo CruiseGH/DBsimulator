@@ -6,6 +6,7 @@ extends SceneTree
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
 const Pool = preload("res://scripts/core/deal_pool.gd")
 const Props = preload("res://scripts/scene/shop_prop_builder.gd")
+const Motion = preload("res://scripts/scene/shop_prop_motion.gd")
 
 var _ran: bool = false
 
@@ -35,6 +36,7 @@ func _process(_delta: float) -> bool:
 	_test_dynamic_slots_and_refresh()
 	_test_all_10_prop_models_and_vault_shop_3d()
 	_test_motion_envelopes()
+	_test_shop_prop_motion_parity_and_shaders()
 	_test_sfx_bank()
 	_test_vault_scene_nodes_in_packed_scene()
 	_test_redesigned_10_prop_fx_and_guards()
@@ -1054,7 +1056,7 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 	h = Node3D.new()
 	builder.build_display(h, "cold_streak_policy")
 	var n_pl: Node3D = h.get_child(0) as Node3D
-	assert(n_pl != null and n_pl.find_child("FrameGlowTrim", true, false) != null and n_pl.find_child("PolicySweepBeam", true, false) != null and n_pl.find_child("WaxSealHalo", true, false) != null)
+	assert(n_pl != null and n_pl.find_child("FrameGlowTrim", true, false) != null and n_pl.find_child("PolicySweepBeam", true, false) == null and n_pl.find_child("Parchment", true, false) != null and n_pl.find_child("WaxSealHalo", true, false) != null)
 	assert((n_pl.get_meta("tier_tick_mats", []) as Array).size() == 10)
 	_free_node_tree(h)
 
@@ -1065,7 +1067,7 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 	assert(n_dc.get_meta("tray_glow_mat", null) != null and n_dc.get_meta("tray_aura_mat", null) != null)
 	_free_node_tree(h)
 
-	# 2) 验证 VaultShop 悬停过渡驱动稳定且无 NaN/越界
+	# 2) 验证 VaultShop 悬停过渡驱动稳定且无 NaN/越界（区分新版确定性采样器道具与旧版展品）
 	var gs: Node = root.get_node_or_null("GameState")
 	var eb: Node = root.get_node_or_null("EventBus")
 	assert(gs != null and eb != null)
@@ -1076,13 +1078,43 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 	shop.call("_ready")
 	gs.set("current_station", "vault_shop")
 	shop.set("_is_open", true)
+	var mixed_items: Array[String] = [
+		Catalog.ID_VIP_CASHOUT_CARD,
+		Catalog.ID_CASHOUT_DICE,
+		Catalog.ID_HIGH_BILL_MODULE,
+		Catalog.ID_DEAL_SCANNER,
+		Catalog.ID_PITY_BOWL_UPGRADE,
+		Catalog.ID_SPEED_CUTTER,
+	]
+	shop.call("_apply_slots", mixed_items, false)
+	var tested_sampler: int = 0
+	var tested_legacy: int = 0
 	for s_idx: int in range(Catalog.SHOP_SLOT_COUNT):
+		var slots_arr: Array = shop.get("_slots") as Array
+		var slot_dict: Dictionary = slots_arr[s_idx] as Dictionary
+		var model_root: Node3D = slot_dict["model_root"] as Node3D
+		var prop_node: Node3D = model_root.get_child(0) as Node3D
+		var is_sampler: bool = prop_node.has_meta("shelf")
 		shop.call("_on_slot_mouse_entered", s_idx)
 		for _step: int in range(6):
 			shop.call("_process", 0.06)
-		var slots_arr: Array = shop.get("_slots") as Array
-		var slot_dict: Dictionary = slots_arr[s_idx] as Dictionary
-		assert(float(slot_dict.get("hover_blend", 0.0)) > 0.25, "黑市槽位 %d 悬停过渡未生效" % s_idx)
+		if is_sampler:
+			tested_sampler += 1
+			assert(float(slot_dict.get("preview_cycle_time", 0.0)) > 0.25, "采样器槽位 %d (%s) 悬停后 preview_cycle_time 未推进" % [s_idx, prop_node.name])
+			assert(float(slot_dict.get("transient_fade", 0.0)) > 0.9, "采样器槽位 %d (%s) 悬停时瞬态淡入未就绪" % [s_idx, prop_node.name])
+		else:
+			tested_legacy += 1
+			assert(float(slot_dict.get("hover_blend", 0.0)) > 0.25, "旧版展品槽位 %d (%s) 悬停过渡未生效" % [s_idx, prop_node.name])
+		shop.call("_on_slot_mouse_exited", s_idx)
+		for _ret: int in range(28):
+			shop.call("_process", 0.06)
+		if is_sampler:
+			assert(float(slot_dict.get("transient_fade", 1.0)) <= 0.001, "采样器槽位 %d 退出悬停后瞬态应淡出至 0" % s_idx)
+			assert(float(slot_dict.get("preview_cycle_time", 1.0)) == 0.0, "采样器槽位 %d 退出悬停后应归位到 0" % s_idx)
+			_assert_transients_hidden(prop_node)
+		else:
+			assert(float(slot_dict.get("hover_blend", 1.0)) < 0.25, "旧版展品槽位 %d 退出悬停后 hover_blend 应回落" % s_idx)
+	assert(tested_sampler == 4 and tested_legacy == 2, "应同时覆盖采样器与旧版展品悬停分支")
 	shop.call("_clear_item_hover")
 	for _step2: int in range(10):
 		shop.call("_process", 0.06)
@@ -1104,6 +1136,7 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 
 	gs.call("reset_game", 5000)
 	assert(not policy_prop.visible, "未购买保险单时 3D 保单应隐藏")
+	_verify_first_tier_fx(gs, vm, bowl)
 	gs.call("debug_max_all_upgrades")
 	assert(policy_prop.visible, "购买保险单后 3D 保单应常驻显示")
 
@@ -1154,10 +1187,21 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 	gs.call("register_finished_ticket", _make_opened_ticket(9980, 40, false))
 	assert(bool(policy_prop.call("is_claim_fx_active")), "7 层连输中奖时保险单必须触发赔付高光")
 	assert((policy_prop.get_node(^"ColdStreakPolicy/Feedback/Award") as Label3D).text == "+70%")
+	var policy: Node3D = policy_prop.get_node(^"ColdStreakPolicy") as Node3D
+	policy_prop.call("_process", 0.08)
+	assert(_lit_ticks(policy) == 7 and _sweep_strength(policy) == 0)
+	policy_prop.call("_process", 0.19)
+	assert(_lit_ticks(policy) == 7 and _sweep_strength(policy) > 0.9)
+	policy_prop.call("_process", 0.27)
+	assert(_lit_ticks(policy) == 0 and _sweep_strength(policy) == 0)
 
 	# 回收碗 Lv2 兑换返现
 	gs.call("set_trash_count", 20)
-	bowl.call("try_claim_rebate")
+	var rebate: int = int(bowl.call("try_claim_rebate"))
+	assert((bowl.get_node(^"VisualRoot/BowlClaim/Feedback/Award") as Label3D).text == "+$%d" % rebate)
+	assert(int(bowl.get("_claim_pairs")) == 4)
+	bowl.call("_play_claim_fx", 45, 3)
+	assert(int(bowl.get("_claim_pairs")) == 6)
 	assert(int(gs.get("trash_count")) == 0, "回收碗兑换返现后废票数应清零")
 
 	# 撕撕乐机台：大面额验钞 $50 守卫 vs $100 触发，吸金磁铁 compared=false 守卫 vs true 触发
@@ -1190,10 +1234,10 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 	for i: int in range(live.size()):
 		Props.sample_motion(live[i], peaks[i], 1.0, true)
 		assert((live[i].find_child("Feedback", true, false) as Node3D).visible)
+	_start_payout_and_waves(vm, bowl)
 	vm.call("_update_bill_fx", 0.68)
 	var reward: Node3D = vm.get("_high_bill_reward") as Node3D
 	assert((reward.get_node(^"Feedback") as Node3D).visible)
-	bowl.call("_sample_claim", 0.55)
 	var claim: Node3D = bowl.get("_claim_rig") as Node3D
 	assert((claim.get_node(^"Feedback") as Node3D).visible)
 
@@ -1204,6 +1248,8 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 		_assert_transients_hidden(prop)
 	assert(not (reward.get_node(^"Feedback") as Node3D).visible)
 	assert(not (claim.get_node(^"Feedback") as Node3D).visible)
+	_assert_fx_recycled(vm, bowl)
+	assert(_sweep_strength(policy) == 0)
 	assert(is_zero_approx((bowl.get("_upgrade_ring_lv1") as Node3D).rotation.y))
 	assert(is_zero_approx((bowl.get("_upgrade_ring_lv2") as Node3D).rotation.y))
 	for coin: MeshInstance3D in bowl.get("_bowl_coins"):
@@ -1214,9 +1260,42 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 	Signal(eb, &"station_changed").emit("machine")
 	slot_m.call("_insert_bill", 50)
 	assert(float(slot_m.get("_high_bill_bonus_fx_time")) <= 0.001, "老虎机投入 $50 不应触发大面额验钞高光")
+	var slot_reward: Node3D = slot_m.get("_high_bill_reward") as Node3D
+	var slot_uv_sweep: Node3D = slot_m.get("_high_bill_uv_sweep") as Node3D
+	assert(slot_reward != null and slot_uv_sweep != null, "老虎机应挂载统一 BillReward 与 HighBillUvSweep 节点")
+	assert(not (slot_reward.get_node(^"Feedback") as Node3D).visible, "老虎机投入 $50 不应显示 BillReward")
 	slot_m.call("_clear_note")
 	slot_m.call("_insert_bill", 100)
-	assert(float(slot_m.get("_high_bill_bonus_fx_time")) > 0.5, "老虎机投入 $100 必须触发大面额验钞高光")
+	assert(absf(float(slot_m.get("_high_bill_bonus_fx_time")) - 0.70) < 0.001, "老虎机投入 $100 必须触发 0.70s 大面额验钞高光")
+	var slot_note: Node3D = slot_m.get("_feeding_note") as Node3D
+	assert(slot_note != null and slot_note.scale.is_equal_approx(Vector3.ONE), "老虎机投钞纸币应保持 1:1 刚体滑入")
+	var slot_note_mesh: MeshInstance3D = slot_note.get_child(0) as MeshInstance3D
+	assert(slot_note_mesh.material_override is ShaderMaterial and (slot_note_mesh.material_override as ShaderMaterial).shader == Props.CLIP_SHADER, "老虎机投钞纸币应启用平面裁剪着色器")
+	# 校验老虎机 0.70s 紫外急扫 -> 双灯转翠绿认证 -> 暖金恢复 + BillReward 安全包络（不遮挡滚轴与按钮）
+	var slot_bill_bounds: AABB = AABB(slot_reward.position, Vector3.ZERO)
+	var saw_slot_uv: bool = false
+	var saw_slot_green: bool = false
+	var saw_slot_gold_recover: bool = false
+	var saw_slot_reward: bool = false
+	var slot_led_mat: StandardMaterial3D = slot_m.get("_high_bill_led_mat") as StandardMaterial3D
+	for sf: int in range(101):
+		var sp: float = float(sf) / 100.0
+		slot_m.call("_update_high_bill_fx", sp)
+		slot_bill_bounds = _motion_bounds(slot_reward, Transform3D.IDENTITY, slot_bill_bounds)
+		if sp >= 0.30 and sp <= 0.44 and slot_uv_sweep.visible:
+			saw_slot_uv = true
+		if sp >= 0.54 and sp <= 0.60 and slot_led_mat.albedo_color.g > slot_led_mat.albedo_color.r:
+			saw_slot_green = true
+		if sp >= 0.85 and sp <= 0.96 and slot_led_mat.albedo_color.r > slot_led_mat.albedo_color.g:
+			saw_slot_gold_recover = true
+		if (slot_reward.get_node(^"Feedback") as Node3D).visible:
+			saw_slot_reward = true
+	assert(saw_slot_uv and saw_slot_green and saw_slot_gold_recover and saw_slot_reward, "老虎机大面额验钞应完整演绎紫外急扫/翠绿认证/暖金恢复/金钞返利")
+	assert(slot_bill_bounds.position.y > 0.992 and slot_bill_bounds.end.y < 1.189, "老虎机 BillReward 包络不得遮挡下方投钞键或上方滚轴窗: %s" % str(slot_bill_bounds))
+	assert(slot_bill_bounds.position.x > 0.120, "老虎机 BillReward 包络不得侵入左侧 VFD 屏幕: %s" % str(slot_bill_bounds))
+	# 在 BillReward 显示峰值状态切换模式，验证 100% 隐藏归零
+	slot_m.call("_update_high_bill_fx", 0.68)
+	assert((slot_reward.get_node(^"Feedback") as Node3D).visible)
 
 	Signal(eb, &"station_changed").emit("table")
 	var sr: SlotSpinResult = SlotSpinResult.new(9991, 5)
@@ -1229,18 +1308,112 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 
 	assert(bool(main_inst.call("switch_game_mode_immediate", GameModeRegistry.MODE_PULL_TAB)))
 	_assert_transients_hidden(slot_stamp)
+	assert(not (slot_reward.get_node(^"Feedback") as Node3D).visible, "切模式后老虎机 BillReward 必须 100% 隐藏")
+	assert(not slot_uv_sweep.visible and float(slot_m.get("_high_bill_bonus_fx_time")) <= 0.001, "切模式后老虎机 UV 扫描束与计时器必须归零")
+	# 再次驱动老虎机高面额特效并验证 reset_game 彻底隐藏复位
+	slot_m.call("_trigger_high_bill_bonus_fx")
+	slot_m.call("_update_high_bill_fx", 0.68)
+	assert((slot_reward.get_node(^"Feedback") as Node3D).visible)
 	for i: int in range(live.size()):
 		Props.sample_motion(live[i], peaks[i])
+	_start_payout_and_waves(vm, bowl)
 	gs.call("reset_game", 100)
+	_assert_fx_recycled(vm, bowl)
+	assert(_sweep_strength(policy) == 0)
 	for prop: Node3D in live:
 		_assert_transients_hidden(prop)
 	assert(not policy_prop.visible and not bool(policy_prop.call("is_claim_fx_active")), "reset_game 后保险单应隐藏并复位")
 	assert(float(tray.get("_vip_fx_time")) <= 0.001 and float(tray.get("_dice_fx_time")) <= 0.001, "reset_game 后兑奖区动效计时器应清零")
 	assert(float(vm.get("_high_bill_bonus_fx_time")) <= 0.001 and float(vm.get("_magnet_fx_time")) <= 0.001, "reset_game 后机台动效计时器应清零")
 	assert(float(slot_m.get("_high_bill_bonus_fx_time")) <= 0.001, "reset_game 后老虎机验钞动效计时器应清零")
+	assert(not (slot_reward.get_node(^"Feedback") as Node3D).visible and not slot_uv_sweep.visible, "reset_game 后老虎机 BillReward 与 UV 扫描束必须完全隐藏")
 
 	root.remove_child(main_inst)
 	_free_node_tree(main_inst)
+
+
+func _sweep_strength(policy: Node3D) -> float:
+	var paper: MeshInstance3D = policy.get_node(^"ContractBoard/Parchment") as MeshInstance3D
+	var sheet: ShaderMaterial = paper.material_override as ShaderMaterial
+	assert(sheet != null and sheet.shader == Props.POLICY_SHADER and sheet == policy.get_meta("sweep_mat"))
+	assert(sheet.get_shader_parameter(&"parchment") is Texture2D)
+	assert(paper.position.z + paper.mesh.get_aabb().position.z > 4.1)
+	return float(sheet.get_shader_parameter(&"sweep_strength"))
+
+
+func _lit_ticks(policy: Node3D) -> int:
+	var lit: int = 0
+	for mat: StandardMaterial3D in policy.get_meta("tier_tick_mats"):
+		if mat.emission_energy_multiplier >= 1.0:
+			lit += 1
+	return lit
+
+
+func _assert_fx_recycled(vm: Node3D, bowl: Node3D) -> void:
+	assert(float(vm.get("_magnet_fx_time")) == 0 and float(vm.get("_magnet_target_x")) == 0)
+	assert(float(bowl.get("_claim_remaining")) == 0 and int(bowl.get("_claim_pairs")) == 0)
+	var claim: Node3D = bowl.get("_claim_rig") as Node3D
+	assert(not (claim.get_node(^"Feedback") as Node3D).visible)
+	assert(not (claim.get_node(^"Scraps") as Node3D).visible)
+	assert(not (claim.get_node(^"ClaimRings") as Node3D).visible)
+	assert(not (claim.get_node(^"Fountain") as Node3D).visible)
+	assert((bowl.get("_status_label") as Node3D).visible)
+	for group: Array in [vm.get("_magnet_waves"), vm.get("_magnet_sparks"),
+			claim.get_node(^"Fountain").get_children(), claim.get_node(^"ClaimRings").get_children()]:
+		assert(not group.is_empty())
+		for mesh: MeshInstance3D in group:
+			assert(not mesh.visible and mesh.transform == Transform3D.IDENTITY, str(mesh.name))
+			var mat: StandardMaterial3D = mesh.material_override as StandardMaterial3D
+			if mat.blend_mode == BaseMaterial3D.BLEND_MODE_ADD:
+				assert(mat.albedo_color.a == 0)
+
+
+func _verify_first_tier_fx(gs: Node, vm: Node3D, bowl: Node3D) -> void:
+	vm.call("_show_draw", 1, true)
+	_assert_fx_recycled(vm, bowl)
+	assert(gs.call("purchase_shop_item", Catalog.ID_LUCKY_MAGNET))
+	assert(gs.call("purchase_shop_item", Catalog.ID_PITY_BOWL_UPGRADE))
+	bowl.call("_play_claim_fx", 10, 1)
+	bowl.call("_sample_claim", 0.6)
+	assert(int(bowl.get("_claim_pairs")) == 3)
+	vm.call("_show_draw", 2, true)
+	vm.call("_process", 0.65 * 0.60)
+	var waves: Array = vm.get("_magnet_waves") as Array
+	assert((waves[0] as Node3D).visible and not (waves[1] as Node3D).visible)
+	assert((waves[0] as Node3D).position.x > 0.42)
+	bowl.call("_stop_claim")
+	vm.call("_reset_readers")
+	_assert_fx_recycled(vm, bowl)
+	# A repeated claim and a draw that finish normally must reuse the pool.
+	var nodes_before: int = vm.get_child_count() + bowl.get_child_count()
+	for i: int in range(2):
+		bowl.call("_play_claim_fx", 20, 2)
+		vm.call("_show_draw", 1, true)
+		bowl.call("_process", 0.45)
+		vm.call("_process", 0.45)
+		assert((waves[0] as Node3D).visible)
+	bowl.call("_process", 0.8)
+	vm.call("_process", 0.8)
+	_assert_fx_recycled(vm, bowl)
+	assert(vm.get_child_count() + bowl.get_child_count() == nodes_before)
+
+
+func _start_payout_and_waves(vm: Node3D, bowl: Node3D) -> void:
+	vm.call("_show_draw", 0, true)
+	vm.call("_process", 0.65 * 0.66)
+	var magnet: Node3D = vm.get("_magnet_prop_lv2") as Node3D
+	assert((magnet.get_node(^"Horseshoe/Feedback") as Node3D).visible)
+	bowl.call("_play_claim_fx", 45, 3)
+	bowl.call("_sample_claim", 0.55)
+	for wave: MeshInstance3D in vm.get("_magnet_waves"):
+		assert(wave.visible and wave.position.x < -0.3)
+	for spark: MeshInstance3D in vm.get("_magnet_sparks"):
+		assert(spark.visible)
+	var claim: Node3D = bowl.get("_claim_rig") as Node3D
+	for particle: Node3D in claim.get_node(^"Fountain").get_children():
+		assert(particle.visible)
+	for ring: Node3D in claim.get_node(^"ClaimRings").get_children():
+		assert(ring.visible)
 
 
 func _assert_transients_hidden(prop: Node3D) -> void:
@@ -1253,6 +1426,7 @@ func _verify_vault_interruptions(shop: Node3D) -> void:
 			Catalog.ID_NEAR_MISS_TAPE, Catalog.ID_LUCKY_MAGNET, Catalog.ID_SPEED_CUTTER]
 	shop.call("_apply_slots", items, false)
 	var slots: Array = shop.get("_slots") as Array
+	# 1) 分层道具（吸金磁铁）：购入 Lv1（未满级）不锁死悬停预览；购入 Lv2（满级）才置停演锁定。
 	var magnet_holder: Node3D = slots[4]["model_root"] as Node3D
 	var first: Node3D = magnet_holder.get_child(0) as Node3D
 	shop.call("_on_slot_mouse_entered", 4)
@@ -1261,23 +1435,52 @@ func _verify_vault_interruptions(shop: Node3D) -> void:
 	shop.call("_on_display_clicked", 4)
 	_assert_transients_hidden(first)
 	assert(magnet_holder.get_child(0).name == &"LuckyMagnetLv2")
+	assert(not bool(slots[4]["purchased"]), "未满级分层道具购买 Lv1 后不应锁死悬停预览")
 	shop.call("_process", 0.6)
-	assert(float(slots[4]["preview_cycle_time"]) == 0)
+	assert(float(slots[4]["preview_cycle_time"]) > 0.1, "未满级吸金磁铁购买后继续悬停应正常推进演绎")
+	shop.call("_on_display_clicked", 4)
+	assert(bool(slots[4]["purchased"]), "满级吸金磁铁购买 Lv2 后应置停演标记")
+	shop.call("_process", 0.6)
+	assert(float(slots[4]["preview_cycle_time"]) == 0.0, "满级道具购买后悬停不应继续推进")
+
+	# 2) 消耗品（双倍印章、补丁胶带）：购买后不锁死悬停预览，鼠标停留仍继续演绎。
+	shop.call("_on_slot_mouse_entered", 1)
+	shop.call("_process", 0.6)
+	shop.call("_on_display_clicked", 1)
+	assert(not bool(slots[1]["purchased"]), "双倍印章消耗品购买后不应锁死悬停预览")
+	shop.call("_process", 0.5)
+	assert(float(slots[1]["preview_cycle_time"]) > 0.8, "双倍印章消耗品购买后悬停应继续演绎")
+
 	shop.call("_on_slot_mouse_entered", 3)
 	var tape: Node3D = (slots[3]["model_root"] as Node3D).get_child(0) as Node3D
+	shop.call("_on_display_clicked", 3)
+	assert(not bool(slots[3]["purchased"]), "补丁胶带消耗品购买后不应锁死悬停预览")
 	for cycle: int in range(3):
 		shop.call("_process", 2.02 if cycle == 0 else 2.6)
 		assert((tape.get_node(^"Feedback/Award") as Label3D).text == ("$40" if cycle == 2 else "$12"))
 		assert((tape.get_node(^"Feedback") as Node3D).visible)
+
+	# 3) 退出悬停瞬态平滑淡出（非当帧硬切清零）+ 非 5.2x 抽风快进，而是克制匀速平滑回退。
 	items[3] = Catalog.ID_HIGH_BILL_MODULE
 	shop.call("_apply_slots", items, false)
 	_assert_transients_hidden(tape)
 	var reader: Node3D = (slots[3]["model_root"] as Node3D).get_child(0) as Node3D
+	shop.call("_on_slot_mouse_entered", 3)
 	shop.call("_process", 1.65)
 	assert((reader.get_node(^"Feedback") as Node3D).visible)
+	var before_exit_elapsed: float = float(slots[3]["preview_cycle_time"])
+	shop.call("_on_slot_mouse_exited", 3)
+	shop.call("_process", 0.017)
+	assert(float(slots[3]["transient_fade"]) > 0.5, "退出悬停当帧不应把瞬态淡出系数硬切清零")
+	assert((reader.get_node(^"Feedback") as Node3D).visible, "退出悬停当帧瞬态不应硬切消失")
+	assert(float(slots[3]["preview_cycle_time"]) < before_exit_elapsed, "50%~85% 区间退出悬停应沿原路径回退而非快进")
+	for _fade_step: int in range(14):
+		shop.call("_process", 0.017)
+	assert(float(slots[3]["transient_fade"]) <= 0.001, "约 0.18s 后瞬态淡出系数应衰减至 0")
+	_assert_transients_hidden(reader)
 	shop.call("close_vault", false)
 	_assert_transients_hidden(reader)
-	assert((reader.get_node(^"HalfFedNote") as Node3D).visible)
+	assert((reader.get_node(^"Chassis/HalfFedNote") as Node3D).visible)
 
 
 # Measure only rendered parts, including badge outlines. Keep the transform in
@@ -1316,12 +1519,17 @@ func _test_motion_envelopes() -> void:
 		var bounds: AABB = AABB()
 		var badge: Node3D = prop.find_child("Feedback", true, false) as Node3D
 		var saw_feedback: bool = false
+		var max_bill_chassis_y: float = 0.0
 		for frame: int in range(201):
 			var p: float = frame / 200.0
 			Props.sample_motion(prop, p, p * 2.6, true)
 			saw_feedback = saw_feedback or badge.visible
+			if kind == "high_bill":
+				max_bill_chassis_y = maxf(max_bill_chassis_y, (prop.get_node(^"Chassis") as Node3D).position.y)
 			bounds = _motion_bounds(prop, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 1000), Vector3.ZERO), bounds)
 			_verify_mechanism(prop, p)
+		if kind == "high_bill":
+			assert(max_bill_chassis_y > 0.5 and max_bill_chassis_y <= 1.501, "BillValidator 毫米级 Chassis 震颤幅值应在 (0.5, 1.5] mm: %.3f" % max_bill_chassis_y)
 		print("Motion ", kind, " mm ", bounds.position, " .. ", bounds.end)
 		assert(saw_feedback and not badge.visible)
 		assert(bounds.position.x >= -155 and bounds.end.x <= 155, kind)
@@ -1330,10 +1538,18 @@ func _test_motion_envelopes() -> void:
 		for step: int in range(1, 20):
 			var elapsed: float = step * 0.13
 			shop.call("_advance_preview", slot, prop, true, elapsed)
-			for j: int in range(16):
+			var was_badge_visible: bool = badge.visible
+			shop.call("_advance_preview", slot, prop, false, 0.017)
+			var after_1f: float = float(slot["preview_cycle_time"])
+			if elapsed >= 2.6 * 0.50 and elapsed < 2.6 * 0.85:
+				assert(after_1f < elapsed, "%s 在 50%%~85%% 区间退出悬停时严禁快进 (before=%.3f, after=%.3f)" % [kind, elapsed, after_1f])
+			if was_badge_visible:
+				assert(float(slot["transient_fade"]) > 0.5, "%s 退出悬停首帧瞬态不应硬切清零" % kind)
+			for j: int in range(64):
 				shop.call("_advance_preview", slot, prop, false, 0.017)
-				_assert_transients_hidden(prop)
-			assert(float(slot["preview_cycle_time"]) == 0 and not badge.visible, kind)
+				if j >= 12:
+					_assert_transients_hidden(prop)
+			assert(float(slot["preview_cycle_time"]) == 0.0 and not badge.visible, kind)
 			_verify_mechanism(prop, 0)
 			shop.call("_advance_preview", slot, prop, true, elapsed)
 			shop.call("_reset_preview", slot)
@@ -1347,8 +1563,12 @@ func _verify_live_motion(live: Array[Node3D], vm: Node3D, bowl: Node3D) -> void:
 	var reward: Node3D = vm.get("_high_bill_reward") as Node3D
 	var bounds: AABB = AABB(reward.position, Vector3.ZERO)
 	var card: Node3D = live[0].get_node(^"Titanium") as Node3D
+	var stamp_press: Node3D = live[1].get_node(^"Press") as Node3D
 	var knife: Node3D = live[2].get_node(^"Cutter") as Node3D
 	var patch: Node3D = live[3].get_node(^"DispenserBody/PatchCarrier") as Node3D
+	var prev_stamp_y: float = 0.0
+	var cur_midair_stall: int = 0
+	var max_midair_stall: int = 0
 	for frame: int in range(201):
 		var p: float = frame / 200.0
 		for prop: Node3D in live:
@@ -1356,11 +1576,27 @@ func _verify_live_motion(live: Array[Node3D], vm: Node3D, bowl: Node3D) -> void:
 				Props.policy_pose(prop, 10, p, p * 0.8, true)
 			else:
 				Props.sample_motion(prop, p, p, true)
+		_verify_card_feedback(live[0], p)
 		_verify_mechanism(live[1], p)
 		_verify_mechanism(live[4], p)
 		_verify_mechanism(live[5], p)
+		# 桌面版双倍印章：监测半空静止停顿帧数不得超过 15% 周期（30/200 帧）。
+		if frame > 0 and stamp_press.position.y > 1.0 and absf(stamp_press.position.y - prev_stamp_y) < 0.05:
+			cur_midair_stall += 1
+			max_midair_stall = maxi(max_midair_stall, cur_midair_stall)
+		else:
+			cur_midair_stall = 0
+		prev_stamp_y = stamp_press.position.y
 		var card_box: AABB = card.transform * AABB(Vector3(-112, -66.5, -5), Vector3(224, 133, 10))
 		assert(card_box.position.z >= -5.001)
+		var tray_xf: Transform3D = (live[0].get_parent() as Node3D).transform
+		var tray_bounds: AABB = _motion_bounds(live[0], tray_xf, AABB(tray_xf.origin, Vector3.ZERO))
+		assert(tray_bounds.position.z > 0.4575 and tray_bounds.end.x < 0.422, str(tray_bounds))
+		var badge: Label3D = live[0].get_node(^"Feedback/Award") as Label3D
+		if badge.is_visible_in_tree():
+			var marker: Node3D = live[0].find_parent("Main").get_node(^"CashoutMarker") as Node3D
+			var facing: Vector3 = badge.global_position.direction_to(marker.global_position)
+			assert(badge.global_basis.z.normalized().dot(facing) > 0.98)
 		assert(knife.position.y >= 22.699)
 		if absf(knife.rotation.x + PI / 2) > 0.001:
 			assert(knife.position.y >= 49.69)
@@ -1368,23 +1604,74 @@ func _verify_live_motion(live: Array[Node3D], vm: Node3D, bowl: Node3D) -> void:
 			# Grip radius above the velvet, blade half-thickness at the brass block.
 			assert(knife.position.y - 18 * 0.65 >= 10.999)
 			assert(knife.position.y - 4.2 * (1 - 0.04 * 14 / 32) >= 18.569)
+		assert(patch.scale.is_equal_approx(Vector3.ONE), "桌面补丁胶带贴纸缩放不应被拉伸/压扁: %s" % str(patch.scale))
+		if p == 0.0:
+			assert(patch.visible, "桌面补丁胶带静止态应可见外露贴纸头")
 		var ext: AABB = patch.transform * AABB(Vector3(0, -0.375, -18.1), Vector3(44, 0.75, 36.2))
 		assert(ext.position.y >= 64.124 or ext.position.x > 95)
 		bowl.call("_sample_claim", p)
+		var claim: Node3D = bowl.get("_claim_rig") as Node3D
+		var plume: AABB = _motion_bounds(claim, Transform3D.IDENTITY, AABB())
+		assert(plume.position.x >= -0.097 and plume.end.x <= 0.097 and plume.end.y < 0.18)
+		assert(plume.position.z >= -0.097 and plume.end.z <= 0.097)
+		var fountain: Node3D = claim.get_node(^"Fountain") as Node3D
+		for i: int in range(fountain.get_child_count()):
+			var particle: MeshInstance3D = fountain.get_child(i) as MeshInstance3D
+			if particle.visible:
+				var radius: float = (10.1 if i % 2 == 0 else 5.0) * particle.scale.x
+				for coin: MeshInstance3D in bowl.get("_bowl_coins"):
+					assert(particle.position.distance_to(coin.position * 1000) > radius + 11.6)
+				for j: int in range(i):
+					var other: Node3D = fountain.get_child(j) as Node3D
+					if other.visible:
+						assert(particle.position.distance_to(other.position) > radius + (10.1 if j % 2 == 0 else 5.0) * other.scale.x)
+				var extent: AABB = particle.transform * particle.mesh.get_aabb()
+				assert(extent.position.y > 11 and extent.end.y < 155)
+				if Vector2(particle.position.x, particle.position.z).length() > 55:
+					assert(extent.position.y > 52)
+		vm.call("_sample_magnet_waves", p)
+		for wave: MeshInstance3D in vm.get("_magnet_waves"):
+			if wave.visible:
+				var extent: AABB = wave.transform * wave.mesh.get_aabb()
+				assert(extent.position.y > 1.02 and extent.end.y < 1.26 and extent.position.z > 0.105)
+
 		for coin: MeshInstance3D in bowl.get("_bowl_coins"):
 			var h: float = 0.0014 * absf(coin.basis.y.y) + 0.0115 * absf(coin.basis.z.y)
 			assert(coin.position.y - h >= 0.010499)
 			assert(Vector2(coin.position.x, coin.position.z).length() + 0.012 < 0.063)
 		vm.call("_update_bill_fx", p)
 		bounds = _motion_bounds(reward, Transform3D.IDENTITY, bounds)
+	assert(max_midair_stall <= 30, "桌面版 SealSet 半空静止停顿过长: %d/200 帧 (上限 30 帧 / 15%%)" % max_midair_stall)
 	# Stay in the gap between the bill buttons and credit display.
 	assert(bounds.position.y > 0.56 and bounds.end.y < 0.716, str(bounds))
 	bowl.call("_stop_claim")
 
 
+func _verify_card_feedback(prop: Node3D, p: float) -> void:
+	var card: Node3D = prop.get_node(^"Titanium") as Node3D
+	var fx: Node3D = prop.get_node(^"Feedback") as Node3D
+	var chip: Node3D = card.get_node(^"ChipCore") as Node3D
+	var anchor: Vector3 = card.transform.affine_inverse() * fx.position
+	assert(anchor.is_equal_approx(chip.position + Vector3.BACK * 6))
+	if fx.visible:
+		var badge: Label3D = fx.get_node(^"Award") as Label3D
+		assert(badge.position.y + anchor.y > 66.5)
+		for bit: Node3D in fx.get_node(^"Flecks").get_children():
+			assert(bit.position.y >= 0 and bit.position.z >= 3)
+		if p < 0.38:
+			assert(absf((card.get_node(^"ScanEdge") as Node3D).position.x - chip.position.x) < 6)
+			assert(badge.modulate.a == 0)
+	if bool(prop.get_meta("shelf")):
+		if is_equal_approx(p, 0.31):
+			assert(card.position.x < -35)
+		if is_equal_approx(p, 0.56):
+			assert(card.position.x > 35)
+
+
 func _verify_mechanism(prop: Node3D, p: float) -> void:
 	match prop.name:
 		&"VipCard":
+			_verify_card_feedback(prop, p)
 			var card: Node3D = prop.get_node(^"Titanium") as Node3D
 			var box: AABB = card.transform * AABB(Vector3(-112, -66.5, -5), Vector3(224, 133, 10))
 			if absf(card.rotation.x + 0.24) > 0.0001 or absf(card.rotation.y) > 0.0001:
@@ -1402,40 +1689,83 @@ func _verify_mechanism(prop: Node3D, p: float) -> void:
 		&"SealSet":
 			var press: Node3D = prop.get_node(^"Press") as Node3D
 			var pad: Node3D = prop.get_node(^"InkCase") as Node3D
-			if press.position.x < 63.499 and press.position.x > -59.999:
-				assert(press.position.y >= 63.99)
-			if press.position.x <= -59.999:
-				assert(press.position.y >= 27 * pad.scale.y - 0.001)
-				assert(press.scale.z * 47 < 41)
+			var is_shelf: bool = bool(prop.get_meta("shelf"))
+			if is_shelf:
+				assert(pad.rotation.x >= 0.14 and pad.rotation.x <= 0.20, "货架版 InkCase 应保持前倾展示角度 [0.14, 0.20]，实际 %.3f" % pad.rotation.x)
+				if press.position.x < 63.499 and press.position.x > -59.999:
+					assert(press.position.y >= 60.0, "印章横移高度不足可能碰盒壁: y=%.2f" % press.position.y)
+				if press.position.x <= -59.999:
+					assert(absf(press.rotation.x - pad.rotation.x) < 0.001, "印章蘸印时应与印泥垫法向倾角对齐")
+					assert(press.scale.is_equal_approx(Vector3.ONE), "印章蘸印时不应压瘦变形: %s" % str(press.scale))
+					var in_pad: Vector3 = pad.transform.affine_inverse() * press.position
+					assert(in_pad.y >= 26.99, "印章穿入印泥垫内部: local_y=%.2f" % in_pad.y)
+			else:
+				assert(press.position.y >= -0.001)
 			if p == 0:
 				assert(press.position.is_equal_approx(Vector3(63.5, 0, 0)))
+				assert(press.scale.is_equal_approx(Vector3.ONE), "SealSet 静止态 Press.scale 必须为 Vector3.ONE，实际 %s" % str(press.scale))
 		&"ColdStreakPolicy":
 			_verify_policy_easel_no_front_clip(prop)
 			var board: Node3D = prop.get_node(^"ContractBoard") as Node3D
 			assert(absf(board.position.x) <= 0.551)
 			if p == 0:
-				assert(not (board.get_node(^"PolicySweepBeam") as Node3D).visible)
+				assert(_sweep_strength(prop) == 0)
+			if bool(prop.get_meta("shelf")):
+				if p >= 0.5 and p < 0.535:
+					assert(_lit_ticks(prop) == 10 and _sweep_strength(prop) == 0)
+				if p > 0.58 and p < 0.71:
+					assert(_lit_ticks(prop) == 10 and _sweep_strength(prop) > 0.9)
+				if p >= 0.755:
+					assert(_lit_ticks(prop) == 0 and _sweep_strength(prop) == 0)
 		&"BillValidator":
-			var note: Node3D = prop.get_node(^"HalfFedNote") as Node3D
-			assert((note.transform * Vector3(0, 36, 0)).is_equal_approx(Vector3(0, 48, 53)))
+			assert(prop.position == Vector3.ZERO, "BillValidator 运动全程不得修改米制 root.position: %s" % str(prop.position))
+			var chassis: Node3D = prop.get_node(^"Chassis") as Node3D
+			assert(chassis.position.y >= -0.0001 and chassis.position.y <= 1.501, "BillValidator Chassis 震颤应在 [0, 1.5] mm: %.3f" % chassis.position.y)
+			var note: Node3D = prop.get_node(^"Chassis/HalfFedNote") as Node3D
+			assert(note.scale.is_equal_approx(Vector3.ONE), "BillValidator 纸币运动全程 scale 不应被压扁: %s" % str(note.scale))
+			var top_edge: Vector3 = note.transform * Vector3(0.0, 36.0, 0.0)
+			assert(top_edge.z >= -72.0, "BillValidator 纸币不应穿出机壳背面: top_z=%.2f" % top_edge.z)
 			if p > 0.35 and p < 0.75:
 				assert(not note.visible)
 			if p == 0:
-				assert(note.visible and note.scale.is_equal_approx(Vector3.ONE))
+				assert(chassis.position == Vector3.ZERO)
+				assert(note.visible and top_edge.is_equal_approx(Vector3(0.0, 48.0, 53.0)))
 		&"NearMissTapeDispenser":
 			var bridge: Node3D = prop.get_node(^"DispenserBody/CutterBridge") as Node3D
 			var tip: Vector3 = bridge.transform * Vector3(4.4, -0.34, 0)
 			assert(tip.is_equal_approx(Vector3(82, 64.125, 0)))
 			var patch: Node3D = prop.get_node(^"DispenserBody/PatchCarrier") as Node3D
+			assert(patch.scale.is_equal_approx(Vector3.ONE), "NearMissTapeDispenser 贴纸运动全程 scale 不应被拉伸/压扁: %s" % str(patch.scale))
 			var ext: AABB = patch.transform * AABB(Vector3(0, -0.375, -18.1), Vector3(44, 0.75, 36.2))
 			assert(ext.position.y >= 64.124 or ext.position.z > 40)
 			if p == 0:
-				assert(not patch.visible)
+				assert(patch.visible, "NearMissTapeDispenser 静止态应可见外露贴纸头")
+				assert(patch.position.x + 44.0 > 88.0, "静止态外露贴纸头应自然伸出锯齿切刀外侧")
+				var tail_mat: ShaderMaterial = prop.get_meta("tail_clip_mat") as ShaderMaterial
+				assert(tail_mat != null and bool(tail_mat.get_shader_parameter(&"clip_enabled")), "静止态切刀后侧胶带应启用平面裁剪")
 		&"ReinforcedBowl":
 			var bowl: Node3D = prop.get_node(^"Tilt") as Node3D
 			var flow: Node3D = bowl.get_node(^"RimFlowPivot") as Node3D
 			assert(flow.get_child_count() == 13 and flow.rotation == Vector3.ZERO)
-			for coin: Node3D in prop.get_meta("coin_nodes"):
+			var dome: MeshInstance3D = bowl.get_node(^"EmeraldDome") as MeshInstance3D
+			var dome_radius: float = dome.mesh.get_aabb().end.x
+			assert(dome_radius >= 24 and dome_radius <= 26)
+			var coins: Array = prop.get_meta("coin_nodes") as Array
+			assert(coins.size() == 7)
+			for ci: int in range(coins.size()):
+				var coin: MeshInstance3D = coins[ci] as MeshInstance3D
+				var radius: float = (coin.mesh as CylinderMesh).top_radius
+				var reach: float = Vector2(radius, 2.51).length()
+				var center: float = Vector2(coin.position.x, coin.position.z).length()
+				assert(center - reach > dome_radius and center + reach < 50)
+				for j: int in range(ci):
+					var lower: Node3D = coins[j] as Node3D
+					var diff: Vector3 = coin.position - lower.position
+					if diff.length() < 2 * reach:
+						assert(coin.basis.y.is_equal_approx(lower.basis.y))
+						assert(diff.dot(lower.basis.y) >= 2.51 + 1.6)
+				if p == 0:
+					assert(absf(coin.rotation.x) > 0.05)
 				var h: float = 1.6 * absf(coin.basis.y.y) + 13.5 * absf(coin.basis.z.y)
 				assert(coin.position.y - h >= 11.999)
 				var r: float = Vector2(coin.position.x, coin.position.z).length()
@@ -1446,6 +1776,22 @@ func _verify_mechanism(prop: Node3D, p: float) -> void:
 				assert(not (bowl.get_node(^"Scraps") as Node3D).visible)
 		&"LuckyMagnetLv1", &"LuckyMagnetLv2":
 			var chip: Node3D = prop.get_node(^"Horseshoe/GoldChip0") as Node3D
+			var north: Node3D = prop.get_node(^"Horseshoe/GoldChip1") as Node3D
+			var low: Node3D = prop.get_node(^"Horseshoe/RejectedChip") as Node3D
+			assert(absf(north.position.y - Props._cap_height(north.rotation.x)) < 0.001)
+			assert(north.basis.y.z > 0.8 and chip.basis.y.z > 0.75)
+			if low.visible:
+				var low_bounds: AABB = low.transform * AABB(Vector3(-15.8, -3, -15.8), Vector3(31.6, 6, 31.6))
+				assert(low_bounds.position.x >= -155 and low_bounds.end.x <= 155)
+				assert(low_bounds.position.z > 14.1 or low_bounds.end.x < -57)
+				var north_bounds: AABB = north.transform * AABB(Vector3(-16.32, -2.6, -16.32), Vector3(32.64, 5.2, 32.64))
+				assert(not north_bounds.intersects(low_bounds))
+			if is_equal_approx(p, 0.16):
+				assert(low.visible and low.position.z > 60 and chip.position.z > 60)
+			if is_equal_approx(p, 0.475):
+				assert(low.visible and low.position.z < 30 and chip.position.z < 24)
+			if is_equal_approx(p, 0.63):
+				assert(low.visible and low.position.x < -95 and low.position.y > 178)
 			var gap: float = chip.position.y - 150.6 - absf(chip.basis.y.y) * 2.6 - absf(chip.basis.z.y) * 16.32
 			assert(gap >= -0.001)
 			if (prop.get_node(^"Horseshoe/Feedback") as Node3D).visible:
@@ -1456,9 +1802,111 @@ func _verify_mechanism(prop: Node3D, p: float) -> void:
 			var knife: Node3D = prop.get_node(^"Cutter") as Node3D
 			if absf(knife.rotation.z - deg_to_rad(21)) > 0.0001:
 				assert(knife.position.y >= 138.99)
+			var strip: Node3D = prop.get_node(^"TicketStrip") as Node3D
+			if strip.visible:
+				assert(absf(strip.position.z) < 0.01, "TicketStrip 应布置于刀刃真实斩切平面 z=0，实际 z=%.2f" % strip.position.z)
+				if p < 0.50:
+					assert(absf((strip.get_child(0) as Node3D).position.z) < 0.01, "斩断前票条左半应共面于 z=0，不可前偏悬空")
+					assert(absf((strip.get_child(1) as Node3D).position.z) < 0.01, "斩断前票条右半应共面于 z=0，不可前偏悬空")
 			if p == 0:
-				assert(not (prop.get_node(^"TicketStrip") as Node3D).visible)
+				assert(not strip.visible)
 				var grip: Vector3 = knife.transform.affine_inverse() * (prop.get_node(^"GripSeat") as Node3D).position
 				var blade: Vector3 = knife.transform.affine_inverse() * (prop.get_node(^"BladeSeat") as Node3D).position
 				assert(absf(grip.y + 17 - (grip.x + 113) / 8) < 0.001)
 				assert(absf(blade.y + 17 - (blade.x - 42) * 0.7 / 32) < 0.001)
+
+
+func _assert_pose_trees_equal(a: Node3D, b: Node3D, label: String) -> void:
+	assert(a.visible == b.visible, "%s 节点 %s 可见性不一致" % [label, a.name])
+	assert(a.position.is_equal_approx(b.position), "%s 节点 %s 位置不一致: %s vs %s" % [label, a.name, str(a.position), str(b.position)])
+	assert(a.rotation.is_equal_approx(b.rotation), "%s 节点 %s 旋转不一致: %s vs %s" % [label, a.name, str(a.rotation), str(b.rotation)])
+	assert(a.scale.is_equal_approx(b.scale), "%s 节点 %s 缩放不一致: %s vs %s" % [label, a.name, str(a.scale), str(b.scale)])
+	assert(a.get_child_count() == b.get_child_count(), "%s 节点 %s 子树数量不一致" % [label, a.name])
+	for i: int in range(a.get_child_count()):
+		var ca: Node = a.get_child(i)
+		var cb: Node = b.get_child(i)
+		if ca is Node3D and cb is Node3D:
+			_assert_pose_trees_equal(ca as Node3D, cb as Node3D, label)
+
+
+func _test_shop_prop_motion_parity_and_shaders() -> void:
+	# 1) 验证 ShopPropMotion 直接调用与 ShopPropBuilder 薄转发结果完全一致
+	var builder: Props = Props.new()
+	for kind: String in ["vip_card", "double_stamp", "cold_streak_policy", "high_bill", "near_miss_tape", "bowl_kit", "lucky_magnet", "gold_cutter"]:
+		var ha: Node3D = Node3D.new()
+		var hb: Node3D = Node3D.new()
+		builder.build_display(ha, kind)
+		builder.build_display(hb, kind)
+		var pa: Node3D = ha.get_child(0) as Node3D
+		var pb: Node3D = hb.get_child(0) as Node3D
+		for phase: float in [0.0, 0.25, 0.55, 0.74, 0.92, 1.0]:
+			Motion.sample_motion(pa, phase, phase * 2.6, true, true)
+			Props.sample_motion(pb, phase, phase * 2.6, true, true)
+			_assert_pose_trees_equal(pa, pb, "%s@%.2f" % [kind, phase])
+		Motion.sample_motion(pa, 0.65, 1.3, true, true)
+		Props.sample_motion(pb, 0.65, 1.3, true, true)
+		Motion.apply_transient_fade(pa, 0.45)
+		Props.apply_transient_fade(pb, 0.45)
+		_assert_pose_trees_equal(pa, pb, "%s@fade" % kind)
+		Motion.hide_transients(pa)
+		Props.hide_transients(pb)
+		_assert_pose_trees_equal(pa, pb, "%s@hide" % kind)
+		_free_node_tree(ha)
+		_free_node_tree(hb)
+
+	# BillReward / BowlClaim / set_blade_glint / cap_height / live_phase 薄转发一致
+	var ra: Node3D = Node3D.new()
+	var rb: Node3D = Node3D.new()
+	var br_a: Node3D = builder.build_bill_reward(ra)
+	var br_b: Node3D = builder.build_bill_reward(rb)
+	for phase: float in [0.0, 0.58, 0.78, 1.0]:
+		Motion.bill_reward(br_a, phase)
+		Props.bill_reward(br_b, phase)
+		_assert_pose_trees_equal(br_a, br_b, "BillReward@%.2f" % phase)
+	_free_node_tree(ra)
+	_free_node_tree(rb)
+
+	var ca: Node3D = Node3D.new()
+	var cb: Node3D = Node3D.new()
+	var cl_a: Node3D = builder.build_claim(ca)
+	var cl_b: Node3D = builder.build_claim(cb)
+	for phase: float in [0.0, 0.22, 0.65, 1.0]:
+		Motion.swirl(cl_a, phase, false)
+		Props.swirl(cl_b, phase, false)
+		_assert_pose_trees_equal(cl_a, cl_b, "BowlClaim@%.2f" % phase)
+	_free_node_tree(ca)
+	_free_node_tree(cb)
+
+	var ma: StandardMaterial3D = StandardMaterial3D.new()
+	var mb: StandardMaterial3D = StandardMaterial3D.new()
+	Motion.set_blade_glint(ma, 0.42, 0.9, Color(0.9, 0.95, 1.0))
+	Props.set_blade_glint(mb, 0.42, 0.9, Color(0.9, 0.95, 1.0))
+	assert(is_equal_approx(ma.uv1_offset.x, mb.uv1_offset.x) and ma.albedo_color.is_equal_approx(mb.albedo_color))
+	assert(is_equal_approx(Motion.cap_height(1.18), Props._cap_height(1.18)))
+	assert(is_equal_approx(Motion.live_phase(0.35, 0.70), Props.live_phase(0.35, 0.70)))
+
+	# 2) 验证全部 .gdshader 文件均可正常加载且无编译报错
+	var shader_dir: DirAccess = DirAccess.open("res://assets/shaders")
+	assert(shader_dir != null, "无法打开着色器目录 res://assets/shaders")
+	var shader_files: PackedStringArray = PackedStringArray()
+	shader_dir.list_dir_begin()
+	var fname: String = shader_dir.get_next()
+	while fname != "":
+		if not shader_dir.current_is_dir() and fname.ends_with(".gdshader"):
+			shader_files.append(fname)
+		fname = shader_dir.get_next()
+	shader_dir.list_dir_end()
+	assert(shader_files.size() >= 5, "着色器数量异常: %d" % shader_files.size())
+	assert(shader_files.has("prop_plane_clip.gdshader"), "缺少 prop_plane_clip.gdshader")
+	assert(shader_files.has("policy_surface_sweep.gdshader"), "缺少 policy_surface_sweep.gdshader")
+	for sname: String in shader_files:
+		var spath: String = "res://assets/shaders/" + sname
+		var shader_res: Resource = ResourceLoader.load(spath)
+		assert(shader_res is Shader, "着色器加载失败: %s" % spath)
+		var sh: Shader = shader_res as Shader
+		assert(not sh.code.strip_edges().is_empty(), "着色器源码为空: %s" % spath)
+		var uniforms: Array = sh.get_shader_uniform_list()
+		assert(not uniforms.is_empty(), "着色器解析 uniform 失败（可能存在语法或编译错误）: %s" % spath)
+		var smat: ShaderMaterial = ShaderMaterial.new()
+		smat.shader = sh
+		assert(smat.shader == sh)

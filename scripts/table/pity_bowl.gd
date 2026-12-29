@@ -36,6 +36,9 @@ var _font: SystemFont
 
 var _visual_root: Node3D
 var _claim_rig: Node3D
+var _fountain: Node3D
+var _claim_rings: Node3D
+var _claim_pairs: int = 0
 var _claim_remaining: float = 0.0
 var _ready_halo: MeshInstance3D
 var _bowl_light: OmniLight3D
@@ -85,6 +88,8 @@ func _exit_tree() -> void:
 	if _hovered:
 		_hovered = false
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+	if _claim_remaining > 0:
+		_stop_claim()
 
 
 func _process(delta: float) -> void:
@@ -92,7 +97,6 @@ func _process(delta: float) -> void:
 		_claim_remaining = maxf(0.0, _claim_remaining - delta)
 		if _claim_remaining <= 0:
 			_stop_claim()
-			_refresh_visuals()
 		else:
 			_sample_claim(1 - _claim_remaining / 0.75)
 	var ready: bool = is_ready_to_claim()
@@ -101,6 +105,10 @@ func _process(delta: float) -> void:
 		return
 
 	_pulse_time += delta
+	_update_glow(ready)
+
+
+func _update_glow(ready: bool) -> void:
 	var wave: float = 0.5 + 0.5 * sin(_pulse_time * (5.2 if ready else 3.4))
 	var hover_boost: float = 0.55 if _hovered else 0.0
 	var progress: float = clampf(float(_trash_count) / float(maxi(1, tickets_per_rebate)), 0.0, 1.0)
@@ -223,6 +231,8 @@ func _on_station_changed(station_name: String) -> void:
 		_click_area.input_ray_pickable = _at_table
 	if not _at_table and _hovered:
 		_on_area_mouse_exited()
+	if not _at_table and _claim_remaining > 0:
+		_stop_claim()
 
 
 func _on_upgrade_state_changed(item_id: String, value: int) -> void:
@@ -234,7 +244,6 @@ func _on_upgrade_state_changed(item_id: String, value: int) -> void:
 
 func _on_game_mode_changed(_mode_id: String) -> void:
 	_stop_claim()
-	_refresh_visuals()
 
 
 func _apply_upgrade_level(level: int) -> void:
@@ -262,7 +271,6 @@ func _on_game_reset() -> void:
 		_hovered = false
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 	_stop_claim()
-	_refresh_visuals()
 
 
 func _refresh_visuals() -> void:
@@ -446,6 +454,9 @@ func _build_bowl_visuals() -> void:
 
 	# 兑换返现爆发时的金色硬币/光粒喷泉与扩圈金环脉冲（Lv2 层次更丰满）
 	_claim_rig = props.build_claim(_visual_root)
+	_fountain = _claim_rig.get_node(^"Fountain") as Node3D
+	_claim_rings = _claim_rig.get_node(^"ClaimRings") as Node3D
+	_sample_fountain(0)
 
 	# 小范围点光源，照亮碗口与周边胡桃木桌面。
 	_bowl_light = OmniLight3D.new()
@@ -546,17 +557,59 @@ func _play_nudge_feedback() -> void:
 	_scale_tween.tween_property(_visual_root, "scale", rest_scale, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
-func _play_claim_fx(payout: int, _batches: int) -> void:
+func _play_claim_fx(payout: int, batches: int) -> void:
 	_stop_claim()
-	if DisplayServer.get_name() == "headless":
-		return
-	(_claim_rig.get_node(^"Feedback/Award") as Label3D).text = "+$%d" % payout
+	_claim_pairs = clampi(1 + batches + _upgrade_level, 2, _fountain.get_child_count() >> 1)
+	var award: Label3D = _claim_rig.get_node(^"Feedback/Award") as Label3D
+	award.text = "+$%d" % payout
+	var width: float = award.font.get_string_size(award.text, HORIZONTAL_ALIGNMENT_LEFT, -1, award.font_size).x
+	award.pixel_size = minf(0.45, 120.0 / (width + 2 * award.outline_size))
 	_claim_remaining = 0.75
 	_sample_claim(0)
 
 
+func _sample_fountain(p: float) -> void:
+	_fountain.visible = _claim_pairs > 0 and p > 0.40 and p < 0.97
+	_claim_rings.visible = _claim_pairs > 0 and p > 0.38 and p < 0.89
+	for i: int in range(_fountain.get_child_count()):
+		var particle: Node3D = _fountain.get_child(i) as Node3D
+		var pair: int = i >> 1
+		var note: bool = i % 2 == 0
+		var u: float = clampf((p - 0.40 - 0.014 * pair) / 0.5, 0, 1)
+		particle.visible = pair < _claim_pairs and u > 0 and u < 1
+		if not particle.visible:
+			particle.transform = Transform3D.IDENTITY
+			continue
+		var a: float = (pair * 5 + 0.5) * TAU / 6
+		var spread: float = 1 - (1 - u) * (1 - u)
+		# Use the six angular gaps, with notes on the higher, slower arc.
+		var radius: float = 10 + 56 * spread
+		if note:
+			radius = 5 + 10 * spread + 44 * smoothstep(0.09, 0.60, u)
+		var height: float = (84 if note else 63) + 8 * (pair % 3)
+		var y: float = 25 + 36 * u + height * 4 * u * (1 - u)
+		particle.position = Vector3(radius * cos(a), y, radius * sin(a))
+		particle.rotation = Vector3(-0.93 + 0.38 * sin(a + TAU * u), 0.42 * cos(a), a + 2 * u) if note else Vector3(a + TAU * u, a, u)
+		var grow: float = smoothstep(0, 0.34 if note else 0.13, u)
+		particle.scale = Vector3.ONE * maxf(0.005, grow - smoothstep(0.68, 1, u))
+	for i: int in range(2):
+		var ring: MeshInstance3D = _claim_rings.get_child(i) as MeshInstance3D
+		var u: float = clampf((p - 0.38 - i * 0.09) / 0.42, 0, 1)
+		ring.visible = _claim_pairs > 0 and u > 0 and u < 1
+		var mat: StandardMaterial3D = ring.material_override as StandardMaterial3D
+		if not ring.visible:
+			ring.transform = Transform3D.IDENTITY
+			mat.albedo_color.a = 0
+			continue
+		ring.rotation.x = -PI / 2
+		ring.position.y = 55 + 12 * u + i * 5
+		ring.scale = Vector3.ONE * (0.2 + 0.8 * (1 - pow(1 - u, 2)))
+		mat.albedo_color.a = smoothstep(0, 0.1, u) - smoothstep(0.36, 1, u)
+
+
 func _sample_claim(p: float) -> void:
 	Props.swirl(_claim_rig, p, false)
+	_sample_fountain(p)
 	var spin: float = smoothstep(0.1, 0.68, p)
 	_upgrade_ring_lv1.rotation.y = TAU * spin
 	_upgrade_ring_lv2.rotation.y = -TAU * spin
@@ -572,6 +625,8 @@ func _sample_claim(p: float) -> void:
 
 func _stop_claim() -> void:
 	_claim_remaining = 0
+	_claim_pairs = 0
+	_sample_fountain(0)
 	_flash_boost = 0
 	if _scale_tween != null and _scale_tween.is_valid():
 		_scale_tween.kill()
@@ -583,6 +638,8 @@ func _stop_claim() -> void:
 	for coin: MeshInstance3D in _bowl_coins:
 		coin.position = coin.get_meta("rest_pos") as Vector3
 		coin.rotation = Vector3.ZERO
+	_refresh_visuals()
+	_update_glow(is_ready_to_claim())
 
 
 func _init_resources() -> void:

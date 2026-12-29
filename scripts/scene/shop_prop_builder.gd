@@ -4,8 +4,16 @@ extends RefCounted
 ## to metres. Materials stay local to a build, grain maps are shared across stations.
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
+const Motion = preload("res://scripts/scene/shop_prop_motion.gd")
+const CLIP_SHADER: Shader = preload("res://assets/shaders/prop_plane_clip.gdshader")
 
-const GLINT_WIDTH: float = 54.0
+const POLICY_SHADER: Shader = preload("res://assets/shaders/policy_surface_sweep.gdshader")
+const MAGNET_CONTACT: float = Motion.MAGNET_CONTACT
+const GLINT_WIDTH: float = Motion.GLINT_WIDTH
+const SEAL_SHELF_INK_TILT: float = Motion.SEAL_SHELF_INK_TILT
+const BILL_NOTE_LEN: float = Motion.BILL_NOTE_LEN
+const TAPE_PATCH_LEN: float = Motion.TAPE_PATCH_LEN
+const TAPE_REST_EXPOSE: float = Motion.TAPE_REST_EXPOSE
 
 static var _textures: Surfaces = Surfaces.new()
 static var _art_textures: Dictionary = {}
@@ -42,6 +50,37 @@ func _matte_paper(tint: String = "ffffff", roughness: float = 0.94, specular: fl
 	mat.roughness = maxf(0.92, roughness)
 	mat.metallic = 0.0
 	mat.metallic_specular = minf(0.06, specular)
+	return mat
+
+
+func _clip_material(
+	tint: Color,
+	roughness: float,
+	metallic: float,
+	specular: float,
+	tex: Texture2D = null,
+	emission: Color = Color.BLACK,
+	emission_energy: float = 0.0,
+	use_em_tex: bool = false
+) -> ShaderMaterial:
+	var mat: ShaderMaterial = ShaderMaterial.new()
+	mat.shader = CLIP_SHADER
+	mat.set_shader_parameter(&"albedo_color", tint)
+	mat.set_shader_parameter(&"roughness", roughness)
+	mat.set_shader_parameter(&"metallic", metallic)
+	mat.set_shader_parameter(&"specular", specular)
+	if tex != null:
+		mat.set_shader_parameter(&"albedo_texture", tex)
+		mat.set_shader_parameter(&"use_albedo_texture", true)
+	else:
+		mat.set_shader_parameter(&"use_albedo_texture", false)
+	mat.set_shader_parameter(&"emission_color", Vector3(emission.r, emission.g, emission.b))
+	mat.set_shader_parameter(&"emission_energy", emission_energy)
+	mat.set_shader_parameter(&"use_emission_texture", use_em_tex)
+	mat.set_shader_parameter(&"clip_enabled", false)
+	mat.set_shader_parameter(&"clip_world_space", false)
+	mat.set_shader_parameter(&"clip_normal", Vector3.UP)
+	mat.set_shader_parameter(&"clip_offset", 0.0)
 	return mat
 
 
@@ -111,7 +150,7 @@ func _mount(parent: Node3D, title: String, ratio: float = 1.0) -> Node3D:
 	return root
 
 
-func _part(parent: Node3D, pos: Vector3, shape: Mesh, mat: StandardMaterial3D) -> MeshInstance3D:
+func _part(parent: Node3D, pos: Vector3, shape: Mesh, mat: Material) -> MeshInstance3D:
 	var part: MeshInstance3D = MeshInstance3D.new()
 	part.mesh = shape
 	part.position = pos
@@ -120,7 +159,7 @@ func _part(parent: Node3D, pos: Vector3, shape: Mesh, mat: StandardMaterial3D) -
 	return part
 
 
-func _box(parent: Node3D, pos: Vector3, size: Vector3, mat: StandardMaterial3D, bevel: float = 1.0) -> MeshInstance3D:
+func _box(parent: Node3D, pos: Vector3, size: Vector3, mat: Material, bevel: float = 1.0) -> MeshInstance3D:
 	return _part(parent, pos, _geo.box(size, bevel), mat)
 
 
@@ -317,9 +356,13 @@ func build_cutter(parent: Node3D, display: bool) -> void:
 	_bind_motion(root, display)
 
 
-static func set_blade_glint(mat: StandardMaterial3D, phase: float, strength: float) -> void:
-	mat.uv1_offset.x = 0.5 - lerpf(-26.0, 140.0, phase) / GLINT_WIDTH
-	mat.albedo_color = Color(1.0, 0.94, 0.74, sin(phase * PI) * strength)
+static func set_blade_glint(
+	mat: StandardMaterial3D,
+	phase: float,
+	strength: float,
+	tint: Color = Color(1.0, 0.94, 0.74)
+) -> void:
+	Motion.set_blade_glint(mat, phase, strength, tint)
 
 
 func build_stamp(parent: Node3D, tabletop: bool) -> Node3D:
@@ -327,58 +370,84 @@ func build_stamp(parent: Node3D, tabletop: bool) -> Node3D:
 	var enamel: StandardMaterial3D = _finish("a71934", 0.42, 0.28)
 	var rubber: StandardMaterial3D = _finish("781128", 0.81, 0.0, &"polymer")
 	var wood: StandardMaterial3D = _finish("d44029", 0.28, 0.08, &"walnut")
-	var ink_case: Node3D = _pivot(root, "InkCase", Vector3(-60, 0, 0))
-	# Keep pad and press parallel. The hinge swings away from the path.
+	var ink_tilt: float = 0.0 if tabletop else SEAL_SHELF_INK_TILT
+	var ink_case: Node3D = _pivot(root, "InkCase", Vector3(-60.0, 49.0 * sin(ink_tilt), 0.0))
+	ink_case.rotation.x = ink_tilt
+	root.set_meta("ink_tilt", ink_tilt)
+	if not tabletop:
+		var support: Node3D = _pivot(root, "InkCaseSupport", Vector3(-60.0, 0.0, 0.0))
+		for sx: float in [-36.0, 36.0]:
+			_box(support, Vector3(sx, 5.4, -34.0), Vector3(22.0, 10.8, 22.0), _brass, 2.0)
+			_box(support, Vector3(sx, 0.6, 43.0), Vector3(18.0, 1.2, 8.0), _ink, 0.4)
+		_box(support, Vector3(0.0, 5.0, -34.0), Vector3(88.0, 10.0, 16.0), _ink, 1.8)
+		var cradle: MeshInstance3D = _box(
+			support,
+			Vector3(0.0, 49.0 * sin(ink_tilt), 0.0) + Basis(Vector3.RIGHT, ink_tilt) * Vector3(0.0, -0.9, -22.0),
+			Vector3(96.0, 1.8, 44.0),
+			_gold,
+			0.6
+		)
+		cradle.rotation.x = ink_tilt
+	# Keep pad and press aligned along the pad normal during shelf dips.
 	var pad_glow_mat: StandardMaterial3D = _lit("ff4558", 0.52)
 	var stamp_glow_mat: StandardMaterial3D = _lit("ff5840", 0.62)
-	_box(ink_case, Vector3(0, 10, 0), Vector3(110, 20, 89), enamel, 7)
-	_box(ink_case, Vector3(0, 18, 0), Vector3(108, 4, 87), _gold, 2)
-	_box(ink_case, Vector3(0, 21, 0), Vector3(102, 5, 81), _ink, 2)
-	_box(ink_case, Vector3(0, 24, 0), Vector3(95, 6, 74), rubber, 3)
-	var pad_rim: MeshInstance3D = _part(ink_case, Vector3(0, 26.8, 0), _geo.beveled_frame(Vector2(98, 77), Vector2(90, 69), 1.6, 0.8), pad_glow_mat)
+	_box(ink_case, Vector3(0, 10, 0), Vector3(114, 20, 98), enamel, 7)
+	_box(ink_case, Vector3(0, 18, 0), Vector3(112, 4, 96), _gold, 2)
+	_box(ink_case, Vector3(0, 21, 0), Vector3(106, 5, 90), _ink, 2)
+	_box(ink_case, Vector3(0, 24, 0), Vector3(98, 6, 82), rubber, 3)
+	var pad_rim: MeshInstance3D = _part(ink_case, Vector3(0, 26.8, 0), _geo.beveled_frame(Vector2(102, 86), Vector2(94, 78), 1.6, 0.8), pad_glow_mat)
 	pad_rim.name = "PadGlowRim"
 	pad_rim.rotation.x = PI * 0.5
-	_box(ink_case, Vector3(0, 14, 45), Vector3(19, 11, 5), _gold, 2)
+	_box(ink_case, Vector3(0, 14, 49.5), Vector3(19, 11, 5), _gold, 2)
 	for x: int in [-35, 35]:
-		_part(ink_case, Vector3(x, 22, -46), _geo.cylinder(5, 24), _gold).rotation.z = PI * 0.5
-	var lid: Node3D = _pivot(ink_case, "HingedLid", Vector3(0, 26, -48))
-	lid.rotation.x = -0.49
-	_box(lid, Vector3(0, 44, 0), Vector3(110, 88, 10), enamel, 5)
-	_box(lid, Vector3(0, 44, 5), Vector3(101, 79, 4), _gold, 2)
-	_box(lid, Vector3(0, 44, 7), Vector3(94, 72, 3), enamel)
-	_mark_fitted(lid, Vector3(0, 44.5, 9.0), "×2", 52.0, 78.0, "fff1bf")
+		_part(ink_case, Vector3(x, 22, -50.5), _geo.cylinder(5, 24), _gold).rotation.z = PI * 0.5
+	var lid: Node3D = _pivot(ink_case, "HingedLid", Vector3(0, 26, -52.5))
+	lid.rotation.x = -0.49 if tabletop else -0.64
+	_box(lid, Vector3(0, 48, 0), Vector3(114, 96, 10), enamel, 5)
+	_box(lid, Vector3(0, 48, 5), Vector3(105, 87, 4), _gold, 2)
+	_box(lid, Vector3(0, 48, 7), Vector3(98, 80, 3), enamel)
+	_mark_fitted(lid, Vector3(0, 48.5, 9.0), "×2", 52.0, 78.0, "fff1bf")
 	var seal: Node3D = _pivot(root, "Press", Vector3(63.5, 0, 0))
 	seal.rotation.y = -0.16
-	_box(seal, Vector3(0, 7, 0), Vector3(91, 12, 83), rubber, 3)
+	_box(seal, Vector3(0, 7, 0), Vector3(84, 12, 72), rubber, 3)
 	for i: int in range(-4, 5):
-		_box(seal, Vector3(i * 9, 1, 0), Vector3(5, 2, 75), rubber)
-	_box(seal, Vector3(0, 17, 0), Vector3(102, 11, 94), _brass, 4)
-	_box(seal, Vector3(0, 27, 0), Vector3(99, 13, 91), enamel, 4)
-	_box(seal, Vector3(0, 35, 0), Vector3(100, 6, 92), _gold, 3)
+		_box(seal, Vector3(i * 8.2, 1, 0), Vector3(4.6, 2, 64), rubber)
+	_box(seal, Vector3(0, 17, 0), Vector3(92, 10, 78), _brass, 4)
+	_box(seal, Vector3(0, 27, 0), Vector3(89, 13, 76), enamel, 4)
+	_box(seal, Vector3(0, 35, 0), Vector3(90, 6, 77), _gold, 3)
 	_turn(seal, Vector3.UP * 38, PackedVector2Array([
-		Vector2(0, 0), Vector2(31, 0), Vector2(31, 6), Vector2(23, 15),
-		Vector2(18, 31), Vector2(16, 51), Vector2(19, 65), Vector2(33, 78),
-		Vector2(38, 88), Vector2(38, 98), Vector2(33, 108), Vector2(23, 115), Vector2(0, 116)
+		Vector2(0, 0), Vector2(30, 0), Vector2(30, 6), Vector2(22, 15),
+		Vector2(17, 31), Vector2(15.5, 51), Vector2(18, 65), Vector2(30, 78),
+		Vector2(34, 88), Vector2(34, 98), Vector2(30, 108), Vector2(21, 115), Vector2(0, 116)
 	]), wood)
-	_band(seal, 39, 33, 7, _gold)
+	_band(seal, 39, 32, 7, _gold)
 	var collar_glow: MeshInstance3D = _turn(seal, Vector3.UP * 44.5, PackedVector2Array([
-		Vector2(29.0, 0), Vector2(33.4, 0), Vector2(33.4, 2.8), Vector2(29.0, 2.8), Vector2(29.0, 0)
+		Vector2(28.0, 0), Vector2(32.4, 0), Vector2(32.4, 2.8), Vector2(28.0, 2.8), Vector2(28.0, 0)
 	]), stamp_glow_mat)
 	collar_glow.name = "StampGlowRing"
-	_band(seal, 56, 24, 5, _brass)
-	_band(seal, 106, 25, 5, _gold)
-	_part(seal, Vector3.UP * 152, _geo.dome(21, 6), _gold)
-	var led_bar: MeshInstance3D = _box(seal, Vector3(0, 27, 46), Vector3(73, 3.2, 2.4), stamp_glow_mat)
+	_band(seal, 56, 23, 5, _brass)
+	_band(seal, 106, 24, 5, _gold)
+	_part(seal, Vector3.UP * 152, _geo.dome(19, 6), _gold)
+	var led_bar: MeshInstance3D = _box(seal, Vector3(0, 27, 38.5), Vector3(66, 3.2, 2.4), stamp_glow_mat)
 	led_bar.name = "SealLedBar"
 	root.set_meta("stamp_glow_mat", stamp_glow_mat)
 	root.set_meta("pad_glow_mat", pad_glow_mat)
 	if tabletop:
-		var tag: Node3D = _pivot(ink_case, "ChargePlate", Vector3(0, 27, 62))
+		var tag: Node3D = _pivot(ink_case, "ChargePlate", Vector3(0, 27, 66))
 		tag.rotation.x = -0.92
 		_box(tag, Vector3.ZERO, Vector3(98, 34, 4), _gold, 2)
 		_box(tag, Vector3(0, 0, 2), Vector3(93, 30, 2), _ink)
 		_mark_fitted(tag, Vector3(0, 0, 3.6), "余 0", 22.0, 80.0, "ffdf94").name = "Charges"
-	_feedback(root, "×2", Vector3(63.5, 2, 0), not tabletop)
+	_feedback(
+		root,
+		"×2",
+		Vector3(63.5, 2, 0),
+		not tabletop,
+		{"flat": true, "ring_range": Vector2(1.0, 0.16), "front": 63.0, "rise": 50.0},
+		null,
+		56.0,
+		1.25
+	)
 	_bind_motion(root, not tabletop)
 	return root
 
@@ -455,26 +524,39 @@ func _bowl(root: Node3D) -> void:
 	_band(bowl, 12, 54, 4, _gold)
 	var dome_mat: StandardMaterial3D = _lit("12a87c", 0.45)
 	dome_mat.roughness = 0.34
-	_part(bowl, Vector3.UP * 12, _geo.dome(18, 11), dome_mat)
-	# Seven independent landing spots between the dome and inner rail.
+	_part(bowl, Vector3.UP * 12, _geo.dome(24.5, 11, 32), dome_mat).name = "EmeraldDome"
+	# Two offset stacks and three singles. Even at full flip the decorated
+	# discs fit inside an 11.3 mm sphere, between the 24.5 dome and 50 rail.
+	const SITES: Array[Vector2] = [
+		Vector2(35, 9), Vector2(-6, 35.6), Vector2(-32, 16.6),
+		Vector2(-30, -20.2), Vector2(7, -35.5), Vector2(6.5, 35.6), Vector2(-5.8, -35.5)
+	]
+	const TILTS: Array[float] = [0.14, -0.065, 0.205, -0.18, 0.09, -0.065, 0.09]
 	var coin_mat: StandardMaterial3D = _gold.duplicate() as StandardMaterial3D
 	coin_mat.emission_enabled = true
 	coin_mat.emission = Color("ffd559")
 	coin_mat.emission_energy_multiplier = 0.28
-	var coin_mesh: Mesh = _geo.cylinder(13.5, 3.2)
+	var coin_mesh: Mesh = _geo.cylinder(11, 3.2)
 	var coin_nodes: Array[Node3D] = []
 	for ci: int in range(7):
-		var angle: float = TAU * ci / 7.0
-		var cpos: Vector3 = Vector3(35 * cos(angle), 13.6, 35 * sin(angle))
+		var angle: float = TILTS[ci]
+		var y: float = 12 + 1.6 * cos(angle) + 13.5 * absf(sin(angle))
+		var site: int = ci if ci < 5 else (1 if ci == 5 else 4)
+		if ci >= 5:
+			y += 4.3 / cos(angle)
+		var cpos: Vector3 = Vector3(SITES[ci].x, y, SITES[ci].y)
 		var cm: MeshInstance3D = _part(bowl, cpos, coin_mesh, coin_mat)
 		cm.name = "DisplayCoin%d" % ci
-		_band(cm, 1.61, 12.6, 1.0, _brass)
-		_mark_fitted(cm, Vector3.UP * 1.75, "$", 13, 12, "8a470c").rotation.x = -PI / 2
+		_band(cm, 1.61, 10.5, 0.9, _brass)
+		_mark_fitted(cm, Vector3.UP * 1.75, "$", 11, 10, "8a470c").rotation.x = -PI / 2
+		_mark_fitted(cm, Vector3.DOWN * 1.65, "$", 11, 10, "8a470c").rotation.x = PI / 2
 		cm.set_meta("rest_pos", cpos)
+		cm.set_meta("tilt", angle)
+		cm.set_meta("site", site)
 		coin_nodes.append(cm)
 	_build_flow(bowl)
 	_build_scraps(bowl)
-	_feedback(root, "+$15", Vector3(0, 180, 58), true)
+	_feedback(root, "+$15", Vector3(-44, 180, 98), true, {"rise": 19.0, "badge_y_decay": 10.0})
 	root.set_meta("rim_glow_mat", rim_glow_mat)
 	root.set_meta("crown_glow_mat", crown_glow_mat)
 	root.set_meta("coin_mat", coin_mat)
@@ -608,62 +690,77 @@ func build_card(parent: Node3D, display: bool) -> void:
 	root.set_meta("edge_glow_mat", edge_glow_mat)
 	root.set_meta("stripe_mat", stripe)
 	root.set_meta("reader_led_mat", reader_led_mat)
-	_box(card, Vector3(0, 0, 11.8), Vector3(2.2, 110, 0.4), _lit("8effe5", 2.1), 0).name = "ScanEdge"
-	_feedback(root, "+15%", Vector3(0, 181 if display else 90, 34), display)
+	var edge: Node3D = _pivot(card, "ScanEdge", Vector3(0, 0, 11))
+	_box(edge, Vector3.ZERO, Vector3(2, 115, 0.3), _lit("91ffec", 2.3), 0)
+	_box(edge, Vector3(-2, 0, 0), Vector3(1.3, 115, 0.3), _lit("ffcf58", 1.9), 0)
+	_part(edge, Vector3(0, 0, 0.3), _geo.quad(Vector2(15, 123)), _soft_beam_mat(Color("ffdd87"), 0.90))
+	_feedback(root, "+15%", Vector3.ZERO, display, {"rise": 90.0, "fleck_mode": &"card"})
 	_bind_motion(root, display)
 
 
 func _validator(root: Node3D) -> void:
+	var chassis: Node3D = _pivot(root, "Chassis", Vector3.ZERO)
 	var shell: StandardMaterial3D = _finish("303648", 0.68, 0.08, &"polymer")
-	_box(root, Vector3(0, 66, -15), Vector3(220, 132, 115), shell, 14)
-	_box(root, Vector3(0, 66, 41), Vector3(208, 118, 13), _steel, 6)
-	_box(root, Vector3(0, 104, 48), Vector3(94, 31, 5), _gold, 2)
-	_mark_fitted(root, Vector3(0, 104, 51.4), "$100", 22.0, 76.0, "201706")
-	_box(root, Vector3(0, 55, 48), Vector3(179, 54, 5), _ink)
-	_part(root, Vector3(0, 55, 54), _geo.beveled_frame(Vector2(194, 66), Vector2(168, 42), 20, 5), shell)
+	_box(chassis, Vector3(0, 66, -15), Vector3(220, 132, 115), shell, 14)
+	_box(chassis, Vector3(0, 66, 41), Vector3(208, 118, 13), _steel, 6)
+	_box(chassis, Vector3(0, 104, 48), Vector3(94, 31, 5), _gold, 2)
+	_mark_fitted(chassis, Vector3(0, 104, 51.4), "$100", 22.0, 76.0, "201706")
+	_box(chassis, Vector3(0, 55, 48), Vector3(179, 54, 5), _ink)
+	_part(chassis, Vector3(0, 55, 54), _geo.beveled_frame(Vector2(194, 66), Vector2(168, 42), 20, 5), shell)
 	var intake_mat: StandardMaterial3D = _lit("45deb0", 0.82)
-	_box(root, Vector3(0, 72, 55), Vector3(155, 4.4, 4.2), intake_mat).name = "IntakeLightBar"
+	_box(chassis, Vector3(0, 72, 55), Vector3(155, 4.4, 4.2), intake_mat).name = "IntakeLightBar"
 	var slot_glow_mat: StandardMaterial3D = _soft_beam_mat(Color("3af2c8"), 0.28)
-	var slot_glow: MeshInstance3D = _part(root, Vector3(0, 55, 51.4), _geo.quad(Vector2(158.0, 32.0)), slot_glow_mat)
+	var slot_glow: MeshInstance3D = _part(chassis, Vector3(0, 55, 51.4), _geo.quad(Vector2(158.0, 32.0)), slot_glow_mat)
 	slot_glow.name = "SlotInteriorGlow"
 	slot_glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var uv_scan_mat: StandardMaterial3D = _soft_beam_mat(Color("52ffe0"), 0.0)
-	var uv_scan: MeshInstance3D = _part(root, Vector3(0, 55, 71), _geo.quad(Vector2(22.0, 36.0)), uv_scan_mat)
+	var uv_scan: MeshInstance3D = _part(chassis, Vector3(0, 55, 71), _geo.quad(Vector2(22.0, 36.0)), uv_scan_mat)
 	uv_scan.name = "UvScanBeam"
 	uv_scan.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var led_l_mat: StandardMaterial3D = _lit("ffbe2e", 0.95)
 	var led_r_mat: StandardMaterial3D = _lit("ffbe2e", 0.95)
+	var roller_l: Node3D = null
+	var roller_r: Node3D = null
 	for side: int in [-1, 1]:
-		_box(root, Vector3(side * 76, 52, 67), Vector3(9, 36, 38), _chrome, 4).rotation.y = side * 0.17
-		var roller_pivot: Node3D = _pivot(root, "FeedRollerL" if side < 0 else "FeedRollerR", Vector3(side * 43, 53.4, 62))
+		_box(chassis, Vector3(side * 76, 52, 67), Vector3(9, 36, 38), _chrome, 4).rotation.y = side * 0.17
+		var roller_pivot: Node3D = _pivot(chassis, "FeedRollerL" if side < 0 else "FeedRollerR", Vector3(side * 43, 53.4, 62))
+		if side < 0:
+			roller_l = roller_pivot
+		else:
+			roller_r = roller_pivot
 		_part(roller_pivot, Vector3.ZERO, _geo.cylinder(7, 33), _steel).rotation.z = PI / 2
 		for j: int in range(4):
 			_part(roller_pivot, Vector3(side * (-11.0 + j * 7.0), 0, 0), _geo.cylinder(7.5, 3), _ink).rotation.z = PI / 2
 		for j: int in range(4):
 			var angle: float = PI * 0.5 * j
 			_box(roller_pivot, Vector3(0, 7 * cos(angle), 7 * sin(angle)), Vector3(29, 0.6, 1.3), _chrome, 0.1).rotation.x = angle
-		var socket: Node3D = _pivot(root, "BeaconL" if side < 0 else "BeaconR", Vector3(side * 67, 132, 5))
+		var socket: Node3D = _pivot(chassis, "BeaconL" if side < 0 else "BeaconR", Vector3(side * 67, 132, 5))
 		_part(socket, Vector3.UP * 4, _geo.cylinder(19, 9), _brass)
 		_band(socket, 7, 18, 4, _gold)
 		_part(socket, Vector3.UP * 10, _geo.dome(13, 13), led_l_mat if side < 0 else led_r_mat).name = "GoldLed"
+	root.set_meta("chassis_node", chassis)
+	root.set_meta("roller_l_node", roller_l)
+	root.set_meta("roller_r_node", roller_r)
+	root.set_meta("uv_scan_node", uv_scan)
 	root.set_meta("intake_mat", intake_mat)
 	root.set_meta("slot_glow_mat", slot_glow_mat)
 	root.set_meta("uv_scan_mat", uv_scan_mat)
 	root.set_meta("led_l_mat", led_l_mat)
 	root.set_meta("led_r_mat", led_r_mat)
-	var note: Node3D = _pivot(root, "HalfFedNote", Vector3(0, 48, 53))
+	var note: Node3D = _pivot(chassis, "HalfFedNote", Vector3(0, 48, 53))
 	note.rotation.x = -1.04
-	var paper: StandardMaterial3D = _matte_paper("6f9e6b", 0.95, 0.04)
-	var print_ink: StandardMaterial3D = _matte_paper("123d2b", 0.92, 0.04)
-	_box(note, Vector3.ZERO, Vector3(132, 72, 1), paper, 0)
-	var watermark: StandardMaterial3D = _matte_paper("537d57", 0.94, 0.04)
-	for i: int in range(-6, 7):
-		_box(note, Vector3(8 * i, -2, 0.66), Vector3(2, 47, 0.16), watermark, 0).rotation.z = -0.27
-	_part(note, Vector3(0, -2, 0.88), _geo.beveled_frame(Vector2(125, 61), Vector2(118, 54), 0.24, 0.5), print_ink)
-	_mark_fitted(note, Vector3(0, -4, 1.35), "$100", 28.0, 74.0, "103322")
-	for side: int in [-1, 1]:
-		_mark_fitted(note, Vector3(side * 46, -18, 1.35), "100", 9.5, 20.0, "143d2a")
-	_feedback(root, "+$15", Vector3(0, 158, 94), true)
+	var paper_clip: ShaderMaterial = _clip_material(Color("6f9e6b"), 0.95, 0.0, 0.04)
+	var face_clip: ShaderMaterial = _clip_material(Color.WHITE, 0.94, 0.0, 0.04, _bill_100_texture())
+	for cmat: ShaderMaterial in [paper_clip, face_clip]:
+		cmat.set_shader_parameter(&"clip_enabled", true)
+		cmat.set_shader_parameter(&"clip_world_space", false)
+		cmat.set_shader_parameter(&"clip_normal", Vector3.UP)
+		cmat.set_shader_parameter(&"clip_offset", BILL_NOTE_LEN * 0.5)
+	_box(note, Vector3.ZERO, Vector3(132, BILL_NOTE_LEN, 1), paper_clip, 0)
+	_part(note, Vector3(0, 0, 0.56), _geo.quad(Vector2(132, BILL_NOTE_LEN)), face_clip).name = "NoteFace"
+	root.set_meta("note_node", note)
+	root.set_meta("bill_clip_mats", [paper_clip, face_clip])
+	_feedback(root, "+$15", Vector3(0, 158, 94), true, {"rise": 42.0, "fleck_y_shift": -95.0, "fleck_flutter": true})
 	_gold_notes(root)
 	_bind_motion(root, true)
 
@@ -1131,9 +1228,61 @@ func _make_cached_texture(key: StringName, img: Image) -> ImageTexture:
 	return tex
 
 
+## $100 钞票正面程序化纹理（哑光浅绿底纸 + 斜向水印条 + 深绿雕花边框 + $100 大字与四角面额，供平面裁剪着色器 1:1 零变形滑入）。
+func _bill_100_texture() -> ImageTexture:
+	var key: StringName = &"bill_100_v1"
+	if _art_textures.has(key):
+		return _art_textures[key] as ImageTexture
+	const W: int = 256
+	const H: int = 140
+	var img: Image = Image.create(W, H, false, Image.FORMAT_RGBA8)
+	var paper_col: Color = Color("6f9e6b")
+	var wm_col: Color = Color("588459")
+	var ink_col: Color = Color("123d2b")
+	var ink_deep: Color = Color("0d2c1e")
+	var cream_hi: Color = Color("9ec494")
+	for y: int in range(H):
+		for x: int in range(W):
+			var c: Color = paper_col
+			# 斜向防伪水印细条
+			if ((x + int(float(y) * 0.28)) % 14) < 3 and x > 14 and x < W - 14 and y > 14 and y < H - 14:
+				c = wm_col
+			# 双层复古雕花外框
+			var dx: int = mini(x, W - 1 - x)
+			var dy: int = mini(y, H - 1 - y)
+			var d: int = mini(dx, dy)
+			if d >= 7 and d <= 12:
+				c = ink_col
+			elif d == 14:
+				c = cream_hi if ((x + y) % 4 < 2) else ink_col
+			elif d == 16:
+				c = ink_col
+			img.set_pixel(x, y, c)
+	# 中心微椭圆防伪底章
+	var cx: float = float(W) * 0.5
+	var cy: float = float(H) * 0.52
+	for y: int in range(24, H - 24):
+		for x: int in range(52, W - 52):
+			var nx: float = (float(x) - cx) / 68.0
+			var ny: float = (float(y) - cy) / 40.0
+			var r2: float = nx * nx + ny * ny
+			if r2 <= 1.0 and r2 >= 0.86:
+				img.set_pixel(x, y, ink_col)
+			elif r2 < 0.86:
+				img.set_pixel(x, y, paper_col.lerp(cream_hi, 0.26))
+	# 居中粗体 "$100" 与四角 "100"
+	for ox: int in [0, 1]:
+		_draw_pixel_text(img, "$100", Vector2i(66 + ox, 52), 5, ink_deep, 1)
+		_draw_pixel_text(img, "100", Vector2i(22 + ox, 22), 2, ink_col, 1)
+		_draw_pixel_text(img, "100", Vector2i(W - 58 + ox, 22), 2, ink_col, 1)
+		_draw_pixel_text(img, "100", Vector2i(22 + ox, H - 36), 2, ink_col, 1)
+		_draw_pixel_text(img, "100", Vector2i(W - 58 + ox, H - 36), 2, ink_col, 1)
+	return _make_cached_texture(key, img)
+
+
 ## 伪造大奖星标贴纸程序化贴图（金边红底 + 五角大奖星 + 复古票面印刷网点 + WIN $40）。
 func _counterfeit_patch_texture() -> ImageTexture:
-	var key: StringName = &"counterfeit_patch_v2"
+	var key: StringName = &"counterfeit_patch_v3"
 	if _art_textures.has(key):
 		return _art_textures[key] as ImageTexture
 	const W: int = 256
@@ -1181,9 +1330,11 @@ func _counterfeit_patch_texture() -> ImageTexture:
 	_draw_star(img, Vector2(46.0, 80.0), 21.0, 9.0, Color("e6c24c"), Color("3d1004"))
 	_draw_star(img, Vector2(214.0, 80.0), 16.0, 7.0, Color("e6c24c"), Color("3d1004"))
 
-	# 居中醒目「WIN」复古印刷字样（加深投影与克制暖金高光）
-	_draw_pixel_text(img, "WIN", Vector2i(85, 62), 5, Color(0.14, 0.01, 0.02, 0.94), 2)
-	_draw_pixel_text(img, "WIN", Vector2i(82, 59), 5, Color("edd898"), 2)
+	# 居中醒目「WIN」与「$40」复古印刷字样（加深投影与克制暖金高光）
+	_draw_pixel_text(img, "WIN", Vector2i(85, 47), 5, Color(0.14, 0.01, 0.02, 0.94), 2)
+	_draw_pixel_text(img, "WIN", Vector2i(82, 44), 5, Color("edd898"), 2)
+	_draw_pixel_text(img, "$40", Vector2i(102, 95), 3, Color(0.14, 0.01, 0.02, 0.94), 2)
+	_draw_pixel_text(img, "$40", Vector2i(100, 93), 3, Color("f5d26a"), 2)
 	return _make_cached_texture(key, img)
 
 
@@ -1225,8 +1376,8 @@ func _casino_chip_face_texture() -> ImageTexture:
 			img.set_pixel(x, y, col)
 
 	# 中心深雕立体 $ 徽记
-	_draw_pixel_text(img, "$", Vector2i(74, 58), 9, Color(0.32, 0.15, 0.03, 0.92), 1)
-	_draw_pixel_text(img, "$", Vector2i(71, 55), 9, Color("fff3c4"), 1)
+	_draw_pixel_text(img, "$", Vector2i(66, 54), 13, Color("fff3c4"), 1)
+	_draw_pixel_text(img, "$", Vector2i(63, 50), 13, Color("502005"), 1)
 	return _make_cached_texture(key, img)
 
 
@@ -1547,7 +1698,9 @@ func _parchment_sheet_mesh(width: float, height: float) -> ArrayMesh:
 			# 边缘压入画框，内部呈现微弱羊皮纸波浪起伏（最大约 1.1mm）
 			var env: float = sin(u * PI) * sin(v * PI)
 			var z: float = env * (0.65 * sin(u * PI * 2.2 + v * 1.6) + 0.45 * cos(v * PI * 2.5 - u * 1.1)) + 0.35 * env
-			pts.append(Vector3(x, y, z))
+			# The walnut face is at 4.1 mm. Leave depth precision headroom
+			# for the low camera angle and the embossed details on the front.
+			pts.append(Vector3(x, y, clampf(z, -0.30, 0.78)))
 			uvs.append(Vector2(u, v))
 	var stride: int = COLS + 1
 	for r: int in range(ROWS):
@@ -1930,16 +2083,33 @@ func build_tape_dispenser(parent: Node3D, display: bool = true) -> Node3D:
 	tape_seam_ring.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	tape_seam_ring.albedo_color = Color(0.96, 0.82, 0.38, 0.42)
 
-	var sticker_mat: StandardMaterial3D = StandardMaterial3D.new()
-	sticker_mat.albedo_texture = _counterfeit_patch_texture()
-	sticker_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	sticker_mat.roughness = 0.58
-	sticker_mat.metallic = 0.04
-	sticker_mat.metallic_specular = 0.24
-	sticker_mat.emission_enabled = true
-	sticker_mat.emission_texture = sticker_mat.albedo_texture
-	sticker_mat.emission = Color("f2d494")
-	sticker_mat.emission_energy_multiplier = 0.06
+	var tail_clip_mat: ShaderMaterial = _clip_material(
+		Color(0.96, 0.73, 0.15, 0.56),
+		0.16,
+		0.05,
+		0.82,
+		null,
+		Color("e09608"),
+		0.10,
+		false
+	)
+	tail_clip_mat.set_shader_parameter(&"clip_normal", Vector3.LEFT)
+	tail_clip_mat.set_shader_parameter(&"clip_enabled", true)
+	tail_clip_mat.set_shader_parameter(&"clip_offset", TAPE_REST_EXPOSE - 22.0)
+
+	var sticker_clip_mat: ShaderMaterial = _clip_material(
+		Color.WHITE,
+		0.58,
+		0.04,
+		0.24,
+		_counterfeit_patch_texture(),
+		Color("f2d494"),
+		0.06,
+		true
+	)
+	sticker_clip_mat.set_shader_parameter(&"clip_normal", Vector3.LEFT)
+	sticker_clip_mat.set_shader_parameter(&"clip_enabled", true)
+	sticker_clip_mat.set_shader_parameter(&"clip_offset", TAPE_REST_EXPOSE - 20.0)
 
 	# 1) 阶梯倒角配重底座 + 防滑胶垫 + 侧面微型黄铜铭牌（底面严丝合缝贴合 y = 0）
 	_box(body, Vector3(0, 2.0, 0), Vector3(182, 4.0, 72), rubber, 1.8)
@@ -2136,12 +2306,21 @@ func build_tape_dispenser(parent: Node3D, display: bool = true) -> Node3D:
 		tape_path.append(Vector2(31, 72.5) - Vector2(sin(angle), cos(angle)) * 8.0)
 	tape_path.append(Vector2(82, 64.5))
 	_part(body, Vector3.ZERO, _swept_xy_strip_mesh(tape_path, 36.2, 0.75, [&"tape_feed"]), tape_strip_mat).name = "FeedStrip"
-	var patch: Node3D = _pivot(body, "PatchCarrier", Vector3(82, 64.5, 0))
-	_box(patch, Vector3(22, 0, 0), Vector3(44, 0.75, 36.2), tape_strip_mat.duplicate() as StandardMaterial3D, 0).name = "ClearTail"
-	var sticker: MeshInstance3D = _part(patch, Vector3(24, 0.52, 0), _geo.quad(Vector2(37, 27)), sticker_mat)
+	var patch: Node3D = _pivot(body, "PatchCarrier", Vector3(82.0 - (TAPE_PATCH_LEN - TAPE_REST_EXPOSE), 64.5, 0.0))
+	_box(patch, Vector3(22, 0, 0), Vector3(TAPE_PATCH_LEN, 0.75, 36.2), tail_clip_mat, 0).name = "ClearTail"
+	var sticker: MeshInstance3D = _part(patch, Vector3(24, 0.52, 0), _geo.quad(Vector2(37, 27)), sticker_clip_mat)
 	sticker.name = "CounterfeitPatch"
 	sticker.rotation.x = -PI / 2
-	_feedback(root, "$12", Vector3.ZERO, display)
+	_feedback(
+		root,
+		"$12",
+		Vector3.ZERO,
+		display,
+		{"flat": true, "ring_range": Vector2(0.65, 0.55), "rise": 32.0},
+		null,
+		18.0,
+		0.85
+	)
 	# 出带口脉冲金光条 + 不锈钢切刀微光（供货架悬停与实机改判动态驱动）
 	var dispense_glow_mat: StandardMaterial3D = _lit("ffd24c", 0.32)
 	var dispense_bar: MeshInstance3D = _box(body, Vector3(57.0, 58.0, 0.0), Vector3(14.0, 1.5, 36.0), dispense_glow_mat, 0.4)
@@ -2153,7 +2332,8 @@ func build_tape_dispenser(parent: Node3D, display: bool = true) -> Node3D:
 	root.set_meta("tape_mid_mat", tape_mid)
 	root.set_meta("tape_outer_mat", tape_outer)
 	root.set_meta("tape_strip_mat", tape_strip_mat)
-	root.set_meta("sticker_mat", sticker_mat)
+	root.set_meta("tail_clip_mat", tail_clip_mat)
+	root.set_meta("sticker_clip_mat", sticker_clip_mat)
 	root.set_meta("dispense_glow_mat", dispense_glow_mat)
 	root.set_meta("blade_mat", stainless)
 	_bind_motion(root, display)
@@ -2387,7 +2567,7 @@ func _build_magnet_chip(parent: Node3D, chip_name: String, pos: Vector3, rot: Ve
 		var rib: MeshInstance3D = _box(coin, Vector3(cos(a) * 15.85, 0.0, sin(a) * 15.85), Vector3(0.9, 3.2, 1.2), _brass, 0.2)
 		rib.rotation.y = -a
 	# 正反两面程序化雕纹赌场筹码贴图（精确圆形 UV 圆盘，零透明排序问题）
-	var disc_mesh: ArrayMesh = _flat_disc_mesh(14.8, 36)
+	var disc_mesh: ArrayMesh = _flat_disc_mesh(12.2, 36)
 	_part(coin, Vector3(0, 2.22, 0), disc_mesh, chip_face_mat)
 	var bot_disc: MeshInstance3D = _part(coin, Vector3(0, -2.22, 0), disc_mesh, chip_face_mat)
 	bot_disc.rotation.x = PI
@@ -2417,7 +2597,7 @@ func build_magnet(parent: Node3D, display: bool = true, tier: int = 1) -> Node3D
 
 	var chip_face_mat: StandardMaterial3D = StandardMaterial3D.new()
 	chip_face_mat.albedo_texture = _casino_chip_face_texture()
-	chip_face_mat.roughness = 0.24
+	chip_face_mat.roughness = 0.37
 	chip_face_mat.metallic = 0.78
 
 	var magnet: Node3D = _pivot(root, "Horseshoe", Vector3(0, 15.5 if display else 1.6, 0))
@@ -2519,8 +2699,13 @@ func build_magnet(parent: Node3D, display: bool = true, tier: int = 1) -> Node3D
 		_box(magnet, Vector3(x, 132.0, 13.4), Vector3(15.5, 19.0, 0.8), _steel, 0.4)
 		_mark_fitted(magnet, Vector3(x, 132.0, 14.1), "N" if side < 0 else "S", 15.5, 12.6, "131926")
 
-	# Use the top cap plane for contact. Both chips stay above the windings.
-	var chip: Node3D = _build_magnet_chip(magnet, "GoldChip0", Vector3(38, 153.2, 0), Vector3.ZERO, chip_face_mat, tier)
+	# Lean both engraved faces towards the player, on opposite cap edges.
+	chip_face_mat.emission_enabled = true
+	chip_face_mat.emission_texture = chip_face_mat.albedo_texture
+	chip_face_mat.emission = Color("ffda78")
+	chip_face_mat.emission_energy_multiplier = 0.36
+	var chip: Node3D = _build_magnet_chip(magnet, "GoldChip0", Vector3(38, _cap_height(1.18), 0), Vector3(1.18, 0, 0), chip_face_mat, tier)
+	var north: Node3D = _build_magnet_chip(magnet, "GoldChip1", Vector3(-40, _cap_height(1.08), 0), Vector3(1.08, 0, 0), chip_face_mat, tier)
 	var grey: StandardMaterial3D = _finish("676b77", 0.69, 0.2)
 	grey.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	var reject: Node3D = _pivot(magnet, "RejectedChip", Vector3(-38, 174, 30))
@@ -2538,7 +2723,13 @@ func build_magnet(parent: Node3D, display: bool = true, tier: int = 1) -> Node3D
 	low_mark.name = "LowValue"
 	low_mark.rotation.x = -PI / 2
 	_part(reject, Vector3.UP * 2.7, _flat_disc_mesh(14), grey_face)
-	_feedback(magnet, "", Vector3(38, 150.6, 16), display, spark_mat)
+	_part(reject, Vector3.DOWN * 2.7, _flat_disc_mesh(14), grey_face).rotation.x = PI
+	var low_back: Label3D = _mark_fitted(reject, Vector3.DOWN * 3, "1", 16, 12, "adb3bf")
+	low_back.name = "LowBack"
+	low_back.rotation.x = PI / 2
+	reject.set_meta("low_value_label", low_mark)
+	reject.set_meta("low_back_label", low_back)
+	_feedback(magnet, "", Vector3(38, 150.6, 15), display, {"rise": 33.0}, spark_mat)
 	var field_ring: MeshInstance3D = _part(magnet, Vector3(0, 138, 21), _geo.quad(Vector2(100, 73)), _radial_glow_mat(Color("73f9ff"), 0, true))
 	field_ring.name = "FieldPulse"
 	field_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -2557,10 +2748,11 @@ func build_magnet(parent: Node3D, display: bool = true, tier: int = 1) -> Node3D
 		var t: float = float(i) / 18.0
 		var u: float = t * 2.0 - 1.0
 		var arch: float = 1.0 - u * u
-		var ax: float = lerpf(-24.8, 24.8, t)
-		arc_upper.append(Vector3(ax, 134.0 + arch * (19.0 if tier >= 2 else 14.0), sin(t * PI) * 2.5))
-		arc_front.append(Vector3(ax, 128.0 + arch * (12.5 if tier >= 2 else 9.0), arch * (14.5 if tier >= 2 else 10.5)))
-		arc_back.append(Vector3(ax, 129.0 + arch * 11.5, -arch * 14.5))
+		# Steep shoulders stay inside the pole gap before the cap height.
+		var ax: float = 23.6 * u
+		arc_upper.append(Vector3(ax, 136 + arch * (42 if tier >= 2 else 36), arch * 3))
+		arc_front.append(Vector3(ax, 129 + arch * (34 if tier >= 2 else 30), arch * 13))
+		arc_back.append(Vector3(ax, 130 + arch * 38, -arch * 13))
 	var arc_nodes: Array[Node3D] = []
 	var a0: MeshInstance3D = _part(magnet, Vector3.ZERO, _geo.tube(arc_upper, 1.15 if tier >= 2 else 0.88), field_cyan)
 	a0.name = "FieldArc0"
@@ -2584,12 +2776,13 @@ func build_magnet(parent: Node3D, display: bool = true, tier: int = 1) -> Node3D
 	root.set_meta("coil_glow_mat", copper_gold)
 	root.set_meta("overload_led_mat", overload_led)
 	root.set_meta("arc_nodes", arc_nodes)
-	root.set_meta("chip_nodes", [chip, reject])
+	root.set_meta("chip_nodes", [chip, north])
+	root.set_meta("gold_face", chip_face_mat)
 	_bind_motion(root, display)
 	return root
 
 
-func build_policy(parent: Node3D) -> Node3D:
+func build_policy(parent: Node3D, display: bool = true) -> Node3D:
 	var root: Node3D = _mount(parent, "ColdStreakPolicy")
 	var walnut: StandardMaterial3D = _finish("4d281b", 0.38, 0.08, &"walnut")
 	var rubber: StandardMaterial3D = _finish("13151d", 0.92, 0.0, &"polymer")
@@ -2603,8 +2796,10 @@ func build_policy(parent: Node3D) -> Node3D:
 	wax_emblem.emission = Color("f0b442")
 	wax_emblem.emission_energy_multiplier = 0.08
 
-	var sheet_mat: StandardMaterial3D = _matte_paper("e3ded5", 1.0, 0.0)
-	sheet_mat.albedo_texture = _policy_parchment_texture()
+	var sheet_mat: ShaderMaterial = ShaderMaterial.new()
+	sheet_mat.shader = POLICY_SHADER
+	sheet_mat.set_shader_parameter(&"parchment", _policy_parchment_texture())
+	sheet_mat.set_shader_parameter(&"paper_tint", Color("e3ded5"))
 
 	# 1) 后置承重拓扑黄铜画架（前横梁+低矮托唇仅承托下框外沿，双承重立柱与连杆全部移至背板 -Z 侧且不穿出框顶，契约正面 100% 零遮挡）
 	for side: int in [-1, 1]:
@@ -2682,7 +2877,7 @@ func build_policy(parent: Node3D) -> Node3D:
 				nail.rotation.x = PI * 0.5
 
 	# 带微卷波纹的哑光羊皮纸表面（贴 512×640 高对比防过曝印刷契约贴图）
-	_part(board, Vector3(0, 0, 4.8), _parchment_sheet_mesh(140.0, 164.0), sheet_mat)
+	_part(board, Vector3(0, 0, 4.8), _parchment_sheet_mesh(140.0, 164.0), sheet_mat).name = "Parchment"
 	# 顶部深蓝烫金栏净空中轴（y=54.8）居中自适应汉字标题，与上下英文栏零重叠
 	_mark_fitted(board, Vector3(0, 54.8, 6.4), "连输加奖保单", 12.2, 93.0, "f5d88a")
 
@@ -2697,18 +2892,13 @@ func build_policy(parent: Node3D) -> Node3D:
 		var tick: MeshInstance3D = _box(board, Vector3(tx, -76.5, 6.25), Vector3(8.4, 3.4, 1.4), tmat, 0.4)
 		tick.name = "TierTick%d" % ti
 		tier_tick_mats.append(tmat)
-	var sweep_mat: StandardMaterial3D = _soft_beam_mat(Color("ffe898"), 0.0)
-	# Sweep in front of the embossed wax and frame.
-	var sweep_beam: MeshInstance3D = _part(board, Vector3(0, 0, 16), _geo.quad(Vector2(26, 156)), sweep_mat)
-	sweep_beam.name = "PolicySweepBeam"
-	sweep_beam.rotation.z = -0.025
-	sweep_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	# 3) 立体多波瓣暗红火漆印章 + 收敛燕尾金丝带（全部安全垂落于画框内沿之上，绝不跨越底框）
 	var seal: Node3D = _pivot(board, "WaxSeal", Vector3(36.0, -39.0, 5.8))
-	var rib_l: MeshInstance3D = _part(seal, Vector3(-5.0, -5.0, -0.3), _swallowtail_ribbon_mesh(9.0, 26.0, 5.5, -0.7), silk_gold)
+	var tails: Node3D = _pivot(board, "Ribbons", seal.position)
+	var rib_l: MeshInstance3D = _part(tails, Vector3(-5.0, -5.0, -0.3), _swallowtail_ribbon_mesh(9.0, 26.0, 5.5, -0.7), silk_gold)
 	rib_l.rotation.z = -0.14
-	var rib_r: MeshInstance3D = _part(seal, Vector3(5.0, -5.0, -0.1), _swallowtail_ribbon_mesh(9.0, 28.0, 6.0, 0.7), silk_gold)
+	var rib_r: MeshInstance3D = _part(tails, Vector3(5.0, -5.0, -0.1), _swallowtail_ribbon_mesh(9.0, 28.0, 6.0, 0.7), silk_gold)
 	rib_r.rotation.z = 0.16
 
 	# 火漆警示外圈发光光环（随倍率增亮与加快脉动）
@@ -2732,12 +2922,12 @@ func build_policy(parent: Node3D) -> Node3D:
 	_mark_fitted(seal, Vector3(0, 0.0, 4.9), "保", 9.6, 10.4, "4a0710")
 	root.set_meta("frame_glow_mat", frame_glow_mat)
 	root.set_meta("tier_tick_mats", tier_tick_mats)
-	root.set_meta("sweep_mat", sweep_mat)
+	root.set_meta("sweep_mat", sheet_mat)
 	root.set_meta("wax_red_mat", wax_red)
 	root.set_meta("wax_emblem_mat", wax_emblem)
 	root.set_meta("wax_halo_mat", wax_halo_mat)
-	_feedback(root, "+100%", Vector3(32, 81, 56), true)
-	_bind_motion(root, true)
+	_feedback(root, "+100%", Vector3.ZERO, display, {"rise": 68.0}, null, 0.0, 0.0, 15)
+	_bind_motion(root, display)
 	return root
 
 
@@ -3412,453 +3602,214 @@ func _build_slot_lucky_oil(root: Node3D) -> void:
 #endregion
 
 
-#region Deterministic prop choreography (millimetres, normalized time)
-# Sample absolute poses so a fast return follows the same collision-free path.
-# All meshes, labels and materials are built once, including the bounded flecks.
+#region Motion helper nodes & ShopPropMotion thin forwarding
+# Geometry construction stays in this builder; deterministic motion sampling
+# and transient choreography live in scripts/scene/shop_prop_motion.gd.
 func _bind_motion(root: Node3D, display: bool) -> void:
 	root.set_meta("shelf", display)
 	var transient: Array[Node3D] = []
-	for node_name: String in ["Feedback", "TicketStrip", "Scraps", "RejectedChip", "FieldPulse", "PatchCarrier", "ScanEdge", "UvScanBeam", "PolicySweepBeam"]:
+	for node_name: String in ["Feedback", "TicketStrip", "Scraps", "RejectedChip", "FieldPulse", "ScanEdge", "UvScanBeam"]:
 		var part: Node3D = root.find_child(node_name, true, false) as Node3D
 		if part != null:
 			transient.append(part)
 	root.set_meta("transients", transient)
-	sample_motion(root, 0.0)
+	Motion.sample_motion(root, 0.0)
 
 
-static func hide_transients(root: Node3D) -> void:
-	var parts: Array = root.get_meta("transients") as Array
-	for part: Node3D in parts:
-		part.hide()
-
-
-func _feedback(root: Node3D, caption: String, origin: Vector3, display: bool, spark: StandardMaterial3D = null) -> void:
+func _feedback(
+	root: Node3D,
+	caption: String,
+	origin: Vector3,
+	display: bool,
+	burst_cfg: Dictionary,
+	spark: StandardMaterial3D = null,
+	wire_ring_radius: float = 0.0,
+	wire_ring_gauge: float = 0.0,
+	outline_size: int = 9
+) -> void:
 	var fx: Node3D = _pivot(root, "Feedback", origin)
 	var ring: MeshInstance3D
-	if root.name == &"SealSet" or root.name == &"NearMissTapeDispenser":
+	if wire_ring_radius > 0.0:
 		var light: StandardMaterial3D = StandardMaterial3D.new()
 		light.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		light.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		light.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		var pressing: bool = root.name == &"SealSet"
-		ring = _wire_ring(fx, Vector3.ZERO, 56 if pressing else 18, 1.25 if pressing else 0.85, light, 48)
+		ring = _wire_ring(fx, Vector3.ZERO, wire_ring_radius, wire_ring_gauge, light, 48)
 	else:
 		ring = _part(fx, Vector3.ZERO, _geo.quad(Vector2(80, 80)), _radial_glow_mat(Color.WHITE, 0, true))
 	ring.name = "Pulse"
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mark: Label3D = null
 	if not caption.is_empty():
-		var mark: Label3D = _mark_fitted(fx, Vector3.ZERO, caption, 24, 86, "ffe675")
+		mark = _mark_fitted(fx, Vector3.ZERO, caption, 24, 86, "ffe675")
 		mark.name = "Award"
-		mark.outline_size = 9
+		mark.outline_size = outline_size
 		mark.outline_modulate = Color("421828")
 		mark.rotation.x = -0.25 if display else -0.83
 	var bits: Node3D = _pivot(fx, "Flecks", Vector3.ZERO)
 	var mat: StandardMaterial3D = spark if spark != null else _lit("ffdc58", 1.7)
+	var fleck_nodes: Array[MeshInstance3D] = []
 	for i: int in range(8):
 		var flake: MeshInstance3D = _box(bits, Vector3.ZERO, Vector3(3, 6.5, 1.5), mat, 0.3)
+		flake.name = "Fleck%d" % i
 		flake.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fleck_nodes.append(flake)
 	fx.hide()
-
-
-static func _burst(root: Node3D, u: float, color: Color, front: float = 0.0, flat: bool = false, rise: float = 32.0) -> void:
-	var fx: Node3D = root.get_node(^"Feedback") as Node3D
-	# Hidden by a mouse exit does not imply that the children have been reset.
-	if u == 0 and fx.has_meta("at_rest"):
-		return
-	if u == 0:
-		fx.set_meta("at_rest", true)
-	elif fx.has_meta("at_rest"):
-		fx.remove_meta("at_rest")
-	fx.visible = u > 0.0 and u < 1.0
-	var pulse: MeshInstance3D = fx.get_node(^"Pulse") as MeshInstance3D
-	var size: float = 0.45 + 0.74 * u
-	if flat:
-		# Stamp ring starts outside the rubber footprint and stops before the pad.
-		size = 1 + 0.16 * u if root.name == &"SealSet" else 0.65 + 0.55 * u
-	pulse.scale = Vector3(size, size, 1)
-	pulse.rotation.x = -PI / 2 if flat else 0.0
-	(pulse.material_override as StandardMaterial3D).albedo_color = Color(color, (1.0 - u) * 0.95)
-	var badge: Label3D = fx.get_node_or_null(^"Award") as Label3D
-	if badge != null:
-		badge.position = Vector3(0, (21 if flat else 10) + rise * u, front)
-		badge.modulate = Color(color.lightened(0.32), _window(u, 0, 0.14, 0.65, 1))
-		badge.outline_modulate.a = badge.modulate.a
-		if root.name == &"LetterOpener":
-			badge.position.y += 27
-		elif root.name == &"VipCard" or root.name == &"ReinforcedBowl":
-			badge.position.y += 10 * (1 - u)
-		badge.scale = Vector3.ONE * (0.65 + 0.35 * smoothstep(0, 0.2, u))
-	var bits: Node3D = fx.get_node(^"Flecks") as Node3D
-	var mat: StandardMaterial3D = (bits.get_child(0) as MeshInstance3D).material_override as StandardMaterial3D
-	mat.emission = color
-	for i: int in range(bits.get_child_count()):
-		var bit: Node3D = bits.get_child(i) as Node3D
-		var a: float = i * 2.4
-		bit.position = Vector3(cos(a) * (10 + 42 * u), 5 + rise * u * (0.6 + 0.36 * sin(a)) + 9 * sin(PI * u), front + 3 + 7 * u)
-		bit.rotation = Vector3(a, 7 * u, a + 4 * u)
-		if root.name == &"BillValidator" or root.name == &"BillReward":
-			bit.position.y -= (95 if root.name == &"BillValidator" else 15) * (1 - u)
-			bit.rotation.x = 0.45 * sin(a + u * TAU)
-		bit.scale = Vector3.ONE * maxf(0.01, 1.0 - u * u)
-
-
-static func _window(p: float, a: float, b: float, c: float, d: float) -> float:
-	return smoothstep(a, b, p) - smoothstep(c, d, p)
-
-
-static func _mat(root: Node3D, key: StringName) -> StandardMaterial3D:
-	return root.get_meta(key) as StandardMaterial3D
-
-
-static func _light(mat: StandardMaterial3D, tint: Color, energy: float) -> void:
-	mat.albedo_color = tint
-	mat.emission = tint
-	mat.emission_energy_multiplier = energy
-
-
-static func live_phase(remaining: float, duration: float) -> float:
-	if remaining <= 0.0 or DisplayServer.get_name() == "headless":
-		return 0.0
-	return clampf(1.0 - remaining / duration, 0.0, 1.0)
-
-
-static func sample_motion(root: Node3D, phase: float, clock: float = 0.0, crit: bool = false, ready: bool = false) -> void:
-	var shelf: bool = bool(root.get_meta("shelf"))
-	var p: float = phase if phase < 1.0 else 0.0
-	var idle: float = 0.5 + 0.5 * sin(clock * 2.1)
-	match root.name:
-		&"VipCard":
-			_card_pose(root, p, idle, shelf, ready)
-		&"SealSet":
-			_stamp_pose(root, p, idle, shelf)
-		&"LetterOpener":
-			_cut_pose(root, p, idle, shelf)
-		&"NearMissTapeDispenser":
-			_tape_pose(root, p, idle, shelf, crit)
-		&"ColdStreakPolicy":
-			var charge: float = clampf(p / 0.54, 0, 1)
-			var count: int = int(10 * pow(charge, 1.55) * (1.0 - smoothstep(0.73, 0.87, p)))
-			policy_pose(root, count, smoothstep(0.54, 0.88, p), clock)
-		&"BillValidator":
-			_bill_pose(root, p, idle)
-		&"LuckyMagnetLv1", &"LuckyMagnetLv2":
-			_magnet_pose(root, p, idle)
-		&"ReinforcedBowl":
-			_bowl_pose(root, p, idle)
-
-
-static func _card_pose(root: Node3D, p: float, idle: float, shelf: bool, ready: bool) -> void:
-	var card: Node3D = root.get_node(^"Titanium") as Node3D
-	var lift: float = _window(p, 0.02, 0.19, 0.77, 0.94)
-	var turn: float = _window(p, 0.20, 0.32, 0.65, 0.76)
-	var scan: float = smoothstep(0.28, 0.51, p)
-	var hit: float = _window(p, 0.32, 0.39, 0.51, 0.71)
-	card.position = Vector3(0, (96 if shelf else 0) + 21 * lift, 0)
-	card.position += Vector3(12 * (scan - 0.5), 0, 14 if shelf else 24) * turn
-	card.rotation = Vector3(-0.24 + 0.16 * turn if shelf else -0.18 * turn, (scan - 0.5) * 0.12 * turn, 0)
-	var edge: Node3D = card.get_node(^"ScanEdge") as Node3D
-	edge.visible = scan > 0.0 and scan < 1.0
-	edge.position.x = lerpf(-100, 100, scan)
-	(card.get_node(^"ShimmerBar") as Node3D).position.x = lerpf(-77, 77, scan)
-	_mat(root, &"shimmer_mat").albedo_color.a = 0.8 * sin(PI * scan)
-	var base: float = (0.52 if ready else 0.14) + idle * 0.12
-	_mat(root, &"chip_glow_mat").emission_energy_multiplier = base + 1.5 * hit
-	_mat(root, &"edge_glow_mat").emission_energy_multiplier = base + hit
-	_mat(root, &"stripe_mat").emission_energy_multiplier = base * 0.6 + hit * 0.6
-	_light(_mat(root, &"reader_led_mat"), Color("48ffac").lerp(Color("ffda4a"), hit), base * 2.5 + 3 * hit)
-	_burst(root, smoothstep(0.42, 0.76, p), Color("ffcf39"), 0, false, 18)
-
-
-static func _stamp_pose(root: Node3D, p: float, idle: float, shelf: bool) -> void:
-	var press: Node3D = root.get_node(^"Press") as Node3D
-	var pad: Node3D = root.get_node(^"InkCase") as Node3D
-	var lift: float = _window(p, 0.02, 0.14, 0.575, 0.65)
-	var travel: float = _window(p, 0.15, 0.26, 0.43, 0.54) if shelf else 0.0
-	var dip: float = _window(p, 0.27, 0.33, 0.36, 0.42) if shelf else 0.0
-	var pressure: float = _window(p, 0.33, 0.345, 0.348, 0.36) if shelf else 0.0
-	var smash: float = _window(p, 0.65, 0.67, 0.68, 0.73)
-	var heat: float = _window(p, 0.26, 0.34, 0.66, 0.86)
-	pad.scale.y = 1 - 0.04 * pressure
-	(pad.get_node(^"HingedLid") as Node3D).rotation.x = -0.49 - 0.72 * _window(p, 0.01, 0.14, 0.71, 0.94)
-	press.position.x = lerpf(63.5, -60, travel)
-	press.position.y = 64 * lift - 37 * dip - 1.08 * pressure + 24 * _window(p, 0.69, 0.75, 0.84, 0.94)
-	press.rotation.z = -0.085 * _window(p, 0.54, 0.57, 0.58, 0.62)
-	press.rotation.y = -0.16 * (1 - lift)
-	press.scale = Vector3(0.80 + 0.035 * smash, 1 - 0.14 * smash, 0.80 + 0.035 * smash)
-	_mat(root, &"pad_glow_mat").emission_energy_multiplier = 0.38 + 0.14 * idle + 2.1 * dip + heat
-	_mat(root, &"stamp_glow_mat").emission_energy_multiplier = 0.42 + idle * 0.18 + heat * 2.8
-	_burst(root, smoothstep(0.648, 0.97, p), Color("ff5726"), 63, true, 50)
-
-
-static func policy_pose(root: Node3D, count: int, claim: float, clock: float, live: bool = false, partial: float = 0.0) -> void:
-	var board: Node3D = root.get_node(^"ContractBoard") as Node3D
-	var wax: Node3D = board.get_node(^"WaxSeal") as Node3D
-	var pulse: float = 0.5 + 0.5 * sin(clock * (2 + count))
-	var pressure: float = clampf((count - 4) / 6.0, 0, 1)
-	var flash: float = _window(claim, 0, 0.08, 0.25, 0.93)
-	var cold: Color = Color("558cce")
-	var gold: Color = Color("ffcf42")
-	var heat: Color = cold.lerp(Color("ffac29"), minf(count / 4.0, 1)).lerp(Color("ff3724"), pressure)
-	_light(_mat(root, &"frame_glow_mat"), heat.lerp(gold, flash), 0.22 + count * 0.053 + pulse * 0.13 + flash)
-	var ticks: Array = root.get_meta("tier_tick_mats") as Array
-	for i: int in range(10):
-		var tint: Color = cold if i < 3 else (Color("ffa222") if i < 6 else Color("ff3423"))
-		var fraction: float = 1.0 if i < count else (partial if i == count else 0.0)
-		_light(ticks[i] as StandardMaterial3D, Color("30455a").lerp(tint.lerp(gold, flash), fraction), 0.09 + fraction * (1.0 + flash))
-	# Shake parallel to the crossbar only. Preserve back and lip clearances.
-	board.position.x = sin(68 * clock) * pressure * (0.13 if live else 0.55)
-	wax.scale = Vector3.ONE * (1 + pressure * pulse * 0.045 + flash * 0.08)
-	_mat(root, &"wax_red_mat").emission_energy_multiplier = 0.07 + pressure * pulse * 0.6 + flash * 1.7
-	_mat(root, &"wax_emblem_mat").emission_energy_multiplier = 0.12 + pressure * 0.4 + flash
-	_mat(root, &"wax_halo_mat").albedo_color = Color(Color("ff4320").lerp(gold, flash), pressure * (0.22 + pulse * 0.5) + flash * 0.25)
-	(wax.get_node(^"WaxSealHalo") as Node3D).scale = Vector3.ONE * (1.43 - 0.35 * pulse * pressure)
-	var beam: Node3D = board.get_node(^"PolicySweepBeam") as Node3D
-	var u: float = smoothstep(0, 0.73, claim)
-	beam.visible = u > 0.0 and u < 1.0
-	beam.position.x = lerpf(-67, 67, u)
-	_mat(root, &"sweep_mat").albedo_color.a = 0.95 * sin(u * PI)
-	_burst(root, claim, Color("ff8a27"), 0, false, 62)
-
-
-static func _bill_pose(root: Node3D, p: float, idle: float) -> void:
-	var note: Node3D = root.get_node(^"HalfFedNote") as Node3D
-	var feed: float = _window(p, 0.035, 0.34, 0.76, 0.94)
-	# Pin the upper edge to the intake. No paper survives behind the slot.
-	note.visible = feed < 0.995
-	note.scale.y = maxf(0.002, 1 - feed)
-	note.position = Vector3(0, 48, 53) - note.transform.basis.y * 36
-	(root.get_node(^"FeedRollerL") as Node3D).rotation.x = -feed * 9.6
-	(root.get_node(^"FeedRollerR") as Node3D).rotation.x = -feed * 9.6
-	var uv: float = smoothstep(0.325, 0.52, p)
-	var beam: Node3D = root.get_node(^"UvScanBeam") as Node3D
-	beam.visible = uv > 0 and uv < 1
-	beam.position.x = -56 * cos(uv * TAU)
-	_mat(root, &"uv_scan_mat").albedo_color = Color(0.38, 0.65, 1, 0.98 * sin(PI * uv))
-	var ok: float = _window(p, 0.49, 0.53, 0.66, 0.79)
-	var color: Color = Color("ffb22b").lerp(Color("33ff92"), ok)
-	_light(_mat(root, &"led_l_mat"), color, 0.5 + idle * 0.25 + ok * 3)
-	_light(_mat(root, &"led_r_mat"), color, 0.5 + idle * 0.25 + ok * 3)
-	_light(_mat(root, &"intake_mat"), Color("43d7cf").lerp(Color("caff58"), ok), 0.65 + ok * 2)
-	root.position.y = 0.0015 * ok * pow(sin(51 * p), 2)
-	_burst(root, smoothstep(0.53, 0.85, p), Color("ffdb43"), 0, false, 42)
-
-
-static func _magnet_pose(root: Node3D, p: float, idle: float) -> void:
-	var magnet: Node3D = root.get_node(^"Horseshoe") as Node3D
-	var chip: Node3D = magnet.get_node(^"GoldChip0") as Node3D
-	var grey: Node3D = magnet.get_node(^"RejectedChip") as Node3D
-	var charge: float = _window(p, 0.02, 0.3, 0.63, 0.89)
-	var lift: float = _window(p, 0.055, 0.24, 0.405, 0.515)
-	var kick: float = smoothstep(0.47, 0.74, p)
-	var tilt: float = 1.13 * lift
-	# Support function of the knurled cylinder (including the outer rib corners).
-	var normal_offset: float = 2.6 * absf(cos(tilt)) + 16.32 * absf(sin(tilt))
-	chip.position = Vector3(38, 150.6 + normal_offset + 17 * lift, 34 * lift)
-	chip.rotation = Vector3(tilt, 0, 0)
-	var size: float = _window(p, 0.09, 0.24, 0.58, 0.745)
-	grey.visible = size > 0.001
-	_mat(grey, &"edge").albedo_color.a = size
-	_mat(grey, &"face").albedo_color.a = size
-	(grey.get_node(^"LowValue") as Label3D).modulate.a = size
-	grey.scale = Vector3.ONE * maxf(0.001, size)
-	grey.rotation = Vector3(1.14, kick * 4, 0.18)
-	grey.position = Vector3(-38 - 60 * kick + 2 * sin(130 * p) * kick, 182 + 18 * kick, 33 + 17 * kick)
-	var field: MeshInstance3D = magnet.get_node(^"FieldPulse") as MeshInstance3D
-	var wave: float = smoothstep(0.21, 0.51, p)
-	field.visible = wave > 0 and wave < 1
-	field.scale = Vector3.ONE * (0.4 + 0.92 * wave)
-	(field.material_override as StandardMaterial3D).albedo_color.a = 0.76 * sin(PI * wave)
-	var spark: float = smoothstep(0.515, 0.708, p)
-	_burst(magnet, spark, Color("81faff"), 0, false, 33)
-	_mat(root, &"spark_mat").emission_energy_multiplier = 3.2 * (1.0 - spark) if spark > 0 else 0.0
-	var rim: StandardMaterial3D = _mat(chip, &"chip_rim_mat")
-	rim.emission_enabled = true
-	rim.emission = Color("ffbc2f")
-	rim.emission_energy_multiplier = 0.22 + charge * 0.6 + 2 * sin(PI * spark)
-	_mat(root, &"coil_glow_mat").emission_energy_multiplier = 0.28 + 0.88 * charge
-	_mat(root, &"copper").emission_energy_multiplier = 0.04 + 0.57 * charge
-	_mat(root, &"field_cyan_mat").emission_energy_multiplier = 0.53 + idle * 0.21 + charge * (2.5 + sin(139 * p))
-	_mat(root, &"field_secondary_mat").emission_energy_multiplier = 0.49 + charge * (2 + cos(176 * p))
-	var arcs: Array = root.get_meta("arc_nodes") as Array
-	for i: int in range(arcs.size()):
-		(arcs[i] as Node3D).scale.z = 1 + 0.36 * charge * sin(p * 181 + i * 3)
-
-
-static func _tape_pose(root: Node3D, p: float, idle: float, shelf: bool, crit: bool) -> void:
-	var body: Node3D = root.get_node(^"DispenserBody") as Node3D
-	var pull: float = smoothstep(0.04, 0.35, p)
-	var flight: float = smoothstep(0.405, 0.68, p)
-	var hit: float = _window(p, 0.66, 0.69, 0.73, 0.90)
-	var cut: float = _window(p, 0.33, 0.36, 0.4, 0.45)
-	var spin: float = -TAU * pull
-	(body.get_node(^"TapeRollPivot") as Node3D).rotation.z = spin
-	(body.get_node(^"KnurledKnob-1") as Node3D).rotation.z = spin
-	(body.get_node(^"KnurledKnob1") as Node3D).rotation.z = spin
-	var patch: Node3D = body.get_node(^"PatchCarrier") as Node3D
-	var opacity: float = _window(p, 0.04, 0.11, 0.763, 0.91)
-	patch.visible = opacity > 0.001
-	patch.scale.x = maxf(0.001, pull)
-	var landing: Vector3 = Vector3(18, 0.4, 64) if shelf else Vector3(152, 0.4, -51)
-	patch.position = Vector3(82, 64.5, 0).lerp(landing, flight)
-	if shelf:
-		patch.position.z = landing.z * smoothstep(0, 0.36, flight)
-	patch.position.y += 41 * sin(PI * flight)
-	patch.rotation.z = -0.15 * sin(PI * flight)
-	patch.rotation.x = (0.68 if shelf else 0.28) * _window(flight, 0.33, 0.49, 0.54, 0.72)
-	var tail: MeshInstance3D = patch.get_node(^"ClearTail") as MeshInstance3D
-	(tail.material_override as StandardMaterial3D).albedo_color.a = opacity * 0.56
-	_mat(root, &"sticker_mat").albedo_color.a = opacity
-	_mat(root, &"sticker_mat").emission_energy_multiplier = 0.16 + hit
-	_mat(root, &"blade_mat").emission_energy_multiplier = 0.07 + cut * 3.6
-	_mat(root, &"dispense_glow_mat").emission_energy_multiplier = 0.28 + 0.16 * idle + pull * (1 - flight)
-	var fx: Node3D = root.get_node(^"Feedback") as Node3D
-	fx.position = body.transform * (landing + Vector3(22, 2.6, 0))
-	var label: Label3D = fx.get_node(^"Award") as Label3D
-	var caption: String = "$40" if crit else "$12"
-	if label.text != caption:
-		label.text = caption
-	_burst(root, smoothstep(0.666, 0.95, p), Color("c07bff") if crit else Color("ffca35"), 0, true)
+	fx.set_meta("at_rest", false)
+	fx.set_meta("burst_cfg", burst_cfg)
+	fx.set_meta("pulse_node", ring)
+	fx.set_meta("pulse_mat", ring.material_override)
+	if mark != null:
+		fx.set_meta("award_label", mark)
+	fx.set_meta("fleck_nodes", fleck_nodes)
+	fx.set_meta("fleck_mat", mat)
+	root.set_meta("feedback_node", fx)
 
 
 func _build_cut_fx(root: Node3D, display: bool) -> void:
-	var edge_y: float = 124.5 if display else 42.0
-	var strip: Node3D = _pivot(root, "TicketStrip", Vector3(28, edge_y, 0))
-	strip.rotation.z = deg_to_rad(21) - 0.285 if display else 0.0
+	var edge_y: float = 132.0 if display else 52.0
+	var strip: Node3D = _pivot(root, "TicketStrip", Vector3(44.0, edge_y, 0.0))
 	var stock: StandardMaterial3D = _lit("c5e3e8", 0.3)
 	stock.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	root.set_meta("stock", stock)
+	var half_nodes: Array[Node3D] = []
 	for sign_x: int in [-1, 1]:
 		var half: Node3D = _pivot(strip, "Left" if sign_x < 0 else "Right", Vector3.ZERO)
-		_box(half, Vector3.ZERO, Vector3(37, 0.6, 58), stock, 0)
+		_box(half, Vector3.ZERO, Vector3(32.0, 0.8, 44.0), stock, 0)
 		for i: int in range(5):
-			_box(half, Vector3(-sign_x * 15, 0.44, 9 * i - 18), Vector3(1.5, 0.2, 4), _brass, 0)
+			_box(half, Vector3(-sign_x * 14.2, 0.50, 8.0 * float(i) - 16.0), Vector3(1.5, 0.2, 3.8), _brass, 0)
+		half_nodes.append(half)
 	var pts: PackedVector3Array = PackedVector3Array()
 	for i: int in range(25):
-		var u: float = i / 24.0
-		pts.append(Vector3(125 * u - 46, 26 * (1 - u) * (1 - u), 24))
-	var arc: MeshInstance3D = _part(strip, Vector3.ZERO, _geo.tube(pts, 1.45), _lit("ffc73f", 1.4))
-	var echo: MeshInstance3D = _part(arc, Vector3(3, -4, 1), _geo.tube(pts, 0.68), _lit("ff8720", 1.3))
+		var u: float = float(i) / 24.0
+		pts.append(Vector3(110.0 * u - 50.0, 28.0 * (1.0 - u) * (1.0 - u) - 8.0, 1.5))
+	var arc: MeshInstance3D = _part(strip, Vector3.ZERO, _geo.tube(pts, 1.45), _lit("ffc73f", 1.55))
+	var echo: MeshInstance3D = _part(arc, Vector3(3.0, -4.0, 0.8), _geo.tube(pts, 0.68), _lit("ff8720", 1.35))
 	echo.scale.x = 0.83
 	arc.name = "Slash"
-	_feedback(root, "1.5×", Vector3(28, edge_y, 61), display)
-
-
-static func _cut_pose(root: Node3D, p: float, idle: float, shelf: bool) -> void:
-	var knife: Node3D = root.get_node(^"Cutter") as Node3D
-	var lift: float = _window(p, 0.02, 0.21, 0.73, 0.90)
-	var aim: float = _window(p, 0.22, 0.36, 0.6, 0.72)
-	var slash: float = smoothstep(0.39, 0.49, p)
-	var slice: float = slash - smoothstep(0.52, 0.6, p)
-	var trail: float = _window(p, 0.412, 0.49, 0.51, 0.62)
-	var offset: float = 10 * aim - 19 * slice
-	knife.position.x = offset
-	knife.position.y = (91 + 57 * lift - 9 * slice if shelf else 22.7 + 44 * lift - 17 * slice) + 1.1 * _window(p, 0.90, 0.916, 0.92, 0.96)
-	knife.rotation = Vector3(0 if shelf else -PI / 2 + 0.21 * aim, 0, deg_to_rad(21) - 0.10 * aim - 0.185 * slice if shelf else -0.025 * slice)
-	var split: float = smoothstep(0.49, 0.66, p)
-	var strip: Node3D = root.get_node(^"TicketStrip") as Node3D
-	strip.visible = p > 0.229 and p < 0.66
-	_mat(root, &"stock").albedo_color.a = 0.74 * _window(p, 0.23, 0.31, 0.49, 0.66)
-	for i: int in range(2):
-		var half: Node3D = strip.get_child(i) as Node3D
-		var side: float = -1 if i == 0 else 1
-		# The perforated strip folds toward the viewer, clear of the blade.
-		var fold: float = 0.53 if shelf else 0.11
-		half.position = Vector3(side * (18.6 + 24 * split), -29 * sin(fold) - 6 * split, 29 * cos(fold) + side * 9 * split)
-		half.rotation.x = fold
-		half.rotation.y = side * split * 0.36
-		half.scale = Vector3.ONE * maxf(0.01, 1 - split * split)
-	var arc: Node3D = strip.get_node(^"Slash") as Node3D
-	arc.visible = trail > 0.001
-	arc.scale = Vector3.ONE * maxf(0.01, trail)
-	set_blade_glint(_mat(root, &"edge_glint_mat"), smoothstep(0.364, 0.52, p), 0.96)
-	_mat(root, &"trim_glow_mat").emission_energy_multiplier = 0.15 + idle * 0.11 + trail
-	_burst(root, smoothstep(0.47, 0.82, p), Color("ffda51"), 0, false, 44)
+	strip.set_meta("half_nodes", half_nodes)
+	strip.set_meta("slash_node", arc)
+	root.set_meta("ticket_strip_node", strip)
+	_feedback(root, "1.5×", Vector3(44.0, edge_y, 26.0), display, {"rise": 40.0, "badge_y_offset": 27.0})
 
 
 func _build_flow(parent: Node3D) -> void:
 	var flow: Node3D = _pivot(parent, "RimFlowPivot", Vector3.UP * 37)
 	_band(flow, 0, 81, 2, _lit("26be97", 0.55))
+	var chase_mats: Array[StandardMaterial3D] = []
 	for i: int in range(12):
 		var a: float = TAU * i / 12.0
-		var lamp: MeshInstance3D = _part(flow, Vector3(80 * cos(a), 2, 80 * sin(a)), _geo.dome(1.9, 1.6), _lit("ffc441", 0.38))
+		var lamp_mat: StandardMaterial3D = _lit("ffc441", 0.38)
+		var lamp: MeshInstance3D = _part(flow, Vector3(80 * cos(a), 2, 80 * sin(a)), _geo.dome(1.9, 1.6), lamp_mat)
 		lamp.name = "Chase%d" % i
+		chase_mats.append(lamp_mat)
+	flow.set_meta("chase_mats", chase_mats)
+	parent.set_meta("flow_node", flow)
 
 
 func _build_scraps(parent: Node3D) -> void:
 	var scraps: Node3D = _pivot(parent, "Scraps", Vector3.ZERO)
+	var stub_nodes: Array[Node3D] = []
 	for i: int in range(3):
 		var stub: Node3D = _pivot(scraps, "Stub%d" % i, Vector3.ZERO)
 		_box(stub, Vector3.ZERO, Vector3(22, 0.6, 14), _matte_paper("938878"), 0)
 		for j: int in range(3):
 			_box(stub, Vector3(-5 + j * 4, 0.42, 0), Vector3(1.7, 0.2, 9), _ink, 0)
+		stub_nodes.append(stub)
+	scraps.set_meta("stub_nodes", stub_nodes)
+	parent.set_meta("scraps_node", scraps)
 	scraps.hide()
 
 
 func build_claim(parent: Node3D) -> Node3D:
 	var rig: Node3D = _mount(parent, "BowlClaim")
 	_build_scraps(rig)
-	_feedback(rig, "+$15", Vector3(0, 91, 40), false)
+	_feedback(rig, "+$15", Vector3(0, 100, 30), false, {"rise": 42.0}, null, 0.0, 0.0, 15)
+	# Pool six pairs of notes and coins. Both rings expand above the brass lugs.
+	var fountain: Node3D = _pivot(rig, "Fountain", Vector3.ZERO)
+	var note_mat: StandardMaterial3D = _matte_paper()
+	var art: Image = Image.create(64, 32, false, Image.FORMAT_RGB8)
+	art.fill(Color("a3ffac"))
+	art.fill_rect(Rect2i(2, 2, 60, 28), Color("056348"))
+	art.fill_rect(Rect2i(4, 4, 56, 24), Color("25d77c"))
+	for x: int in [12, 51]:
+		for y: int in [9, 14, 19]:
+			art.fill_rect(Rect2i(x - 5, y, 10, 2), Color("0b9063"))
+	_draw_pixel_text(art, "$", Vector2i(25, 5), 3, Color("064933"))
+	art.generate_mipmaps()
+	note_mat.albedo_texture = ImageTexture.create_from_image(art)
+	note_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	note_mat.emission_enabled = true
+	note_mat.emission_texture = note_mat.albedo_texture
+	note_mat.emission = Color("82ffa8")
+	note_mat.emission_energy_multiplier = 0.55
+	var coin_mat: StandardMaterial3D = _gold.duplicate() as StandardMaterial3D
+	coin_mat.emission_enabled = true
+	coin_mat.emission = Color("ffba32")
+	coin_mat.emission_energy_multiplier = 0.75
+	for i: int in range(6):
+		var note: MeshInstance3D = _part(fountain, Vector3.ZERO, _geo.quad(Vector2(18, 9)), note_mat)
+		note.name = "GreenNote%d" % i
+		var coin: MeshInstance3D = _part(fountain, Vector3.ZERO, _geo.cylinder(4.9, 1.6), coin_mat)
+		coin.name = "GoldCoin%d" % i
+		_band(coin, 0.81, 4.55, 0.45, _brass)
+		note.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		coin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var rings: Node3D = _pivot(rig, "ClaimRings", Vector3.ZERO)
+	for i: int in range(2):
+		var mat: StandardMaterial3D = _radial_glow_mat(Color("ffbb32") if i == 0 else Color("35ffc1"), 0, true)
+		var ring: MeshInstance3D = _part(rings, Vector3.ZERO, _geo.quad(Vector2(182, 182)), mat)
+		ring.name = "GoldRing" if i == 0 else "MintRing"
+		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	return rig
-
-
-static func swirl(parent: Node3D, p: float, shelf: bool) -> void:
-	var scraps: Node3D = parent.get_node(^"Scraps") as Node3D
-	scraps.visible = p > 0 and p < 0.39
-	for i: int in range(3):
-		var stub: Node3D = scraps.get_child(i) as Node3D
-		var u: float = clampf((p - 0.048 * i) / 0.29, 0, 1)
-		var a: float = 2.094 * i + 4.2 * u
-		var r: float = 39 * (1 - u)
-		stub.visible = u > 0 and u < 1
-		stub.position = Vector3(r * cos(a), lerpf(76 if shelf else 46, 23 if shelf else 13, u * u), r * sin(a))
-		stub.rotation = Vector3(0.55 * sin(a), a, 0.21)
-		stub.scale = Vector3.ONE * maxf(0.005, _window(u, 0, 0.14, 0.56, 1))
-	if not shelf:
-		_burst(parent, smoothstep(0.4, 0.98, p), Color("ffdc42"), 0, false, 42)
-
-
-static func _bowl_pose(root: Node3D, p: float, idle: float) -> void:
-	var bowl: Node3D = root.get_node(^"Tilt") as Node3D
-	swirl(bowl, p, true)
-	var heat: float = _window(p, 0.17, 0.46, 0.58, 0.91)
-	var flow: Node3D = bowl.get_node(^"RimFlowPivot") as Node3D
-	for i: int in range(12):
-		var lamp: MeshInstance3D = flow.get_child(i + 1) as MeshInstance3D
-		var wave: float = pow(0.5 + 0.5 * cos(42 * p * p - i * TAU / 12), 4)
-		(lamp.material_override as StandardMaterial3D).emission_energy_multiplier = 0.38 + wave * 3 * heat
-	var color: Color = Color("22e3ae").lerp(Color("ffc337"), heat)
-	_light(_mat(root, &"crown_glow_mat"), color, 0.55 + heat * 2)
-	_light(_mat(root, &"dome_mat"), color, 0.3 + heat * 1.45)
-	_mat(root, &"rim_glow_mat").emission_energy_multiplier = 0.24 + 0.1 * idle + heat
-	_mat(root, &"coin_mat").emission_energy_multiplier = 0.12 + 0.41 * heat
-	root.scale.y = 0.001 * (1 - 0.05 * _window(p, 0.3, 0.409, 0.415, 0.48) + 0.02 * _window(p, 0.48, 0.5, 0.51, 0.57))
-	var coins: Array = root.get_meta("coin_nodes") as Array
-	for i: int in range(coins.size()):
-		var coin: Node3D = coins[i] as Node3D
-		var u: float = clampf((p - 0.431 - i * 0.023) / 0.366, 0, 1)
-		var h: float = 4.0 * u * (1.0 - u) * (40 + (i * 11) % 21)
-		coin.position.y = 13.6 + h
-		coin.rotation.x = TAU * smoothstep(0.13, 0.87, u)
-	_burst(root, smoothstep(0.48, 0.86, p), Color("ffcd34"), 0, false, 19)
-#endregion
 
 
 func build_bill_reward(parent: Node3D) -> Node3D:
 	var rig: Node3D = _mount(parent, "BillReward")
-	_feedback(rig, "+$15", Vector3.ZERO, true)
+	_feedback(rig, "+$15", Vector3.ZERO, true, {"rise": 26.0, "fleck_y_shift": -15.0, "fleck_flutter": true})
 	_gold_notes(rig)
 	return rig
 
 
 func _gold_notes(rig: Node3D) -> void:
-	var bits: Node3D = rig.get_node(^"Feedback/Flecks") as Node3D
+	var fx: Node3D = rig.get_meta("feedback_node") as Node3D
+	var flecks: Array = fx.get_meta("fleck_nodes") as Array
 	var trace: StandardMaterial3D = _soft_beam_mat(Color("ffbd25"), 0.64)
-	for child: Node in bits.get_children():
-		var note: MeshInstance3D = child as MeshInstance3D
+	for item: Variant in flecks:
+		var note: MeshInstance3D = item as MeshInstance3D
 		note.mesh = _geo.box(Vector3(14, 7, 0.6), 0.2)
 		_box(note, Vector3(0, 0, 0.36), Vector3(3, 6, 0.1), _brass, 0)
 		_part(note, Vector3(0, -9, 0), _geo.quad(Vector2(6, 22)), trace)
 
 
+static func hide_transients(root: Node3D) -> void:
+	Motion.hide_transients(root)
+
+
+static func apply_transient_fade(root: Node3D, fade: float) -> void:
+	Motion.apply_transient_fade(root, fade)
+
+
+static func live_phase(remaining: float, duration: float) -> float:
+	return Motion.live_phase(remaining, duration)
+
+
+static func sample_motion(root: Node3D, phase: float, clock: float = 0.0, crit: bool = false, ready: bool = false) -> void:
+	Motion.sample_motion(root, phase, clock, crit, ready)
+
+
+static func policy_pose(root: Node3D, count: int, claim: float, clock: float, live: bool = false, partial: float = 0.0) -> void:
+	Motion.policy_pose(root, count, claim, clock, live, partial)
+
+
+static func swirl(parent: Node3D, p: float, shelf: bool) -> void:
+	Motion.swirl(parent, p, shelf)
+
+
 static func bill_reward(rig: Node3D, phase: float) -> void:
-	_burst(rig, smoothstep(0.51, 0.99, phase), Color("ffcd39"), 0, false, 26)
+	Motion.bill_reward(rig, phase)
+
+
+static func _cap_height(tilt: float) -> float:
+	return Motion.cap_height(tilt)
+#endregion

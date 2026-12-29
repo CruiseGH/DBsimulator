@@ -26,6 +26,9 @@ const COLOR_EMERALD: Color = Color("#6bffa3")
 const COLOR_RED: Color = Color("#ff4769")
 const COLOR_MUTED: Color = Color("#9aa3bc")
 const PREVIEW_SECONDS: float = 2.6
+const RETURN_SPEED: float = 2.4
+const PURE_SETTLE_RATIO: float = 0.85
+const TRANSIENT_FADE_SECONDS: float = 0.18
 
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
@@ -449,23 +452,31 @@ func _play_slot_nudge(slot_index: int, success: bool) -> void:
 	var model_root: Node3D = slot["model_root"] as Node3D
 	if model_root == null or not model_root.visible:
 		return
+	var item_id: String = str(slot.get("item_id", ""))
+	var is_maxed_now: bool = not item_id.is_empty() and GameState.is_shop_item_maxed(item_id)
 	if model_root.get_child_count() > 0 and model_root.get_child(0).has_meta("shelf"):
-		if success:
+		if success and is_maxed_now:
 			_reset_preview(slot)
 			slot["purchased"] = true
-		return
 	if DisplayServer.get_name() == "headless":
 		return
 	var prev_tw: Tween = slot.get("bounce_tween") as Tween
 	if prev_tw != null and prev_tw.is_valid():
 		prev_tw.kill()
+	model_root.position.x = 0.0
+	model_root.scale = Vector3.ONE
 	var tw: Tween = model_root.create_tween()
 	if success:
-		tw.tween_property(model_root, "scale", Vector3.ONE * 1.055, 0.10).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		tw.tween_property(model_root, "scale", Vector3.ONE, 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_property(model_root, "scale", Vector3(1.038, 1.045, 1.038), 0.09).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw.tween_property(model_root, "scale", Vector3.ONE, 0.17).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	else:
-		tw.tween_property(model_root, "scale", Vector3(1.06, 0.92, 1.06), 0.06).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		tw.tween_property(model_root, "scale", Vector3.ONE, 0.12).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		# Restrained horizontal shake + base-anchored micro-press (zero shelf or neighbor clipping).
+		tw.tween_property(model_root, "position:x", -0.0055, 0.04).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.parallel().tween_property(model_root, "scale", Vector3(1.022, 0.96, 1.022), 0.05).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_property(model_root, "position:x", 0.0048, 0.05).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+		tw.parallel().tween_property(model_root, "scale", Vector3.ONE, 0.09).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_property(model_root, "position:x", -0.0022, 0.045).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+		tw.tween_property(model_root, "position:x", 0.0, 0.045).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	slot["bounce_tween"] = tw
 
 
@@ -830,6 +841,8 @@ func _build_item_pedestals() -> void:
 			"area": area,
 			"phase": float(slot_idx) * 1.1,
 			"hover_blend": 0.0,
+			"transient_fade": 1.0,
+			"return_target": 0.0,
 			"item_id": "",
 			"bounce_tween": null,
 			"enter_tween": null,
@@ -1113,10 +1126,16 @@ func _reset_preview(slot: Dictionary) -> void:
 	slot["round"] = 0
 	slot["purchased"] = false
 	slot["returning"] = false
+	slot["return_target"] = 0.0
+	slot["transient_fade"] = 0.0
 	slot["hover_blend"] = 0.0
 	var model: Node3D = slot["model_root"] as Node3D
 	if model.get_child_count() == 0 or not model.get_child(0).has_meta("shelf"):
 		return
+	var bounce: Tween = slot.get("bounce_tween") as Tween
+	if bounce != null and bounce.is_valid():
+		bounce.kill()
+	slot["bounce_tween"] = null
 	var enter: Tween = slot.get("enter_tween") as Tween
 	if enter != null and enter.is_valid():
 		enter.kill()
@@ -1128,21 +1147,39 @@ func _reset_preview(slot: Dictionary) -> void:
 
 func _advance_preview(slot: Dictionary, prop: Node3D, hover: bool, delta: float) -> void:
 	var elapsed: float = float(slot["preview_cycle_time"])
-	if not hover and elapsed > 0:
-		slot["returning"] = true
-	if bool(slot["returning"]):
-		# Retrace the lift or finish the descent. Never blend through a support.
-		var target: float = 0.0 if elapsed < PREVIEW_SECONDS * 0.5 else PREVIEW_SECONDS
-		elapsed = move_toward(elapsed, target, delta * 5.2)
-		if elapsed == target:
-			elapsed = 0
+	var fade: float = float(slot.get("transient_fade", 1.0))
+	var returning: bool = bool(slot["returning"])
+	if hover and not bool(slot["purchased"]):
+		if returning:
+			returning = false
 			slot["returning"] = false
-	elif hover and not bool(slot["purchased"]):
+			fade = move_toward(fade, 1.0, delta / 0.12)
+		elif elapsed <= 0.0001:
+			fade = 1.0
+		else:
+			fade = move_toward(fade, 1.0, delta / 0.12)
 		elapsed += delta
 		if elapsed >= PREVIEW_SECONDS:
 			elapsed = fmod(elapsed, PREVIEW_SECONDS)
 			slot["round"] = int(slot["round"]) + 1
+	else:
+		if not returning and elapsed > 0.0:
+			returning = true
+			slot["returning"] = true
+			slot["return_target"] = PREVIEW_SECONDS if elapsed >= PREVIEW_SECONDS * PURE_SETTLE_RATIO else 0.0
+		if returning:
+			fade = move_toward(fade, 0.0, delta / TRANSIENT_FADE_SECONDS)
+			var target: float = float(slot.get("return_target", 0.0))
+			elapsed = move_toward(elapsed, target, delta * RETURN_SPEED)
+			if is_equal_approx(elapsed, target):
+				elapsed = 0.0
+				returning = false
+				slot["returning"] = false
+				fade = 0.0
+		else:
+			fade = 0.0
 	slot["preview_cycle_time"] = elapsed
+	slot["transient_fade"] = fade
 	Props.sample_motion(prop, elapsed / PREVIEW_SECONDS, _pulse_time, int(slot["round"]) % 3 == 2)
-	if bool(slot["returning"]):
-		Props.hide_transients(prop)
+	if returning or fade < 0.999:
+		Props.apply_transient_fade(prop, fade)

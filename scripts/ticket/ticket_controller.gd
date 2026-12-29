@@ -10,6 +10,7 @@ const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const TICKET_SCENE: PackedScene = preload("res://scenes/ticket_3d.tscn")
 
 const SPEED_CUTTER_TIME_SCALE: float = 0.62
+const STAMP_FX_DURATION: float = 0.62
 const CUTTER_BASE_POS: Vector3 = Vector3(-0.37, 0.0, -0.20)
 const CUTTER_BASE_ROT_Y: float = 0.36
 const TAPE_BASE_POS: Vector3 = Vector3(-0.42, 0.0, 0.25)
@@ -298,7 +299,7 @@ func _update_table_props_fx(delta: float) -> void:
 		if _tape_fx_time <= 0 and GameState.near_miss_tape_charges <= 0:
 			_tape_prop.hide()
 	if _stamp_prop.visible:
-		Props.sample_motion(_stamp_prop_root, Props.live_phase(_stamp_fx_time, 0.65), _prop_fx_time)
+		Props.sample_motion(_stamp_prop_root, Props.live_phase(_stamp_fx_time, STAMP_FX_DURATION), _prop_fx_time)
 		if _stamp_fx_time <= 0 and GameState.double_stamp_charges <= 0:
 			_stamp_prop.hide()
 
@@ -837,7 +838,7 @@ func _on_stamp_settled(ticket: TicketData) -> void:
 		_play_speed_cutter_crit_feedback()
 	if ticket.payout_multiplier != 2 or ticket.total_payout <= 0:
 		return
-	_stamp_fx_time = 0.65
+	_stamp_fx_time = STAMP_FX_DURATION
 	_sync_stamp()
 	if DisplayServer.get_name() != "headless":
 		_stamp_prop.show()

@@ -1162,7 +1162,8 @@ func _build_tray_visuals() -> void:
 	var props: Props = Props.new()
 	_vip_card = Node3D.new()
 	_vip_card.name = "VipTrayInlay"
-	_vip_card.position = Vector3(0.328, 0.057, 0.459)
+	# Chrome lip ends at z=457.5 mm. Leave clearance for the 2.65 mm back.
+	_vip_card.position = Vector3(0.328, 0.057, 0.4603)
 	add_child(_vip_card)
 	props.build_card(_vip_card, false)
 	if _vip_card.get_child_count() > 0:

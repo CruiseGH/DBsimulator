@@ -208,8 +208,31 @@ func _check_note_and_clearance(mod: Node3D) -> void:
 	gs.call("reset_game", 2000)
 	mod.call("_insert_bill", 10)
 	assert(mod.get("_feeding_note") != null)
+	var feed_mesh: MeshInstance3D = (mod.get("_feeding_note") as Node3D).get_child(0) as MeshInstance3D
+	assert(feed_mesh.material_override is ShaderMaterial, "老虎机投钞纸币应使用平面裁剪 ShaderMaterial")
 	gs.call("reset_game", 2000)
 	assert(mod.get("_feeding_note") == null)
+	# 验证老虎机大面额验钞模块：$50 不触发、$100 触发 0.70s 曲线与 BillReward，切模式及 reset_game 彻底隐藏复位
+	assert(bool(gs.call("purchase_shop_item", Catalog.ID_HIGH_BILL_MODULE)))
+	mod.call("_sync_upgrades")
+	mod.call("_insert_bill", 50)
+	assert(float(mod.get("_high_bill_bonus_fx_time")) <= 0.001, "老虎机投入 $50 不应触发大面额验钞")
+	mod.call("_clear_note")
+	mod.call("_insert_bill", 100)
+	assert(absf(float(mod.get("_high_bill_bonus_fx_time")) - 0.70) < 0.001, "老虎机投入 $100 应触发 0.70s 验钞返利")
+	var reward: Node3D = mod.get("_high_bill_reward") as Node3D
+	var uv_sweep: Node3D = mod.get("_high_bill_uv_sweep") as Node3D
+	assert(reward != null and uv_sweep != null)
+	mod.call("_update_high_bill_fx", 0.68)
+	assert((reward.get_node(^"Feedback") as Node3D).visible)
+	mod.call("deactivate_mode")
+	assert(not (reward.get_node(^"Feedback") as Node3D).visible and not uv_sweep.visible and float(mod.get("_high_bill_bonus_fx_time")) == 0.0)
+	mod.call("activate_mode")
+	mod.call("_trigger_high_bill_bonus_fx")
+	mod.call("_update_high_bill_fx", 0.68)
+	assert((reward.get_node(^"Feedback") as Node3D).visible)
+	gs.call("reset_game", 2000)
+	assert(not (reward.get_node(^"Feedback") as Node3D).visible and not uv_sweep.visible and float(mod.get("_high_bill_bonus_fx_time")) == 0.0)
 
 
 func _test_slot_economy_tito_and_upgrades_integration() -> void:

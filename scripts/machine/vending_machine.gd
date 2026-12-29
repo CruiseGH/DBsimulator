@@ -7,11 +7,13 @@ const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
 const Props = preload("res://scripts/scene/shop_prop_builder.gd")
+const CLIP_SHADER: Shader = preload("res://assets/shaders/prop_plane_clip.gdshader")
 const BILL_VALUES: Array[int] = [10, 20, 50]
 const BILL_VALUES_UPGRADED: Array[int] = [10, 20, 50, 100]
 const SELECT_PITCHES: Array[float] = [0.94, 1.0, 1.08]
 const BUTTON_PRESS_TIME: float = 0.045
 const FEED_INTERVAL: float = 0.06
+const MAGNET_DURATION: float = 0.65
 const FLIGHT_TIME: float = 0.32
 const STACK_LIMIT: int = 24
 const CHUTE_STACK_BOTTOM_Y: float = 1.025
@@ -105,6 +107,8 @@ var _high_bill_uv_sweep_mat: StandardMaterial3D
 var _high_bill_reward: Node3D
 var _feeding_bill: MeshInstance3D
 var _bill_slide: Tween
+var _bill_paper_mat: ShaderMaterial
+var _bill_ink_mat: ShaderMaterial
 var _high_bill_bonus_fx_time: float = 0.0
 var _magnet_root: Node3D
 var _magnet_lv1: Node3D
@@ -112,6 +116,9 @@ var _magnet_lv2: Node3D
 var _magnet_prop_lv1: Node3D
 var _magnet_prop_lv2: Node3D
 var _magnet_fx_time: float = 0.0
+var _magnet_target_x: float = 0.0
+var _magnet_waves: Array[MeshInstance3D] = []
+var _magnet_sparks: Array[MeshInstance3D] = []
 
 
 func _ready() -> void:
@@ -148,6 +155,8 @@ func _ready() -> void:
 	_flap_mat = _make_chute_flap_material()
 	_cap_grad_tex = _surfaces.button_cap_gradient(Vector2i(256, 256))
 	_cap_lens_mat = _make_button_lens_material()
+	_bill_paper_mat = _make_bill_clip_mat(Color("96da86"), 0.54)
+	_bill_ink_mat = _make_bill_clip_mat(Color("185539"), 0.0)
 	_build_cabinet()
 	for i: int in range(_themes.size()):
 		var pool: DealPool = DealPool.new(_themes[i])
@@ -157,6 +166,8 @@ func _ready() -> void:
 	_build_chute()
 	_build_lucky_magnet_mount()
 	_batch_static_parts(self)
+	# Dynamic sparks must remain individual meshes after static batching.
+	_build_magnet_waves()
 	_select(0)
 	_update_cash(GameState.cash, 0)
 	_update_credit(GameState.machine_credit)
@@ -180,7 +191,25 @@ func _material(color: Color, glow: float = 0.0) -> StandardMaterial3D:
 	return mat
 
 
-func _mesh(parent: Node3D, pos: Vector3, shape: Mesh, mat: StandardMaterial3D) -> MeshInstance3D:
+func _make_bill_clip_mat(color: Color, glow: float = 0.0) -> ShaderMaterial:
+	var mat: ShaderMaterial = ShaderMaterial.new()
+	mat.shader = CLIP_SHADER
+	mat.set_shader_parameter(&"albedo_color", color)
+	mat.set_shader_parameter(&"use_albedo_texture", false)
+	mat.set_shader_parameter(&"roughness", 0.92)
+	mat.set_shader_parameter(&"metallic", 0.0)
+	mat.set_shader_parameter(&"specular", 0.04)
+	mat.set_shader_parameter(&"emission_color", Vector3(color.r, color.g, color.b))
+	mat.set_shader_parameter(&"emission_energy", glow)
+	mat.set_shader_parameter(&"use_emission_texture", false)
+	mat.set_shader_parameter(&"clip_enabled", true)
+	mat.set_shader_parameter(&"clip_world_space", true)
+	mat.set_shader_parameter(&"clip_normal", Vector3.FORWARD)
+	mat.set_shader_parameter(&"clip_offset", 0.0)
+	return mat
+
+
+func _mesh(parent: Node3D, pos: Vector3, shape: Mesh, mat: Material) -> MeshInstance3D:
 	var part: MeshInstance3D = MeshInstance3D.new()
 	part.position = pos
 	part.mesh = shape
@@ -189,7 +218,7 @@ func _mesh(parent: Node3D, pos: Vector3, shape: Mesh, mat: StandardMaterial3D) -
 	return part
 
 
-func _box(parent: Node3D, pos: Vector3, size: Vector3, mat: StandardMaterial3D, bevel: float = 0.005) -> MeshInstance3D:
+func _box(parent: Node3D, pos: Vector3, size: Vector3, mat: Material, bevel: float = 0.005) -> MeshInstance3D:
 	return _mesh(parent, pos, _geo.box(size, bevel), mat)
 
 
@@ -925,6 +954,70 @@ func _build_lucky_magnet_mount() -> void:
 	_magnet_prop_lv2 = props.build_magnet(_magnet_lv2, false, 2)
 
 
+func _build_magnet_waves() -> void:
+	var path: PackedVector3Array = PackedVector3Array()
+	for i: int in range(49):
+		var a: float = TAU * i / 48.0
+		path.append(Vector3(cos(a), sin(a), 0) * 0.10)
+	var loop: Mesh = _geo.tube(path, 0.0035)
+	for i: int in range(2):
+		var mat: StandardMaterial3D = _material(Color.WHITE)
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		var wave: MeshInstance3D = _mesh(self, Vector3.ZERO, loop, mat)
+		wave.name = "MagnetWave%d" % i
+		wave.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_magnet_waves.append(wave)
+	var spark_mat: StandardMaterial3D = _material(Color("b3fbff"), 2.1)
+	var gold_mat: StandardMaterial3D = _material(Color("ffce59"), 1.8)
+	for i: int in range(10):
+		var spark: MeshInstance3D = _box(self, Vector3.ZERO, Vector3(0.024, 0.004, 0.002), spark_mat if i % 2 == 0 else gold_mat, 0)
+		spark.name = "MagnetSpark%d" % i
+		spark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_magnet_sparks.append(spark)
+	_sample_magnet_waves(0)
+
+
+func _sample_magnet_waves(p: float) -> void:
+	# Keep the front-facing ellipses clear of the glass, scanner and price tags.
+	for i: int in range(_magnet_waves.size()):
+		var wave: MeshInstance3D = _magnet_waves[i]
+		var u: float = clampf((p - 0.08 - i * 0.11) / 0.78, 0, 1)
+		wave.visible = u > 0 and u < 1 and (i == 0 or _magnet_lv2.visible)
+		var mat: StandardMaterial3D = wave.material_override as StandardMaterial3D
+		if not wave.visible:
+			wave.transform = Transform3D.IDENTITY
+			mat.albedo_color.a = 0
+			continue
+		var travel: float = smoothstep(0, 0.72, u)
+		wave.position = Vector3(lerpf(0.82, _magnet_target_x, travel), 1.143, 0.122 + i * 0.009)
+		wave.scale = Vector3(0.34 + 1.48 * u, 0.24 + 0.85 * u, 1)
+		var tint: Color = Color("26deff") if i == 0 else Color("a342ff").lerp(Color("ffbe29"), smoothstep(0.57, 0.79, u))
+		mat.albedo_color = Color(tint, smoothstep(0, 0.11, u) - smoothstep(0.66, 1, u))
+	var impact: float = clampf((p - Props.MAGNET_CONTACT) / 0.37, 0, 1)
+	for i: int in range(_magnet_sparks.size()):
+		var spark: MeshInstance3D = _magnet_sparks[i]
+		spark.visible = impact > 0 and impact < 1
+		if not spark.visible:
+			spark.transform = Transform3D.IDENTITY
+			continue
+		var angle: float = TAU * i / _magnet_sparks.size() + 0.22
+		var radius: float = 0.023 + (0.12 + 0.02 * (i % 3)) * sqrt(impact)
+		spark.position = Vector3(_magnet_target_x + radius * cos(angle), 1.143 + 0.59 * radius * sin(angle), 0.14)
+		spark.rotation.z = angle
+		spark.scale = Vector3.ONE * maxf(0.01, 1.0 - impact * impact)
+
+
+func _stop_magnet() -> void:
+	_magnet_fx_time = 0
+	_magnet_target_x = 0
+	_sample_magnet_waves(0)
+	Props.sample_motion(_magnet_prop_lv1, 0)
+	Props.sample_motion(_magnet_prop_lv2, 0)
+
+
 func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption: String,
 		height: float, action: Callable, bill: bool = false, mount_z: float = 0.056) -> void:
 	var is_large: bool = size.y >= 0.11
@@ -1431,6 +1524,8 @@ func _press_chute(_camera: Node, event: InputEvent, _point: Vector3, _normal: Ve
 
 
 func _exit_tree() -> void:
+	if _magnet_fx_time > 0:
+		_stop_magnet()
 	if _hovered != null or _chute_hovered:
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 
@@ -1549,10 +1644,8 @@ func _sync_machine_upgrades() -> void:
 	_set_button_group_enabled(_force_reload_root, has_scanner)
 
 	var magnet_level: int = GameState.get_upgrade_level(Catalog.ID_LUCKY_MAGNET)
-	if _magnet_lv2 != null and _magnet_lv2.visible != (magnet_level >= 2):
-		_magnet_fx_time = 0
-		Props.sample_motion(_magnet_prop_lv1, 0)
-		Props.sample_motion(_magnet_prop_lv2, 0)
+	if _magnet_root.visible != (magnet_level > 0) or _magnet_lv2.visible != (magnet_level >= 2):
+		_stop_magnet()
 	if _magnet_root != null:
 		_magnet_root.visible = magnet_level > 0
 		if _magnet_lv1 != null:
@@ -1836,9 +1929,17 @@ func _process(delta: float) -> void:
 				bmat.emission_energy_multiplier = (0.50 if depleted else 0.32) + bw * 0.21 + sw_f * 0.36
 
 	if _magnet_root.visible:
+		var previous: float = _magnet_fx_time
 		_magnet_fx_time = maxf(0, _magnet_fx_time - delta)
 		var magnet: Node3D = _magnet_prop_lv2 if _magnet_lv2.visible else _magnet_prop_lv1
-		Props.sample_motion(magnet, Props.live_phase(_magnet_fx_time, 0.65), t)
+		var phase: float = 1.0 - _magnet_fx_time / MAGNET_DURATION if _magnet_fx_time > 0 else 0.0
+		Props.sample_motion(magnet, phase, t)
+		if previous > 0:
+			if previous > MAGNET_DURATION * (1 - Props.MAGNET_CONTACT) and phase >= Props.MAGNET_CONTACT:
+				EventBus.sfx_requested.emit("dispense_clack", 1.24)
+			_sample_magnet_waves(phase)
+			if _magnet_fx_time == 0:
+				_magnet_target_x = 0
 
 
 func _update_bill_fx(phase: float) -> void:
@@ -1888,21 +1989,27 @@ func _insert(amount: int) -> void:
 	if DisplayServer.get_name() == "headless":
 		return
 	_clear_feeding_bill()
+	var slot_world: Vector3 = to_global(NOTE_SLOT + Vector3(0.0, 0.0, 0.004))
+	var inward_world: Vector3 = (-global_transform.basis.z).normalized()
+	var clip_offset: float = inward_world.dot(slot_world)
+	for bmat: ShaderMaterial in [_bill_paper_mat, _bill_ink_mat]:
+		bmat.set_shader_parameter(&"clip_enabled", true)
+		bmat.set_shader_parameter(&"clip_world_space", true)
+		bmat.set_shader_parameter(&"clip_normal", inward_world)
+		bmat.set_shader_parameter(&"clip_offset", clip_offset)
 	var bill: MeshInstance3D = _box(self, NOTE_SLOT + Vector3(0, -0.046, 0.27),
-			Vector3(0.312, 0.002, 0.155), _material(Color("96da86"), 0.54), 0)
+			Vector3(0.312, 0.002, 0.155), _bill_paper_mat, 0)
 	_feeding_bill = bill
 	bill.rotation.x = 0.32
-	var ink: StandardMaterial3D = _material(Color("185539"))
-	_box(bill, Vector3(0, 0.002, 0), Vector3(0.303, 0.001, 0.124), ink, 0)
-	_box(bill, Vector3(0, 0.003, 0), Vector3(0.293, 0.001, 0.113), bill.material_override as StandardMaterial3D, 0)
+	_box(bill, Vector3(0, 0.002, 0), Vector3(0.303, 0.001, 0.124), _bill_ink_mat, 0)
+	_box(bill, Vector3(0, 0.003, 0), Vector3(0.293, 0.001, 0.113), _bill_paper_mat, 0)
 	var bill_text: String = "$%d" % amount
 	var letter_size: float = 0.09 if bill_text.length() <= 3 else (0.068 if bill_text.length() == 4 else 0.052)
-	_mesh(bill, Vector3(0, 0.006, 0), _geo.lettering(bill_text, letter_size), ink).rotation.x = -PI / 2
+	_mesh(bill, Vector3(0, 0.006, 0), _geo.lettering(bill_text, letter_size), _bill_ink_mat).rotation.x = -PI / 2
 	_bill_slide = bill.create_tween()
 	_bill_slide.tween_property(bill, "position", NOTE_SLOT + Vector3.BACK * 0.084, 0.19)
 	_bill_slide.parallel().tween_property(bill, "rotation:x", 0.0, 0.19)
-	_bill_slide.tween_property(bill, "position:z", NOTE_SLOT.z + 0.0065, 0.18)
-	_bill_slide.parallel().tween_property(bill, "scale:z", 0.001, 0.18)
+	_bill_slide.tween_property(bill, "position:z", NOTE_SLOT.z - 0.082, 0.20)
 	_bill_slide.tween_callback(bill.queue_free)
 
 
@@ -2064,15 +2171,13 @@ func _reset_readers() -> void:
 		_scan_motion.kill()
 	_clear_feeding_bill()
 	_high_bill_bonus_fx_time = 0.0
-	_magnet_fx_time = 0.0
+	_stop_magnet()
 	for i: int in range(_scanner_sweep_times.size()):
 		_scanner_sweep_times[i] = 0.0
 	for scanner: Node3D in _scanner_roots:
 		var head: Node3D = scanner.get_node_or_null("ReadHead") as Node3D
 		if head != null:
 			head.position.x = -0.14
-	Props.sample_motion(_magnet_prop_lv1, 0)
-	Props.sample_motion(_magnet_prop_lv2, 0)
 	if GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE):
 		_update_bill_fx(0)
 	else:
@@ -2088,7 +2193,9 @@ func _show_draw(index: int, compared: bool) -> void:
 		if index < _scanner_sweep_times.size():
 			_scanner_sweep_times[index] = 0.68
 	if compared and _magnet_root.visible:
-		_magnet_fx_time = 0.65
+		_stop_magnet()
+		_magnet_target_x = (scanner.get_parent() as Node3D).position.x
+		_magnet_fx_time = MAGNET_DURATION
 
 
 func _eject(index: int, count: int, col_index: int, visual_remaining: int, compared: bool = false) -> void:
