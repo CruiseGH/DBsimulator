@@ -116,6 +116,8 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if _is_open:
+		GameState.is_vault_opening = false
 	if _door_hovered or not _hovered_item_id.is_empty():
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 
@@ -202,6 +204,7 @@ func close_vault(return_to_origin: bool = true) -> void:
 		return
 	var navigate_back: bool = return_to_origin and GameState.current_station == "vault_shop"
 	if navigate_back and not GameState.can_request_station(_return_station):
+		GameState.buffer_station_exit()
 		return
 
 	_is_open = false
@@ -228,6 +231,7 @@ func _set_cabinet_brightness(level: float) -> void:
 
 
 func _animate_doors(opening: bool) -> void:
+	GameState.is_vault_opening = false
 	if _door_tween != null and _door_tween.is_valid():
 		_door_tween.kill()
 	var target_brightness: float = 1.0 if opening else 0.0
@@ -245,6 +249,10 @@ func _animate_doors(opening: bool) -> void:
 		return
 	_door_tween = create_tween()
 	if opening:
+		GameState.is_vault_opening = true
+		_door_tween.finished.connect(func() -> void:
+			GameState.is_vault_opening = false
+		)
 		# 解锁时先启用光源，门扇开始运动后再从当前亮度渐亮。
 		_set_cabinet_brightness(_cabinet_brightness)
 		_door_tween.tween_interval(DOOR_OPEN_DELAY)
@@ -324,6 +332,7 @@ func _on_upgrade_state_changed(item_id: String, _value: int) -> void:
 
 
 func _on_game_reset() -> void:
+	GameState.is_vault_opening = false
 	if _door_tween != null and _door_tween.is_valid():
 		_door_tween.kill()
 	_is_open = false
@@ -425,6 +434,7 @@ func _on_display_clicked(slot_index: int) -> void:
 	if not _is_open or GameState.current_station != "vault_shop":
 		return
 	if _door_tween != null and _door_tween.is_valid():
+		EventBus.sfx_requested.emit("button_click", 0.82)
 		return
 	if slot_index < 0 or slot_index >= _slots.size():
 		return

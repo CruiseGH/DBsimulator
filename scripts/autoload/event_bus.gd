@@ -15,6 +15,9 @@ signal sfx_requested(sfx_name: String, pitch_scale: float)
 
 ## 售货机状态同步
 signal machine_dispensing_changed(is_dispensing: bool)
+# 两种机台发出提示，HUD 统一显示。
+@warning_ignore("unused_signal")
+signal machine_hint_changed(hint: String)
 
 ## 撕票桌与废票堆状态同步/UI 指令
 signal active_ticket_changed(has_active: bool)

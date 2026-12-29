@@ -15,11 +15,14 @@ const PullTabMachineModuleScript = preload("res://scripts/modules/pull_tab_machi
 const PullTabTableModuleScript = preload("res://scripts/modules/pull_tab_table_module.gd")
 const PlaceholderMachineModuleScript = preload("res://scripts/modules/placeholder_machine_module.gd")
 const PlaceholderTableModuleScript = preload("res://scripts/modules/placeholder_table_module.gd")
+const BrewPubJoePrintScript = preload("res://scripts/ticket/brew_pub_joe_print.gd")
+const OneNationPrintScript = preload("res://scripts/ticket/one_nation_print.gd")
 
 const MODE_SWITCH_DURATION: float = 0.45
 const NEON_LEFT_BASE_ENERGY: float = 1.30
 const NEON_RIGHT_BASE_ENERGY: float = 1.22
 const NEON_LIGHT_BASE_ENERGY: float = 2.00
+const OMNI_LIGHT_BUDGET: int = 7
 const NAV_PICK_COLLISION_LAYER: int = 1 << 15
 const NAV_PICK_RAY_LENGTH: float = 12.0
 
@@ -45,6 +48,32 @@ const SLOT_ICON_PATHS: Array[String] = [
 	"res://assets/textures/slot_machine/wild_2x.png",
 	"res://assets/textures/slot_machine/diamond.png",
 ]
+
+const TICKET_ART_PATHS_BY_THEME: Dictionary = {
+	"karrots": [
+		"res://assets/textures/karrots/header.png",
+		"res://assets/textures/karrots/pickle.png",
+		"res://assets/textures/karrots/onion.png",
+		"res://assets/textures/karrots/tomato.png",
+		"res://assets/textures/karrots/garlic.png",
+	],
+	"brew_pub_joe": [
+		"res://assets/textures/brew_pub_joe/header.png",
+		"res://assets/textures/brew_pub_joe/beer_cup.png",
+		"res://assets/textures/brew_pub_joe/beer_cans.png",
+		"res://assets/textures/brew_pub_joe/beer_mug.png",
+		"res://assets/textures/brew_pub_joe/beer_barrel.png",
+		"res://assets/textures/brew_pub_joe/beer_bottle.png",
+		"res://assets/textures/brew_pub_joe/bottle_cap.png",
+	],
+	"one_nation_one_flag": [
+		"res://assets/textures/one_nation_one_flag/header.png",
+		"res://assets/textures/one_nation_one_flag/flag_crest.png",
+		"res://assets/textures/one_nation_one_flag/bald_eagle.png",
+		"res://assets/textures/one_nation_one_flag/liberty_bell.png",
+		"res://assets/textures/one_nation_one_flag/star_medal.png",
+	],
+}
 
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
@@ -87,6 +116,7 @@ var _desk_spot_light: SpotLight3D
 var _desk_fill_light: OmniLight3D
 var _desk_bulb_mat: StandardMaterial3D
 var _cashout_light: OmniLight3D
+var _local_lights: Array[OmniLight3D] = []
 var _base_ambient_energy: float = 0.34
 var _room_power_level: float = 1.0
 var _power_light_baselines: Dictionary = {}
@@ -123,6 +153,24 @@ var _prewarm_tex_batch: Dictionary = {}
 var _prewarm_machine_path: String = ""
 var _prewarm_table_path: String = ""
 var _prewarm_vault_shop: Node = null
+
+## 首屏非老虎机 PBR 纹理异步并行生成队列（WorkerThreadPool 后台生成 + 主线程分帧上传）
+var _startup_tex_task_ids: Array[int] = []
+var _startup_tex_batches: Array[Dictionary] = []
+var _startup_tex_upload_queue: Array[Dictionary] = []
+var _startup_tex_done: bool = false
+var _pending_ticket_art_by_theme: Dictionary = {}
+var _preloaded_ticket_art: Array[Resource] = []
+var _msdf_warmup_jobs: Array[Dictionary] = []
+var _msdf_theme_pending_counts: Dictionary = {}
+
+
+func _enter_tree() -> void:
+	if DisplayServer.get_name() != "headless":
+		Surfaces.set_deferred_generation(true)
+		Surfaces.set_ticket_art_gate_enabled(true)
+		Surfaces.delay_bakes_for_frames(2)
+		_begin_threaded_ticket_art_preload()
 
 
 func _ready() -> void:
@@ -171,6 +219,7 @@ func _ready() -> void:
 	if pull_tab_machine != null and pull_tab_machine.cabinet_shell != null:
 		_batch_repeats(pull_tab_machine.cabinet_shell)
 	_build_nav_pick_proxies()
+	_track_local_lights(self)
 
 	GameState.set_mode_switch_guard(_can_switch_active_modules)
 	var world_env: WorldEnvironment = get_node_or_null("WorldEnvironment") as WorldEnvironment
@@ -187,18 +236,27 @@ func _ready() -> void:
 	if init_cfg != null:
 		apply_room_atmosphere(init_cfg.neon_left_color, init_cfg.neon_right_color, 0.0)
 	_sync_cashout_lamp_state()
-	_start_slot_prewarm()
+	Surfaces.set_deferred_generation(false)
+	_start_startup_texture_prewarm()
 
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE:
+		_stop_startup_texture_prewarm()
 		_stop_slot_prewarm()
+		Surfaces.set_deferred_generation(false)
+		Surfaces.set_ticket_art_gate_enabled(false)
 		Geometry.prepare_for_deletion(self)
 
 
 func _exit_tree() -> void:
+	_stop_startup_texture_prewarm()
 	_stop_slot_prewarm()
+	Surfaces.set_deferred_generation(false)
+	Surfaces.set_ticket_art_gate_enabled(false)
+	Surfaces.cancel_bakes_for_owner(self)
 	_clear_nav_hover()
+	GameState.clear_station_buffer()
 	_set_power(1.0)
 	_power_light_baselines.clear()
 	GameState.set_mode_switch_guard(Callable())
@@ -214,8 +272,22 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
-	if _prewarm_stage != _PrewarmStage.IDLE and _prewarm_stage != _PrewarmStage.DONE and _prewarm_stage != _PrewarmStage.CANCELLED:
-		_step_slot_prewarm()
+	if not _pending_ticket_art_by_theme.is_empty() or not _msdf_warmup_jobs.is_empty():
+		_step_ticket_art_preload()
+	if not _startup_tex_done:
+		_step_startup_texture_prewarm()
+	elif _prewarm_stage == _PrewarmStage.IDLE:
+		if Surfaces.is_bake_queue_idle() and _pending_ticket_art_by_theme.is_empty() and _msdf_warmup_jobs.is_empty():
+			_start_slot_prewarm()
+	elif _prewarm_stage != _PrewarmStage.DONE and _prewarm_stage != _PrewarmStage.CANCELLED:
+		var busy_tearing: bool = (
+			not GameState.is_mode_switching
+			and GameState.current_station == "table"
+			and (GameState.has_active_ticket or not GameState.unopened_tickets.is_empty())
+		)
+		var bake_busy: bool = not GameState.is_mode_switching and not Surfaces.is_bake_queue_idle()
+		if not busy_tearing and not bake_busy:
+			_step_slot_prewarm()
 	if _paying_lamp_mat == null or _ready_lamp_mat == null:
 		return
 	if _cashout_flash_time > 0.0:
@@ -269,6 +341,43 @@ func _on_cashout_game_reset() -> void:
 
 func _on_main_station_changed(_station_name: String) -> void:
 	_clear_nav_hover()
+	_sync_room_lights()
+
+
+# 仅在建场和装入玩法时登记。柜门渐暗、道具闪光和父节点显隐都会改变实际占用。
+func _track_local_lights(branch: Node) -> void:
+	for node: Node in branch.find_children("*", "OmniLight3D", true, false):
+		var lamp: OmniLight3D = node as OmniLight3D
+		if lamp in [_room_fill_light, _desk_fill_light, _cashout_light, _neon_left_light, _neon_right_light]:
+			continue
+		if not lamp.visibility_changed.is_connected(_sync_room_lights):
+			_local_lights.append(lamp)
+			lamp.visibility_changed.connect(_sync_room_lights)
+			lamp.tree_exiting.connect(_untrack_local_light.bind(lamp), CONNECT_ONE_SHOT)
+	_sync_room_lights()
+
+
+func _untrack_local_light(lamp: OmniLight3D) -> void:
+	_local_lights.erase(lamp)
+	lamp.visibility_changed.disconnect(_sync_room_lights)
+
+
+func _sync_room_lights() -> void:
+	if not is_node_ready():
+		return
+	var remaining: int = OMNI_LIGHT_BUDGET
+	for lamp: OmniLight3D in _local_lights:
+		if lamp.is_visible_in_tree():
+			remaining -= 1
+	# 优先保留场景主补光和当前工位补光，最后分配远处的霓虹反射。
+	_room_fill_light.visible = remaining > 0
+	remaining -= 1
+	_desk_fill_light.visible = GameState.current_station == "table" and remaining > 0
+	_cashout_light.visible = GameState.current_station == "cashout" and remaining > 0
+	if _desk_fill_light.visible or _cashout_light.visible:
+		remaining -= 1
+	_neon_left_light.visible = remaining > 0
+	_neon_right_light.visible = remaining > 1
 
 
 func _sync_cashout_lamp_state() -> void:
@@ -610,6 +719,7 @@ func _mount_mode_modules(mode_id: String) -> void:
 	_active_machine_module = next_machine
 	if _active_machine_module != null:
 		_active_machine_module.activate_mode()
+		_track_local_lights(_active_machine_module)
 
 	var next_table: StationModuleBase = _get_or_create_table_module(cfg)
 	if _active_table_module != null and _active_table_module != next_table:
@@ -617,6 +727,236 @@ func _mount_mode_modules(mode_id: String) -> void:
 	_active_table_module = next_table
 	if _active_table_module != null:
 		_active_table_module.activate_mode()
+		_track_local_lights(_active_table_module)
+
+
+func _begin_threaded_ticket_art_preload() -> void:
+	_pending_ticket_art_by_theme.clear()
+	_preloaded_ticket_art.clear()
+	_msdf_warmup_jobs.clear()
+	_msdf_theme_pending_counts.clear()
+	_init_msdf_warmup_jobs()
+	for theme_id: String in TICKET_ART_PATHS_BY_THEME:
+		var paths: Array = TICKET_ART_PATHS_BY_THEME[theme_id] as Array
+		var pending: Array[String] = []
+		for p_v: Variant in paths:
+			var p: String = str(p_v)
+			if ResourceLoader.exists(p):
+				ResourceLoader.load_threaded_request(p)
+				pending.append(p)
+		if pending.is_empty():
+			_try_mark_ticket_art_ready(theme_id)
+		else:
+			_pending_ticket_art_by_theme[theme_id] = pending
+
+
+func _init_msdf_warmup_jobs() -> void:
+	# 触发静态 SystemFont 初始化，随后在空闲帧按 6 字符/帧平滑光栅化 MSDF，避免首帧 100ms+ 卡顿。
+	var p_brew: Control = BrewPubJoePrintScript.new(BrewPubJoePrintScript.Plate.COVER, null, null)
+	p_brew.free()
+	var p_one: Control = OneNationPrintScript.new(OneNationPrintScript.Plate.COVER, null, null)
+	p_one.free()
+
+	var specs: Array[Array] = [
+		["brew_pub_joe", BrewPubJoePrintScript._heavy, "$0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.!"],
+		["brew_pub_joe", BrewPubJoePrintScript._block, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.:-"],
+		["brew_pub_joe", BrewPubJoePrintScript._serif, "Brew®"],
+		["brew_pub_joe", BrewPubJoePrintScript._mono, "0123456789J"],
+		["brew_pub_joe", BrewPubJoePrintScript._stencil, "0123456789"],
+		["one_nation_one_flag", OneNationPrintScript._heavy, "$0123456789INSTANTWINNERSOPHERE"],
+		["one_nation_one_flag", OneNationPrintScript._block, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.:-"],
+		["one_nation_one_flag", OneNationPrintScript._serif, "ONENATIONFLAG®"],
+		["one_nation_one_flag", OneNationPrintScript._italic, "$0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.,@©"],
+		["one_nation_one_flag", OneNationPrintScript._mono, "0123456789F"],
+	]
+	for spec: Array in specs:
+		var tid: String = str(spec[0])
+		var font: Font = spec[1] as Font
+		var chars: String = str(spec[2])
+		if font == null or chars.is_empty():
+			continue
+		_msdf_warmup_jobs.append({
+			"theme_id": tid,
+			"font": font,
+			"chars": chars,
+			"cursor": 0,
+		})
+		_msdf_theme_pending_counts[tid] = int(_msdf_theme_pending_counts.get(tid, 0)) + 1
+
+
+func _try_mark_ticket_art_ready(theme_id: String) -> void:
+	if _pending_ticket_art_by_theme.has(theme_id):
+		return
+	if int(_msdf_theme_pending_counts.get(theme_id, 0)) > 0:
+		return
+	Surfaces.mark_ticket_art_ready(theme_id)
+
+
+func _step_ticket_art_preload() -> void:
+	var harvested: int = 0
+	var done_themes: Array[String] = []
+	for theme_id_v: Variant in _pending_ticket_art_by_theme.keys():
+		var theme_id: String = str(theme_id_v)
+		var pending: Array = _pending_ticket_art_by_theme[theme_id] as Array
+		var i: int = pending.size() - 1
+		while i >= 0 and harvested < 2:
+			var path: String = str(pending[i])
+			var st: ResourceLoader.ThreadLoadStatus = ResourceLoader.load_threaded_get_status(path)
+			if st == ResourceLoader.THREAD_LOAD_LOADED:
+				var res: Resource = ResourceLoader.load_threaded_get(path)
+				if res != null:
+					_preloaded_ticket_art.append(res)
+				pending.remove_at(i)
+				harvested += 1
+			elif st == ResourceLoader.THREAD_LOAD_FAILED or st == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+				pending.remove_at(i)
+			i -= 1
+		if pending.is_empty():
+			done_themes.append(theme_id)
+	for tid: String in done_themes:
+		_pending_ticket_art_by_theme.erase(tid)
+		_try_mark_ticket_art_ready(tid)
+
+	# 分帧预热 MSDF 字形（每帧最多 6 字符 ≈ 8ms），避免 BrewPubJoe / OneNation 首帧爆发 100~140ms 尖峰。
+	if not _msdf_warmup_jobs.is_empty():
+		var ts: TextServer = TextServerManager.get_primary_interface()
+		var budget: int = 6
+		while budget > 0 and not _msdf_warmup_jobs.is_empty():
+			var job: Dictionary = _msdf_warmup_jobs[0]
+			var font: Font = job["font"] as Font
+			var chars: String = str(job["chars"])
+			var cursor: int = int(job["cursor"])
+			var rids: Array[RID] = font.get_rids()
+			if rids.is_empty():
+				cursor = chars.length()
+			else:
+				var rid: RID = rids[0]
+				while cursor < chars.length() and budget > 0:
+					var g: int = ts.font_get_glyph_index(rid, 64, chars.unicode_at(cursor), 0)
+					if g != 0:
+						ts.font_get_glyph_texture_idx(rid, Vector2i(64, 0), g)
+					cursor += 1
+					budget -= 1
+			job["cursor"] = cursor
+			if cursor >= chars.length():
+				var finished_tid: String = str(job["theme_id"])
+				_msdf_warmup_jobs.pop_front()
+				var rem: int = maxi(0, int(_msdf_theme_pending_counts.get(finished_tid, 1)) - 1)
+				_msdf_theme_pending_counts[finished_tid] = rem
+				if rem == 0:
+					_try_mark_ticket_art_ready(finished_tid)
+
+
+func _start_startup_texture_prewarm() -> void:
+	if DisplayServer.get_name() == "headless":
+		_startup_tex_done = true
+		return
+	var specs: Dictionary = Surfaces.pop_pending_startup_texture_specs()
+	var maps_all: Array = specs.get("maps", []) as Array
+	var overlays_all: Array = specs.get("overlays", []) as Array
+	if maps_all.is_empty() and overlays_all.is_empty():
+		_startup_tex_done = true
+		return
+
+	# 将重型 PBR（felt / walnut+floor / 其余小尺寸材质 / overlays）拆分为并行 WorkerThreadPool 任务。
+	var task_specs: Array[Dictionary] = []
+	var heavy_felt: Array[StringName] = []
+	var heavy_wood: Array[StringName] = []
+	var small_maps: Array[StringName] = []
+	for k_v: Variant in maps_all:
+		var kind: StringName = k_v as StringName
+		if kind == &"felt":
+			heavy_felt.append(kind)
+		elif kind == &"walnut" or kind == &"floor":
+			heavy_wood.append(kind)
+		else:
+			small_maps.append(kind)
+
+	if not heavy_felt.is_empty():
+		task_specs.append({"maps": heavy_felt, "overlays": []})
+	if not heavy_wood.is_empty():
+		task_specs.append({"maps": heavy_wood, "overlays": []})
+	if not small_maps.is_empty():
+		task_specs.append({"maps": small_maps, "overlays": []})
+	if not overlays_all.is_empty():
+		task_specs.append({"maps": [], "overlays": overlays_all})
+
+	_startup_tex_batches.clear()
+	_startup_tex_batches.resize(task_specs.size())
+	_startup_tex_task_ids.clear()
+	_startup_tex_upload_queue.clear()
+
+	for i: int in range(task_specs.size()):
+		var spec_i: Dictionary = task_specs[i]
+		var slot_idx: int = i
+		var tid: int = WorkerThreadPool.add_task(func() -> void:
+			_startup_tex_batches[slot_idx] = Surfaces.precompute_images_cpu(spec_i)
+		)
+		_startup_tex_task_ids.append(tid)
+
+
+func _step_startup_texture_prewarm() -> void:
+	if _startup_tex_done:
+		return
+	var i: int = _startup_tex_task_ids.size() - 1
+	while i >= 0:
+		var tid: int = _startup_tex_task_ids[i]
+		if tid >= 0 and WorkerThreadPool.is_task_completed(tid):
+			WorkerThreadPool.wait_for_task_completion(tid)
+			_startup_tex_task_ids[i] = -1
+			var batch: Dictionary = _startup_tex_batches[i]
+			if not batch.is_empty():
+				_startup_tex_upload_queue.append(batch)
+				_startup_tex_batches[i] = {}
+		i -= 1
+
+	# 每帧最多上传 1 个 PBR 贴图组（或 2 张覆盖层），保持帧时间平稳无尖峰。
+	if not _startup_tex_upload_queue.is_empty():
+		var head: Dictionary = _startup_tex_upload_queue[0]
+		var maps_q: Array = head.get("maps", []) as Array
+		var limit: int = 1 if not maps_q.is_empty() else 2
+		if Surfaces.upload_precomputed_images(head, limit):
+			_startup_tex_upload_queue.pop_front()
+
+	var all_tasks_done: bool = true
+	for tid: int in _startup_tex_task_ids:
+		if tid >= 0:
+			all_tasks_done = false
+			break
+	if all_tasks_done and _startup_tex_upload_queue.is_empty():
+		_startup_tex_task_ids.clear()
+		_startup_tex_batches.clear()
+		_startup_tex_done = true
+
+
+func _stop_startup_texture_prewarm() -> void:
+	for tid: int in _startup_tex_task_ids:
+		if tid >= 0:
+			WorkerThreadPool.wait_for_task_completion(tid)
+	_startup_tex_task_ids.clear()
+	_startup_tex_batches.clear()
+	_startup_tex_upload_queue.clear()
+	_startup_tex_done = true
+
+
+func _finish_startup_textures_sync() -> void:
+	if _startup_tex_done:
+		return
+	for i: int in range(_startup_tex_task_ids.size()):
+		var tid: int = _startup_tex_task_ids[i]
+		if tid >= 0:
+			WorkerThreadPool.wait_for_task_completion(tid)
+			_startup_tex_task_ids[i] = -1
+			var batch: Dictionary = _startup_tex_batches[i]
+			if not batch.is_empty():
+				_startup_tex_upload_queue.append(batch)
+				_startup_tex_batches[i] = {}
+	for batch: Dictionary in _startup_tex_upload_queue:
+		Surfaces.upload_precomputed_images(batch, -1)
+	_startup_tex_task_ids.clear()
+	_startup_tex_batches.clear()
+	_startup_tex_upload_queue.clear()
+	_startup_tex_done = true
 
 
 func _start_slot_prewarm() -> void:
@@ -657,6 +997,7 @@ func _stop_slot_prewarm() -> void:
 
 
 func _finish_prewarm_textures_sync() -> void:
+	_finish_startup_textures_sync()
 	if _prewarm_tex_task_id >= 0:
 		WorkerThreadPool.wait_for_task_completion(_prewarm_tex_task_id)
 		_prewarm_tex_task_id = -1
@@ -1140,7 +1481,13 @@ func _build_side_panel(shell_root: Node3D, side: int) -> void:
 	# 机身侧面铆接金属铭牌（型号与电气规格）
 	var plate_pos: Vector3 = Vector3(-0.04, 0.08, 0.009)
 	_box(door, plate_pos, Vector3(0.272, 0.138, 0.006), _chrome, 0.002)
-	var plate_mat: StandardMaterial3D = _bake_plate_material(_SpecPlate.new(side > 0), Vector2i(512, 256), false)
+	var is_right_plate: bool = side > 0
+	var plate_mat: StandardMaterial3D = _bake_plate_material(
+		func() -> Control: return _SpecPlate.new(is_right_plate),
+		Vector2i(512, 256),
+		false,
+		1
+	)
 	_mesh(door, plate_pos + Vector3(0, 0, 0.0042), _geo.quad(Vector2(0.256, 0.124)), plate_mat)
 	for rx: float in [-0.121, 0.121]:
 		for ry: float in [-0.055, 0.055]:
@@ -1183,7 +1530,12 @@ func _marquee(shell_root: Node3D) -> void:
 	_rim(marquee, Vector3(0, 0, 0.072), Vector3(1.320, 0.248, 0.024), 0.008, _brass)
 
 	# 4) 一次性 SubViewport 烘焙的复古印刷背光亚克力灯箱画板
-	var art_mat: StandardMaterial3D = _bake_plate_material(_MarqueePlate.new(), Vector2i(1536, 320), true)
+	var art_mat: StandardMaterial3D = _bake_plate_material(
+		func() -> Control: return _MarqueePlate.new(),
+		Vector2i(1536, 320),
+		true,
+		0
+	)
 	var artwork: MeshInstance3D = _mesh(marquee, Vector3(0, 0, 0.049), _geo.quad(Vector2(1.304, 0.236)), art_mat)
 	artwork.name = "MarqueeArtwork"
 
@@ -1590,7 +1942,12 @@ func _terminal(enamel: StandardMaterial3D) -> void:
 
 	# 左侧/居中主背光玻璃面板（一次性 SubViewport 烘焙防伪底纹、科技网格、标尺与主副标题）
 	_rim(unit, Vector3(-0.068, 0.326, 0.044), Vector3(0.764, 0.142, 0.016), 0.005, _brass)
-	var sign_mat: StandardMaterial3D = _bake_plate_material(_CashoutSignPlate.new(), Vector2i(1280, 240), true)
+	var sign_mat: StandardMaterial3D = _bake_plate_material(
+		func() -> Control: return _CashoutSignPlate.new(),
+		Vector2i(1280, 240),
+		true,
+		0
+	)
 	sign_mat.roughness = 0.72
 	sign_mat.metallic_specular = 0.12
 	var sign_art: MeshInstance3D = _mesh(unit, Vector3(-0.068, 0.326, 0.036), _geo.quad(Vector2(0.754, 0.134)), sign_mat)
@@ -1817,7 +2174,12 @@ func _terminal(enamel: StandardMaterial3D) -> void:
 		_cross_screw(unit, Vector3(sx, 0.066, 0.036), 0.0036)
 
 	# 4) 终端左右侧面：精细散热百叶格栅 + 金属蚀刻序列号铭牌 + 加固铆钉
-	var cashout_spec_mat: StandardMaterial3D = _bake_plate_material(_CashoutSpecPlate.new(), Vector2i(384, 192), false)
+	var cashout_spec_mat: StandardMaterial3D = _bake_plate_material(
+		func() -> Control: return _CashoutSpecPlate.new(),
+		Vector2i(384, 192),
+		false,
+		1
+	)
 	for side: int in [-1, 1]:
 		var sp: Node3D = _mount(unit, "TerminalSideLeft" if side < 0 else "TerminalSideRight",
 				Vector3(side * 0.496, 0.215, -0.112))
@@ -1948,64 +2310,41 @@ func _micro_label(parent: Node3D, pos: Vector3, caption: String, height: float, 
 	return lbl
 
 
-func _bake_plate_material(plate: Control, resolution: Vector2i, backlit: bool) -> StandardMaterial3D:
+func _bake_plate_material(plate_factory: Callable, resolution: Vector2i, backlit: bool, priority: int = 1) -> StandardMaterial3D:
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	if backlit:
-		mat.albedo_color = Color(0.55, 0.52, 0.60)
+		mat.albedo_color = Color(0.14, 0.11, 0.22)
 		mat.roughness = 0.28
 		mat.emission_enabled = true
-		mat.emission = Color.WHITE
+		mat.emission = Color(0.12, 0.10, 0.18)
 		mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
 		mat.emission_energy_multiplier = 0.92
 	else:
-		mat.albedo_color = Color.WHITE
+		mat.albedo_color = Color("242636")
 		mat.metallic = 0.55
 		mat.roughness = 0.34
 	if DisplayServer.get_name() == "headless":
-		plate.free()
 		return mat
-	var vp: SubViewport = SubViewport.new()
-	vp.size = resolution
-	vp.transparent_bg = false
-	vp.disable_3d = true
-	vp.gui_disable_input = true
-	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
-	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	plate.position = Vector2.ZERO
-	plate.size = Vector2(resolution)
-	vp.add_child(plate)
-	add_child(vp)
-	_bake_vps.append(vp)
-	var live_tex: ViewportTexture = vp.get_texture()
-	mat.albedo_texture = live_tex
-	if backlit:
-		mat.emission_texture = live_tex
-	_finalize_plate_bake(vp, mat.get_instance_id(), backlit)
+	var material_id: int = mat.get_instance_id()
+	Surfaces.enqueue_viewport_bake(
+		self,
+		resolution,
+		plate_factory,
+		func(baked: ImageTexture) -> void:
+			var target: StandardMaterial3D = instance_from_id(material_id) as StandardMaterial3D
+			if target != null:
+				target.albedo_texture = baked
+				if backlit:
+					target.albedo_color = Color(0.55, 0.52, 0.60)
+					target.emission = Color.WHITE
+					target.emission_texture = baked
+				else:
+					target.albedo_color = Color.WHITE,
+		priority,
+		true
+	)
 	return mat
-
-
-func _finalize_plate_bake(vp: SubViewport, material_id: int, backlit: bool) -> void:
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	# Resolve after drawing so a pending bake cannot retain the material on teardown.
-	var mat: StandardMaterial3D = instance_from_id(material_id) as StandardMaterial3D
-	var tex: ViewportTexture = vp.get_texture()
-	if tex != null and mat != null:
-		var img: Image = tex.get_image()
-		if img != null and not img.is_empty():
-			img.generate_mipmaps()
-			var baked: ImageTexture = ImageTexture.create_from_image(img)
-			mat.albedo_texture = baked
-			if backlit:
-				mat.emission_texture = baked
-	_bake_vps.erase(vp)
-	vp.queue_free()
 
 
 # 四条压边围出贯通开口，槽底位置独立于前框。
@@ -2566,6 +2905,10 @@ func _build_nav_pick_proxies() -> void:
 
 		var vault_interior: Node3D = _tray.get_node_or_null("VaultShop/VaultInterior") as Node3D
 		if vault_interior != null:
+			# 商品之间的内衬留在柜内，只有外侧、门扇和柜边用于退出。
+			_create_nav_proxy(vault_interior, "NavProxy_vault_back", "_vault_interior", [
+				{"pos": Vector3(0.0, -0.444, 0.30), "size": Vector3(1.08, 0.66, 0.01)},
+			])
 			for child: Node in vault_interior.get_children():
 				var slot_node: Node3D = child as Node3D
 				if slot_node == null or not slot_node.name.begins_with("ShopSlot_"):
@@ -2657,11 +3000,17 @@ func _station_surface(point: Vector2) -> String:
 	query.collide_with_areas = false
 	var hit: Dictionary = world.direct_space_state.intersect_ray(query)
 	if hit.is_empty():
+		if GameState.current_station == "vault_shop":
+			return "_exit_vault_shop"
 		return "_exit_license_rack" if GameState.current_station == "license_rack" else ""
 	var hit_node: Node = hit.get("collider") as Node
 	if hit_node == null:
 		return ""
 	var nav_target: String = str(hit_node.get_meta("nav_target", ""))
+	if nav_target == "_vault_interior":
+		return "" if GameState.current_station == "vault_shop" else "cashout"
+	if GameState.current_station == "vault_shop" and not nav_target.begins_with("ShopSlot_"):
+		return "_exit_vault_shop"
 	if nav_target.is_empty():
 		return ""
 	if nav_target.begins_with("LicensePlaque_"):
@@ -2675,8 +3024,6 @@ func _station_surface(point: Vector2) -> String:
 				return "%s_%s" % [nav_target, GameState.vault_shop_slots[index]]
 			return ""
 		return "cashout"
-	if nav_target == "vault_shop":
-		return "vault_shop" if GameState.current_station != "vault_shop" else ""
 	return nav_target
 
 
@@ -2687,8 +3034,8 @@ func _is_navigable_entity_target(target: String) -> bool:
 		return false
 	if target == "_exit_license_rack":
 		return GameState.current_station == "license_rack" and not GameState.is_station_moving and not GameState.is_mode_switching
-	if GameState.current_station == "vault_shop" and target == "cashout":
-		return false
+	if target == "_exit_vault_shop":
+		return GameState.current_station == "vault_shop" and not GameState.is_navigation_animating()
 	return GameState.can_request_station(target)
 
 
@@ -2729,8 +3076,6 @@ func _unhandled_input(event: InputEvent) -> void:
 	var target: String = _station_surface(mouse.position)
 	if target.is_empty() or target == GameState.current_station:
 		return
-	if GameState.current_station == "vault_shop" and target == "cashout":
-		return
 	get_viewport().set_input_as_handled()
 	if GameState.accept_navigation_click(mouse, target):
 		_clear_nav_hover()
@@ -2741,6 +3086,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		var previous_cash: int = GameState.cash
 		if target == "_exit_license_rack":
 			EventBus.license_rack_toggle_requested.emit(false)
+		elif target == "_exit_vault_shop":
+			EventBus.vault_shop_toggle_requested.emit(false)
 		elif target.begins_with("ShopSlot_"):
 			EventBus.display_item_clicked.emit(target.get_slice("_", 1).to_int())
 		elif target.begins_with("LicensePlaque_"):

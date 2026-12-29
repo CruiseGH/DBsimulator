@@ -28,8 +28,14 @@ const BREW_BORDER_SIZE: Vector3 = Vector3(0.098, 0.0015, 0.188)
 const TITO_SLIP_SIZE: Vector3 = Vector3(0.152, 0.0014, 0.068)
 const CHIP_RADIUS: float = 0.024
 const BILL_SIZE: Vector3 = Vector3(0.148, 0.0024, 0.068)
-const WIN_BAKE_TEX_SIZE: Vector2i = Vector2i(384, 624)
-const BREW_WIN_BAKE_TEX_SIZE: Vector2i = Vector2i(384, 768)
+const WIN_BAKE_TEX_SIZE: Vector2i = Vector2i(256, 416)
+const BREW_WIN_BAKE_TEX_SIZE: Vector2i = Vector2i(256, 512)
+const MAX_VISUAL_STACK_ITEMS: int = 16
+const MAX_OVERFLOW_SLAB_HEIGHT: float = 0.16
+
+static var _win_face_mat_cache: Dictionary = {}
+static var _win_face_mat_baked: Dictionary = {}
+static var _fallback_win_tex_cache: Dictionary = {}
 
 const MINT_COLOR: Color = Color("#65ffbe")
 const GOLD_COLOR: Color = Color("#ffd54f")
@@ -62,11 +68,13 @@ var _gold_bill_mat: StandardMaterial3D
 var _gold_bill_ink_mat: StandardMaterial3D
 var _gold_bill_strap_mat: StandardMaterial3D
 var _tito_paper_mat: StandardMaterial3D
+var _tito_face_mat: StandardMaterial3D
 var _tito_header_mat: StandardMaterial3D
 var _tito_ink_mat: StandardMaterial3D
 var _chip_stripe_mat: StandardMaterial3D
 var _chip_inlay_mat: StandardMaterial3D
 var _chip_tier_mats: Dictionary = {}
+var _overflow_slab_mat: StandardMaterial3D
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
 
@@ -80,8 +88,11 @@ var _karrots_flap_mesh: BoxMesh
 var _brew_flap_mesh: BoxMesh
 var _one_nation_flap_mesh: BoxMesh
 var _strip_flap_mesh: BoxMesh
+var _tito_rim_mesh: Mesh
 var _tito_body_mesh: BoxMesh
+var _tito_face_mesh: PlaneMesh
 var _tito_header_mesh: BoxMesh
+var _overflow_slab_mesh: BoxMesh
 var _chip_cyl_mesh: CylinderMesh
 var _chip_inlay_mesh: CylinderMesh
 var _chip_stripe_mesh: BoxMesh
@@ -90,8 +101,11 @@ var _bill_frame_mesh: BoxMesh
 var _bill_strap_mesh: BoxMesh
 
 var _stack_root: Node3D
+var _overflow_slab: MeshInstance3D
 var _bills_root: Node3D
 var _stacked_tickets: Array[Node3D] = []
+var _total_voucher_count: int = 0
+var _overflow_count: int = 0
 var _stack_top_y: float = STACK_BASE_POS.y
 var _chip_column_height: float = 0.0
 var _active_bakers: Array[SubViewport] = []
@@ -147,6 +161,10 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	Surfaces.cancel_bakes_for_owner(self)
+	for k_v: Variant in _win_face_mat_cache.keys():
+		if not _win_face_mat_baked.has(k_v):
+			_win_face_mat_cache.erase(k_v)
 	_clear_active_bakers()
 	if _hovered:
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
@@ -218,10 +236,10 @@ func _update_dice_fx() -> void:
 		if _dice_pip_crimson_mat != null:
 			_dice_pip_crimson_mat.emission_energy_multiplier = 0.72 + w_crim * 0.65
 		if _dice_light != null:
-			_dice_light.light_energy = 0.08 + w_gold * 0.08
+			_dice_light.light_energy = 0.0
 			_dice_light.light_color = idle_col
 	if _dice_light != null:
-		_dice_light.visible = _dice_light.light_energy > 0.005
+		_dice_light.visible = _at_cashout and burst > 0.01
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -257,14 +275,14 @@ func _swipe_bonus() -> void:
 
 func cash_out() -> int:
 	var has_state_pending: bool = GameState.has_pending_vouchers()
-	var stacked_count: int = _stacked_tickets.size()
+	var stacked_count: int = maxi(_total_voucher_count, _stacked_tickets.size())
 	if not has_state_pending and stacked_count == 0 and _pending_total <= 0:
 		if _at_cashout:
 			EventBus.toast_requested.emit("托盘为空，没有可兑现的中奖凭证", "normal")
 		return 0
 
 	var prev_pending: int = _pending_total
-	var origin_top_y: float = maxf(_stack_top_y, STACK_BASE_POS.y + float(maxi(stacked_count, 1)) * STACK_STEP_Y)
+	var origin_top_y: float = maxf(_stack_top_y, STACK_BASE_POS.y + float(mini(maxi(stacked_count, 1), MAX_VISUAL_STACK_ITEMS)) * STACK_STEP_Y)
 	_clear_ticket_stack()
 
 	_suppress_cashed_callback = true
@@ -295,13 +313,13 @@ func cash_out_with_dice() -> Dictionary:
 	if not GameState.has_upgrade(Catalog.ID_CASHOUT_DICE):
 		return {"ok": false}
 	var has_state_pending: bool = GameState.has_pending_vouchers()
-	var stacked_count: int = _stacked_tickets.size()
+	var stacked_count: int = maxi(_total_voucher_count, _stacked_tickets.size())
 	if not has_state_pending and stacked_count == 0 and _pending_total <= 0:
 		if _at_cashout:
 			EventBus.toast_requested.emit("托盘为空，没有可博弈的中奖凭证", "normal")
 		return {"ok": false}
 
-	var origin_top_y: float = maxf(_stack_top_y, STACK_BASE_POS.y + float(maxi(stacked_count, 1)) * STACK_STEP_Y)
+	var origin_top_y: float = maxf(_stack_top_y, STACK_BASE_POS.y + float(mini(maxi(stacked_count, 1), MAX_VISUAL_STACK_ITEMS)) * STACK_STEP_Y)
 	_clear_ticket_stack()
 
 	_suppress_cashed_callback = true
@@ -446,7 +464,9 @@ func get_winnings_text() -> String:
 
 func _on_station_changed(station_name: String) -> void:
 	_at_cashout = station_name == "cashout"
+	_tray_light.visible = _at_cashout
 	if not _at_cashout:
+		_dice_light.visible = false
 		_reset_card()
 	_refresh_visuals()
 
@@ -525,7 +545,23 @@ func _sum_game_state_pending() -> int:
 
 
 func _stack_voucher(voucher: PayoutVoucher, animate: bool) -> void:
+	_total_voucher_count += 1
 	var stack_index: int = _stacked_tickets.size()
+
+	# 超过视觉实体上限时不再生成新 3D 节点，仅增厚底座叠层并累计金额与总高。
+	if stack_index >= MAX_VISUAL_STACK_ITEMS:
+		_overflow_count += 1
+		var step_h: float = TITO_STACK_STEP_Y if voucher.visual_kind == PayoutVoucher.VISUAL_TITO_SLIP else STACK_STEP_Y
+		var slab_h: float = minf(float(_overflow_count) * step_h, MAX_OVERFLOW_SLAB_HEIGHT)
+		if _overflow_slab != null:
+			_overflow_slab.visible = true
+			_overflow_slab.scale.y = slab_h
+			_overflow_slab.position = Vector3(STACK_BASE_POS.x, STACK_BASE_POS.y + slab_h * 0.5, STACK_BASE_POS.z)
+		if _stack_root != null:
+			_stack_root.position.y = slab_h
+		_stack_top_y = minf(_stack_top_y + step_h, STACK_BASE_POS.y + MAX_OVERFLOW_SLAB_HEIGHT + float(MAX_VISUAL_STACK_ITEMS) * STACK_STEP_Y)
+		return
+
 	var item_node: Node3D
 	var target_pos: Vector3
 	var target_rot: Vector3 = Vector3(0.0, randf_range(-0.055, 0.055), 0.0)
@@ -697,7 +733,7 @@ func _build_tito_slip_mesh(voucher: PayoutVoucher) -> Node3D:
 
 	var rim: MeshInstance3D = MeshInstance3D.new()
 	rim.name = "TitoGlowRim"
-	rim.mesh = _geo.box(Vector3(TITO_SLIP_SIZE.x + 0.006, 0.0011, TITO_SLIP_SIZE.z + 0.006), 0.0)
+	rim.mesh = _tito_rim_mesh
 	rim.material_override = _jackpot_border_mat if voucher.is_big_win else _gold_border_mat
 	slip.add_child(rim)
 
@@ -708,39 +744,19 @@ func _build_tito_slip_mesh(voucher: PayoutVoucher) -> Node3D:
 	paper.position = Vector3(0.0, 0.00035, 0.0)
 	slip.add_child(paper)
 
-	var band: MeshInstance3D = MeshInstance3D.new()
-	band.mesh = _tito_header_mesh
-	band.material_override = _tito_header_mat
-	band.position = Vector3(0.0, TITO_SLIP_SIZE.y * 0.5 + 0.0005, -0.022)
-	slip.add_child(band)
-
-	# 机打防伪条码纹路
-	var bar_pattern: Array[float] = [0.0022, 0.0012, 0.0030, 0.0014, 0.0026, 0.0012, 0.0034, 0.0016, 0.0020, 0.0028, 0.0014, 0.0024]
-	var bx: float = -0.048
-	for b_i: int in range(bar_pattern.size()):
-		var bw: float = bar_pattern[b_i]
-		var bar: MeshInstance3D = MeshInstance3D.new()
-		bar.mesh = _geo.box(Vector3(bw, 0.00025, 0.014), 0.0)
-		bar.material_override = _tito_ink_mat
-		bar.position = Vector3(bx, TITO_SLIP_SIZE.y * 0.5 + 0.00055, 0.018)
-		slip.add_child(bar)
-		bx += bw + 0.0052
-
-	var hdr_lbl: Label3D = Label3D.new()
-	hdr_lbl.font = _font
-	hdr_lbl.font_size = 28
-	hdr_lbl.pixel_size = 0.00030
-	hdr_lbl.position = Vector3(0.0, TITO_SLIP_SIZE.y * 0.5 + 0.0009, -0.022)
-	hdr_lbl.rotation.x = -PI * 0.5
-	hdr_lbl.modulate = Color("#092226")
-	hdr_lbl.text = "CASHOUT VOUCHER · TITO"
-	slip.add_child(hdr_lbl)
+	# 复用全局缓存的 TITO 基础纹理模板（含顶部红金彩带与热敏条码），避免逐张生成 12+ 几何体与多重字形光栅化。
+	var face: MeshInstance3D = MeshInstance3D.new()
+	face.name = "TitoTemplateFace"
+	face.mesh = _tito_face_mesh
+	face.material_override = _tito_face_mat
+	face.position = Vector3(0.0, TITO_SLIP_SIZE.y * 0.5 + 0.00045, 0.0)
+	slip.add_child(face)
 
 	var amt_lbl: Label3D = Label3D.new()
 	amt_lbl.font = _font
-	amt_lbl.font_size = 44
-	amt_lbl.pixel_size = 0.00038
-	amt_lbl.position = Vector3(0.0, TITO_SLIP_SIZE.y * 0.5 + 0.0009, -0.002)
+	amt_lbl.font_size = 48
+	amt_lbl.pixel_size = 0.00035
+	amt_lbl.position = Vector3(0.0, TITO_SLIP_SIZE.y * 0.5 + 0.0009, -0.004)
 	amt_lbl.rotation.x = -PI * 0.5
 	amt_lbl.modulate = Color("#12151f")
 	amt_lbl.text = "$%d.00" % voucher.payout
@@ -768,13 +784,8 @@ func _build_winning_ticket_mesh(ticket: TicketData, is_big: bool) -> Node3D:
 	core.material_override = _paper_core_mat
 	card.add_child(core)
 
-	# 真实已撕开的中奖票面（一次性烘焙成静态纹理后立即销毁临时 SubViewport）
-	var face_mat: StandardMaterial3D = StandardMaterial3D.new()
-	face_mat.albedo_color = Color("#f6f3ec")
-	face_mat.albedo_texture = _create_fallback_win_texture(theme)
-	face_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	face_mat.roughness = 0.82
-	face_mat.metallic_specular = 0.16
+	# 按 (theme_id, payout_tier) 共享缓存中奖小票材质与贴图；首次未命中才入每帧限额串行烘焙队列。
+	var face_mat: StandardMaterial3D = _get_or_bake_winning_face_material(ticket, theme)
 
 	var face: MeshInstance3D = MeshInstance3D.new()
 	face.name = "TicketFace"
@@ -782,8 +793,6 @@ func _build_winning_ticket_mesh(ticket: TicketData, is_big: bool) -> Node3D:
 	face.material_override = face_mat
 	face.position = Vector3(0.0, TICKET_CORE_THICKNESS * 0.5 + 0.00018, 0.0)
 	card.add_child(face)
-
-	_bake_winning_face_texture(ticket, theme, face_mat, card)
 
 	# 还原撕开后的翻折拉片外观
 	if ticket.theme_id == "karrots":
@@ -830,67 +839,77 @@ func _build_winning_ticket_mesh(ticket: TicketData, is_big: bool) -> Node3D:
 	return card
 
 
-func _bake_winning_face_texture(
-	ticket: TicketData,
-	theme: TicketThemeData,
-	target_mat: StandardMaterial3D,
-	owner_card: Node3D
-) -> void:
+func _resolve_win_cache_key(ticket: TicketData) -> String:
+	var best_payout: int = 0
+	var best_symbol: String = ""
+	for w: Dictionary in ticket.windows:
+		var wp: int = int(w.get("payout", 0))
+		if wp > best_payout:
+			best_payout = wp
+			var syms: Array = w.get("symbols", [])
+			if not syms.is_empty():
+				best_symbol = String(syms[0])
+	if best_payout <= 0:
+		best_payout = maxi(ticket.total_payout, ticket.get_base_payout())
+	return "%s:%s:%d" % [ticket.theme_id, best_symbol, best_payout]
+
+
+func _get_or_bake_winning_face_material(ticket: TicketData, theme: TicketThemeData) -> StandardMaterial3D:
+	var cache_key: String = _resolve_win_cache_key(ticket)
+	if _win_face_mat_cache.has(cache_key):
+		return _win_face_mat_cache[cache_key] as StandardMaterial3D
+
+	var face_mat: StandardMaterial3D = StandardMaterial3D.new()
+	face_mat.albedo_color = Color("#f6f3ec")
+	face_mat.albedo_texture = _get_fallback_win_texture(theme)
+	face_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	face_mat.roughness = 0.82
+	face_mat.metallic_specular = 0.16
+	_win_face_mat_cache[cache_key] = face_mat
+
 	if DisplayServer.get_name() == "headless":
-		return
-	var canvas: Control
-	if ticket.theme_id == "karrots" and ticket.windows.size() == 1:
-		canvas = KarrotsPrint.new(KarrotsPrint.Plate.RESULT, ticket, theme)
-	elif ticket.theme_id == "brew_pub_joe" and ticket.windows.size() == BrewPubJoePrint.WINDOW_COUNT:
-		canvas = BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, ticket, theme)
-	elif ticket.theme_id == "one_nation_one_flag" and ticket.windows.size() == 1:
-		canvas = OneNationPrint.new(OneNationPrint.Plate.RESULT, ticket, theme)
-	else:
-		canvas = _WinningRevealCanvas.new(ticket, theme, _font, _reg_font)
+		return face_mat
 
 	var is_slim_bake: bool = ticket.theme_id == "brew_pub_joe" or ticket.theme_id == "one_nation_one_flag"
 	var bake_size: Vector2i = BREW_WIN_BAKE_TEX_SIZE if is_slim_bake else WIN_BAKE_TEX_SIZE
-	var vp: SubViewport = SubViewport.new()
-	vp.size = bake_size
-	vp.transparent_bg = false
-	vp.disable_3d = true
-	vp.gui_disable_input = true
-	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
-	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	canvas.position = Vector2.ZERO
-	canvas.size = Vector2(bake_size)
-	vp.add_child(canvas)
-	add_child(vp)
-	_active_bakers.append(vp)
-	_finalize_winning_bake(vp, target_mat, owner_card)
+	var mat_id: int = face_mat.get_instance_id()
+	var theme_id: String = ticket.theme_id
+	var font_ref: SystemFont = _font
+	var reg_font_ref: SystemFont = _reg_font
+
+	Surfaces.enqueue_viewport_bake(
+		self,
+		bake_size,
+		func() -> Control:
+			if theme_id == "karrots" and ticket.windows.size() == 1:
+				return KarrotsPrint.new(KarrotsPrint.Plate.RESULT, ticket, theme)
+			if theme_id == "brew_pub_joe" and ticket.windows.size() == BrewPubJoePrint.WINDOW_COUNT:
+				return BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, ticket, theme)
+			if theme_id == "one_nation_one_flag" and ticket.windows.size() == 1:
+				return OneNationPrint.new(OneNationPrint.Plate.RESULT, ticket, theme)
+			return _WinningRevealCanvas.new(ticket, theme, font_ref, reg_font_ref),
+		func(baked: ImageTexture) -> void:
+			_win_face_mat_baked[cache_key] = true
+			var target: StandardMaterial3D = instance_from_id(mat_id) as StandardMaterial3D
+			if target != null:
+				target.albedo_texture = baked,
+		0,
+		true
+	)
+	return face_mat
 
 
-func _finalize_winning_bake(vp: SubViewport, target_mat: StandardMaterial3D, owner_card: Node3D) -> void:
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	if is_instance_valid(owner_card):
-		var tex: ViewportTexture = vp.get_texture()
-		if tex != null:
-			var img: Image = tex.get_image()
-			if img != null and not img.is_empty():
-				img.generate_mipmaps()
-				target_mat.albedo_texture = ImageTexture.create_from_image(img)
-	_active_bakers.erase(vp)
-	vp.queue_free()
-
-
-func _create_fallback_win_texture(theme: TicketThemeData) -> ImageTexture:
+func _get_fallback_win_texture(theme: TicketThemeData) -> ImageTexture:
+	if _fallback_win_tex_cache.has(theme.theme_id):
+		return _fallback_win_tex_cache[theme.theme_id] as ImageTexture
 	var img: Image = Image.create(64, 96, false, Image.FORMAT_RGB8)
 	img.fill(Color("#f4efe0"))
 	img.fill_rect(Rect2i(4, 4, 56, 16), theme.primary_color)
 	img.fill_rect(Rect2i(8, 28, 48, 42), Color("#fff1b3"))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	var tex: ImageTexture = ImageTexture.create_from_image(img)
+	_fallback_win_tex_cache[theme.theme_id] = tex
+	return tex
 
 
 func _clear_active_bakers() -> void:
@@ -909,6 +928,13 @@ func _clear_ticket_stack() -> void:
 				_detach_headless_geometry_bases(card)
 			card.queue_free()
 	_stacked_tickets.clear()
+	_total_voucher_count = 0
+	_overflow_count = 0
+	if _overflow_slab != null:
+		_overflow_slab.visible = false
+		_overflow_slab.scale.y = 0.001
+	if _stack_root != null:
+		_stack_root.position.y = 0.0
 	_stack_top_y = STACK_BASE_POS.y
 	_chip_column_height = 0.0
 
@@ -1033,6 +1059,15 @@ func _build_bill_mesh(bill_tier: String = "green") -> Node3D:
 
 
 func _build_tray_visuals() -> void:
+	_overflow_slab = MeshInstance3D.new()
+	_overflow_slab.name = "OverflowTicketSlab"
+	_overflow_slab.mesh = _overflow_slab_mesh
+	_overflow_slab.material_override = _overflow_slab_mat
+	_overflow_slab.position = STACK_BASE_POS
+	_overflow_slab.scale = Vector3(1.0, 0.001, 1.0)
+	_overflow_slab.visible = false
+	add_child(_overflow_slab)
+
 	_stack_root = Node3D.new()
 	_stack_root.name = "WinningTicketStack"
 	add_child(_stack_root)
@@ -1104,6 +1139,7 @@ func _build_tray_visuals() -> void:
 			add_child(pin)
 
 	_tray_light = OmniLight3D.new()
+	_tray_light.visible = _at_cashout
 	_tray_light.name = "TrayGlowLight"
 	_tray_light.position = Vector3(0.0, 0.20, pad_z)
 	_tray_light.light_color = MINT_COLOR
@@ -1408,11 +1444,19 @@ func _init_resources() -> void:
 	_strip_flap_mesh = BoxMesh.new()
 	_strip_flap_mesh.size = Vector3(0.020, 0.0006, 0.018)
 
+	_tito_rim_mesh = _geo.box(Vector3(TITO_SLIP_SIZE.x + 0.006, 0.0011, TITO_SLIP_SIZE.z + 0.006), 0.0)
+
 	_tito_body_mesh = BoxMesh.new()
 	_tito_body_mesh.size = TITO_SLIP_SIZE
 
+	_tito_face_mesh = PlaneMesh.new()
+	_tito_face_mesh.size = Vector2(TITO_SLIP_SIZE.x - 0.004, TITO_SLIP_SIZE.z - 0.004)
+
 	_tito_header_mesh = BoxMesh.new()
 	_tito_header_mesh.size = Vector3(TITO_SLIP_SIZE.x - 0.008, 0.00035, 0.016)
+
+	_overflow_slab_mesh = BoxMesh.new()
+	_overflow_slab_mesh.size = Vector3(TICKET_BORDER_SIZE.x, 1.0, TICKET_BORDER_SIZE.z)
 
 	_chip_cyl_mesh = CylinderMesh.new()
 	_chip_cyl_mesh.top_radius = CHIP_RADIUS
@@ -1548,6 +1592,19 @@ func _init_resources() -> void:
 	_tito_paper_mat = StandardMaterial3D.new()
 	_tito_paper_mat.albedo_color = Color("#f4f6f4")
 	_tito_paper_mat.roughness = 0.88
+
+	_tito_face_mat = StandardMaterial3D.new()
+	_tito_face_mat.albedo_color = Color.WHITE
+	_tito_face_mat.albedo_texture = _surfaces.tito_slip_texture(Vector2i(256, 128))
+	_tito_face_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_tito_face_mat.roughness = 0.84
+
+	_overflow_slab_mat = StandardMaterial3D.new()
+	_overflow_slab_mat.albedo_color = Color("#efe5cc")
+	_overflow_slab_mat.roughness = 0.82
+	_overflow_slab_mat.emission_enabled = true
+	_overflow_slab_mat.emission = GOLD_COLOR
+	_overflow_slab_mat.emission_energy_multiplier = 0.22
 
 	_tito_header_mat = StandardMaterial3D.new()
 	_tito_header_mat.albedo_color = Color("#6be6d0")

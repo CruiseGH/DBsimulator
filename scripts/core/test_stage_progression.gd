@@ -9,6 +9,7 @@ extends SceneTree
 ## Run with: godot --headless --path . --script res://scripts/core/test_stage_progression.gd
 
 const Stages = preload("res://scripts/core/stage_progression.gd")
+const EventBusScript = preload("res://scripts/autoload/event_bus.gd")
 
 var _ran: bool = false
 
@@ -86,13 +87,13 @@ func _test_stage_configs_and_extensibility() -> void:
 
 func _test_full_progression_and_insufficient_cash_guard() -> void:
 	var gs: Node = root.get_node("GameState")
-	var eb: Node = root.get_node("EventBus")
+	var eb: EventBusScript = root.get_node("EventBus") as EventBusScript
 	gs.call("reset_game", 100)
 
 	var progressed_events: Array[Array] = []
 	var on_progressed: Callable = func(new_stage: int, unlock_summary: String) -> void:
 		progressed_events.append([new_stage, unlock_summary])
-	eb.connect("stage_progressed", on_progressed)
+	eb.stage_progressed.connect(on_progressed)
 
 	# 初始状态检查
 	assert(int(gs.get("current_stage")) == 1)
@@ -175,7 +176,7 @@ func _test_full_progression_and_insufficient_cash_guard() -> void:
 	assert(int(gs.get("double_stamp_charges")) == 8)
 	assert(progressed_events.size() == 5 and int(progressed_events[4][0]) == 6)
 
-	eb.disconnect("stage_progressed", on_progressed)
+	eb.stage_progressed.disconnect(on_progressed)
 	gs.call("reset_game", 100)
 
 
@@ -282,7 +283,7 @@ func _test_slot_bet_tiers_pity_and_unlock_boundaries() -> void:
 
 func _test_hud_stage_goal_card_and_reset() -> void:
 	var gs: Node = root.get_node("GameState")
-	var eb: Node = root.get_node("EventBus")
+	var eb: EventBusScript = root.get_node("EventBus") as EventBusScript
 	gs.call("reset_game", 100)
 
 	var hud_script: GDScript = ResourceLoader.load("res://scripts/ui/hud.gd") as GDScript
@@ -311,13 +312,13 @@ func _test_hud_stage_goal_card_and_reset() -> void:
 		toasts.append([msg, style])
 	var sfx_cb: Callable = func(sname: String, _pitch: float) -> void:
 		sfx_list.append(sname)
-	eb.connect("toast_requested", toast_cb)
-	eb.connect("sfx_requested", sfx_cb)
+	eb.toast_requested.connect(toast_cb)
+	eb.sfx_requested.connect(sfx_cb)
 
-	pay_btn.emit_signal("pressed")
+	pay_btn.pressed.emit()
 
-	eb.disconnect("toast_requested", toast_cb)
-	eb.disconnect("sfx_requested", sfx_cb)
+	eb.toast_requested.disconnect(toast_cb)
+	eb.sfx_requested.disconnect(sfx_cb)
 
 	assert(int(gs.get("current_stage")) == 2 and int(gs.get("stages_cleared")) == 1)
 	assert(int(gs.get("cash")) == 60 and int(gs.get("double_stamp_charges")) == 1)

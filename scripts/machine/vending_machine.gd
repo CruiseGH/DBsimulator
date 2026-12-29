@@ -1218,62 +1218,48 @@ func _is_printed_theme(theme_id: String) -> bool:
 
 func _printed_cover_material(theme: TicketThemeData) -> StandardMaterial3D:
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
-	mat.albedo_color = Color(0.95, 0.95, 0.95)
+	mat.albedo_color = theme.primary_color.darkened(0.25)
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	var chute_mat: StandardMaterial3D = StandardMaterial3D.new()
-	chute_mat.albedo_color = Color(0.95, 0.95, 0.95)
+	chute_mat.albedo_color = theme.primary_color.darkened(0.25)
 	chute_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	chute_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_chute_print_mats[theme.theme_id] = chute_mat
 	if DisplayServer.get_name() == "headless":
+		mat.albedo_color = Color(0.95, 0.95, 0.95)
+		chute_mat.albedo_color = Color(0.95, 0.95, 0.95)
 		return mat
 
-	var vp: SubViewport = SubViewport.new()
-	vp.size = BrewPubJoePrint.BASE_SIZE * 2 if _is_slim_theme(theme.theme_id) else Vector2i(1024, 1664)
-	vp.transparent_bg = false
-	vp.disable_3d = true
-	vp.gui_disable_input = true
-	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
-	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	var sample: TicketData = TicketData.new(1, theme.theme_id, theme.price)
-	var plate: Control
-	if theme.theme_id == "brew_pub_joe":
-		plate = BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, sample, theme)
-	elif theme.theme_id == "one_nation_one_flag":
-		plate = OneNationPrint.new(OneNationPrint.Plate.COVER, sample, theme)
-	else:
-		plate = KarrotsPrint.new(KarrotsPrint.Plate.COVER, sample, theme)
-	plate.position = Vector2.ZERO
-	plate.size = Vector2(vp.size)
-	vp.add_child(plate)
-	add_child(vp)
-	_cover_bake_vps.append(vp)
-	var live_tex: ViewportTexture = vp.get_texture()
-	mat.albedo_texture = live_tex
-	chute_mat.albedo_texture = live_tex
-	_finalize_printed_cover_bake(vp, mat, chute_mat)
+	var bake_size: Vector2i = BrewPubJoePrint.BASE_SIZE if _is_slim_theme(theme.theme_id) else Vector2i(512, 832)
+	var mat_id: int = mat.get_instance_id()
+	var chute_mat_id: int = chute_mat.get_instance_id()
+	var theme_id: String = theme.theme_id
+	Surfaces.enqueue_viewport_bake(
+		self,
+		bake_size,
+		func() -> Control:
+			var sample: TicketData = TicketData.new(1, theme_id, theme.price)
+			if theme_id == "brew_pub_joe":
+				return BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, sample, theme)
+			if theme_id == "one_nation_one_flag":
+				return OneNationPrint.new(OneNationPrint.Plate.COVER, sample, theme)
+			return KarrotsPrint.new(KarrotsPrint.Plate.COVER, sample, theme),
+		func(baked: ImageTexture) -> void:
+			Surfaces.cache_ticket_cover(theme_id, baked)
+			var disp: StandardMaterial3D = instance_from_id(mat_id) as StandardMaterial3D
+			if disp != null:
+				disp.albedo_color = Color(0.95, 0.95, 0.95)
+				disp.albedo_texture = baked
+			var chute: StandardMaterial3D = instance_from_id(chute_mat_id) as StandardMaterial3D
+			if chute != null:
+				chute.albedo_color = Color(0.95, 0.95, 0.95)
+				chute.albedo_texture = baked,
+		0,
+		true,
+		func() -> bool: return Surfaces.is_ticket_art_ready(theme_id)
+	)
 	return mat
-
-
-func _finalize_printed_cover_bake(vp: SubViewport, display_mat: StandardMaterial3D, chute_mat: StandardMaterial3D) -> void:
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	var tex: ViewportTexture = vp.get_texture()
-	if tex != null:
-		var img: Image = tex.get_image()
-		if img != null and not img.is_empty():
-			img.generate_mipmaps()
-			var baked: ImageTexture = ImageTexture.create_from_image(img)
-			display_mat.albedo_texture = baked
-			chute_mat.albedo_texture = baked
-	_cover_bake_vps.erase(vp)
-	vp.queue_free()
 
 
 func _make_stack_edge_material(theme: TicketThemeData) -> StandardMaterial3D:
@@ -1468,6 +1454,8 @@ func _hover(cap: MeshInstance3D) -> void:
 	_leave(_hovered)
 	_leave_chute()
 	_hovered = cap
+	if cap.name == &"BillSlotRim":
+		EventBus.machine_hint_changed.emit("点击投钞 · 默认 $10")
 	var hover_glow: float = float(_cap_hover_glow.get(cap, 1.12))
 	_tween_cap_glow(cap, hover_glow, 0.11)
 	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND)
@@ -1475,6 +1463,8 @@ func _hover(cap: MeshInstance3D) -> void:
 
 func _leave(cap: MeshInstance3D) -> void:
 	if cap != null and cap == _hovered:
+		if cap.name == &"BillSlotRim":
+			EventBus.machine_hint_changed.emit("")
 		var base_glow: float = float(_cap_base_glow.get(cap, 0.56))
 		_tween_cap_glow(cap, base_glow, 0.14)
 		_hovered = null
@@ -1498,6 +1488,7 @@ func set_module_active(active: bool) -> void:
 	else:
 		_at_machine = GameState.current_station == "machine"
 		_sync_machine_upgrades()
+		_reconcile_chute_count()
 		_sync_chute_pickup()
 		_refresh_affordable()
 
@@ -1554,7 +1545,15 @@ func _press_chute(_camera: Node, event: InputEvent, _point: Vector3, _normal: Ve
 	_collect_chute_tickets()
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		Surfaces.cancel_bakes_for_owner(self)
+		Geometry.prepare_for_deletion(self)
+
+
 func _exit_tree() -> void:
+	if is_queued_for_deletion():
+		Surfaces.cancel_bakes_for_owner(self)
 	if _magnet_fx_time > 0:
 		_stop_magnet()
 	if _hovered != null or _chute_hovered:
@@ -1603,11 +1602,23 @@ func _change_station(station: String) -> void:
 		_reset_readers()
 		_leave(_hovered)
 		_leave_chute()
-	elif not _dispensing and not _stack.is_empty() and GameState.unopened_tickets.is_empty():
-		_clear_stack_immediately()
-		_chute_count = 0
+	elif not _dispensing:
+		_reconcile_chute_count()
 		_sync_chute_pickup()
 		_refresh_affordable()
+
+
+func _reconcile_chute_count() -> void:
+	# 桌面按先进先出取票。已点击取走的批次即使未撕，也不应重新出现在槽内。
+	_chute_count = mini(_chute_count, GameState.unopened_tickets.size())
+	var excess: int = _stack.size() - _chute_count
+	if excess <= 0:
+		return
+	for i: int in range(excess):
+		var sheet: Node3D = _stack.pop_front()
+		sheet.queue_free()
+	for i: int in range(_stack.size()):
+		_stack[i].position.y = 0.217 + float(i) * 0.0035
 
 
 func _select(index: int, play_sfx: bool = false) -> void:
@@ -1742,6 +1753,7 @@ func _on_force_reload_column_requested(column_index: int) -> void:
 	if not GameState.has_upgrade(Catalog.ID_DEAL_SCANNER):
 		return
 	if not GameState.pay_force_reload(Catalog.FORCE_RELOAD_COST):
+		EventBus.sfx_requested.emit("insufficient_funds", 0.95)
 		_status.text = "现金不足"
 		EventBus.toast_requested.emit("现金不足，强制换新盒需要 $%d" % Catalog.FORCE_RELOAD_COST, "normal")
 		return
@@ -2018,6 +2030,7 @@ func _insert(amount: int) -> void:
 	if _dispensing:
 		return
 	if not GameState.insert_bill(amount):
+		EventBus.sfx_requested.emit("insufficient_funds", 1.0)
 		_status.text = "现金不足"
 		EventBus.toast_requested.emit("现金不足，无法投入 $%d" % amount, "normal")
 		return
@@ -2136,8 +2149,10 @@ func _buy(all_credit: bool) -> void:
 func _buy_batch(batch_count: int) -> void:
 	if not _module_active or not _at_machine or _dispensing:
 		return
+	EventBus.sfx_requested.emit("buy_click", randf_range(0.97, 1.03))
 	var affordable: int = _affordable_count()
 	if affordable == 0:
+		EventBus.sfx_requested.emit("insufficient_funds", 1.05)
 		_status.text = "余额不足"
 		EventBus.toast_requested.emit("请先投钞或选择较低单价的票", "normal")
 		return

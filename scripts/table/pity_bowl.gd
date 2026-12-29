@@ -128,8 +128,6 @@ func _update_glow(ready: bool) -> void:
 		_glow_ring_mat.emission_energy_multiplier = 1.65 + wave * 1.15 + hover_boost + _flash_boost
 		_inner_disc_mat.emission = pulse_color
 		_inner_disc_mat.emission_energy_multiplier = 0.42 + wave * 0.36 + hover_boost * 0.25 + _flash_boost * 0.35
-		_bowl_light.light_color = pulse_color
-		_bowl_light.light_energy = 0.68 + wave * 0.48 + hover_boost * 0.35 + _flash_boost * 0.65
 		if _ready_halo != null:
 			_ready_halo.visible = true
 			var halo_scale: float = 1.00 + wave * 0.22 + (0.10 if _hovered else 0.0)
@@ -144,13 +142,10 @@ func _update_glow(ready: bool) -> void:
 		_glow_ring_mat.emission_energy_multiplier = (0.24 + progress * 0.68) + hover_boost + _flash_boost
 		_inner_disc_mat.emission = ring_color
 		_inner_disc_mat.emission_energy_multiplier = (0.05 + progress * 0.20) + hover_boost * 0.18 + _flash_boost * 0.25
-		_bowl_light.light_color = ring_color
-		_bowl_light.light_energy = (0.0 if _trash_count <= 0 else (0.12 + progress * 0.24)) + hover_boost * 0.22 + _flash_boost * 0.5
 		if _ready_halo != null:
 			_ready_halo.visible = _flash_boost > 0.05
 		if _status_label != null:
 			_status_label.position = LABEL_BASE_POS
-	_bowl_light.visible = _bowl_light.light_energy > 0.005
 
 
 func is_ready_to_claim() -> bool:
@@ -339,8 +334,6 @@ func _refresh_visuals() -> void:
 		_glow_ring_mat.emission_energy_multiplier = 1.65 + hover_boost + _flash_boost
 		_inner_disc_mat.emission = COLOR_READY_EMERALD
 		_inner_disc_mat.emission_energy_multiplier = 0.42 + hover_boost * 0.25 + _flash_boost * 0.35
-		_bowl_light.light_color = COLOR_READY_EMERALD
-		_bowl_light.light_energy = 0.72 + hover_boost * 0.35 + _flash_boost * 0.65
 		if _ready_halo != null:
 			_ready_halo.visible = true
 	else:
@@ -350,11 +343,8 @@ func _refresh_visuals() -> void:
 		_glow_ring_mat.emission_energy_multiplier = (0.24 + progress * 0.52) + hover_boost + _flash_boost
 		_inner_disc_mat.emission = ring_color
 		_inner_disc_mat.emission_energy_multiplier = (0.05 + progress * 0.14) + hover_boost * 0.18 + _flash_boost * 0.25
-		_bowl_light.light_color = ring_color
-		_bowl_light.light_energy = (0.0 if _trash_count <= 0 else (0.12 + progress * 0.18)) + hover_boost * 0.22 + _flash_boost * 0.5
 		if _ready_halo != null:
 			_ready_halo.visible = false
-	_bowl_light.visible = _bowl_light.light_energy > 0.005
 
 
 func _build_bowl_visuals() -> void:
@@ -572,6 +562,7 @@ func _play_claim_fx(_payout: int, batches: int) -> void:
 	_stop_claim()
 	_claim_pairs = clampi(1 + batches + _upgrade_level, 2, _fountain.get_child_count() >> 1)
 	_claim_remaining = 0.75
+	_bowl_light.visible = true
 	_sample_claim(0)
 
 
@@ -606,6 +597,8 @@ func _sample_claim(p: float) -> void:
 	_upgrade_ring_lv1.rotation.y = TAU * spin
 	_upgrade_ring_lv2.rotation.y = -TAU * spin
 	_flash_boost = 1.9 * (smoothstep(0.09, 0.39, p) - smoothstep(0.51, 1, p))
+	_bowl_light.light_color = COLOR_READY_GOLD.lerp(COLOR_READY_EMERALD, p)
+	_bowl_light.light_energy = 0.16 * (1.0 - p) + _flash_boost * 0.5
 	_status_label.visible = false
 	for i: int in range(_bowl_coins.size()):
 		var coin: MeshInstance3D = _bowl_coins[i]
@@ -617,6 +610,8 @@ func _sample_claim(p: float) -> void:
 
 func _stop_claim() -> void:
 	_claim_remaining = 0
+	_bowl_light.visible = false
+	_bowl_light.light_energy = 0.0
 	_claim_pairs = 0
 	_sample_fountain(0)
 	_flash_boost = 0

@@ -8,6 +8,7 @@ extends SceneTree
 ## Run with: godot --headless --path . --script res://scripts/core/test_stage_2b_modules.gd
 
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
+const EventBusScript = preload("res://scripts/autoload/event_bus.gd")
 
 var _ran: bool = false
 
@@ -132,11 +133,12 @@ func _test_game_state_mixed_vouchers_and_guards() -> void:
 	assert((gs.get("pending_vouchers") as Array).size() == 3, "3 种凭证应统一进入 pending_vouchers")
 	assert(int(gs.call("get_pending_win_total")) == 200, "混堆待兑现总额应为 $200")
 
-	# 统一 cash_out_all 结算全部凭证并叠加 VIP +15% ($200 + $30 = $230)
+	# 统一 cash_out_all 结算全部凭证并按当前 VIP 比例返利。
+	var expected: int = 200 + ceili(200.0 * Catalog.VIP_CASHOUT_BONUS_RATE)
 	var cash_before: int = int(gs.get("cash"))
 	var cashed: int = int(gs.call("cash_out_all"))
-	assert(cashed == 230, "混堆 VIP 兑现应实收 $230，实际 $%d" % cashed)
-	assert(int(gs.get("cash")) == cash_before + 230)
+	assert(cashed == expected, "混堆 VIP 兑现应实收 $%d，实际 $%d" % [expected, cashed])
+	assert(int(gs.get("cash")) == cash_before + expected)
 	assert((gs.get("pending_vouchers") as Array).is_empty())
 	assert((gs.get("pending_win_tickets") as Array).is_empty())
 
@@ -323,7 +325,7 @@ func _test_main_scene_three_bay_round_trip_no_leaks() -> void:
 
 func _test_license_rack_and_removed_legacy_ui() -> void:
 	var gs: Node = root.get_node_or_null("GameState")
-	var eb: Node = root.get_node_or_null("EventBus")
+	var eb: EventBusScript = root.get_node_or_null("EventBus") as EventBusScript
 	assert(gs != null and eb != null)
 	gs.call("reset_game", 1000)
 
@@ -405,12 +407,12 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 	var open_license_btn: Control = hud.find_child("OpenLicenseRackButton", true, false) as Control
 	assert(license_bar != null and close_license_btn != null and open_license_btn == null, "HUD 缺少执照架底部详情卡或开关按钮")
 
-	eb.emit_signal("station_changed", "cashout")
+	eb.station_changed.emit("cashout")
 	_finish_transitions(main_inst)
 	assert(not bool(rack.call("is_rack_open")) and not bool(gs.get("is_license_rack_open")))
 	assert(not license_bar.visible and not close_license_btn.visible)
 
-	eb.emit_signal("license_rack_toggle_requested", true)
+	eb.license_rack_toggle_requested.emit(true)
 	_finish_transitions(main_inst)
 	assert(bool(rack.call("is_rack_open")), "请求进入执照架后 rack 应处于打开态")
 	assert(bool(gs.get("is_license_rack_open")), "GameState.is_license_rack_open 应同步为 true")
@@ -445,7 +447,7 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_PULL_TAB)
 
 	# 退出执照架回 cashout，再打开后切至 machine 校验互斥自动退出
-	eb.emit_signal("license_rack_toggle_requested", false)
+	eb.license_rack_toggle_requested.emit(false)
 	_finish_transitions(main_inst)
 	assert(not bool(rack.call("is_rack_open")) and not bool(gs.get("is_license_rack_open")))
 	assert(str(gs.get("current_station")) == "cashout")
@@ -454,7 +456,7 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 	rack.call("open_rack")
 	_finish_transitions(main_inst)
 	assert(bool(rack.call("is_rack_open")))
-	eb.emit_signal("station_changed", "machine")
+	eb.station_changed.emit("machine")
 	_finish_transitions(main_inst)
 	assert(not bool(rack.call("is_rack_open")) and not bool(gs.get("is_license_rack_open")), "切换其他工位时执照架应自动退出")
 
@@ -473,7 +475,7 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 
 func _test_cross_mode_pity_bowl_trash_pile_sync() -> void:
 	var gs: Node = root.get_node_or_null("GameState")
-	var eb: Node = root.get_node_or_null("EventBus")
+	var eb: EventBusScript = root.get_node_or_null("EventBus") as EventBusScript
 	assert(gs != null and eb != null)
 	gs.call("reset_game", 1000)
 	assert(bool(gs.call("unlock_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
@@ -505,7 +507,7 @@ func _test_cross_mode_pity_bowl_trash_pile_sync() -> void:
 
 	# 场景 1：撕撕乐模式累计 40 张废票（含部分静态合批与部分活跃刚体）→ 切至老虎机领取保底碗 → 切回撕撕乐验证清空同步
 	for i: int in range(40):
-		eb.emit_signal("ticket_finished", _make_opened_ticket(9000 + i, 0))
+		eb.ticket_finished.emit(_make_opened_ticket(9000 + i, 0))
 	var entries_40: Array = trash_pile.get("_entries") as Array
 	var active_40: Array = trash_pile.get("_active_entries") as Array
 	for i: int in range(20):
@@ -537,7 +539,7 @@ func _test_cross_mode_pity_bowl_trash_pile_sync() -> void:
 
 	# 场景 2：撕撕乐模式累计 45 张废票 → 切至老虎机领取 40 张保底（余 5）→ 切回撕撕乐验证余数精准对齐
 	for i: int in range(45):
-		eb.emit_signal("ticket_finished", _make_opened_ticket(9100 + i, 0))
+		eb.ticket_finished.emit(_make_opened_ticket(9100 + i, 0))
 	var entries_45: Array = trash_pile.get("_entries") as Array
 	var active_45: Array = trash_pile.get("_active_entries") as Array
 	for i: int in range(25):
@@ -559,7 +561,7 @@ func _test_cross_mode_pity_bowl_trash_pile_sync() -> void:
 
 	# 场景 3：撕撕乐模式下正常领取保底，原废票飞入黄铜碗吸入动画不受影响
 	for i: int in range(35):
-		eb.emit_signal("ticket_finished", _make_opened_ticket(9200 + i, 0))
+		eb.ticket_finished.emit(_make_opened_ticket(9200 + i, 0))
 	assert(int(trash_pile.call("get_trash_count")) == 40 and int(gs.get("trash_count")) == 40)
 	var payout_3: int = int(pity_bowl.call("try_claim_rebate"))
 	assert(payout_3 > 0 and int(gs.get("trash_count")) == 0 and int(trash_pile.call("get_trash_count")) == 0)

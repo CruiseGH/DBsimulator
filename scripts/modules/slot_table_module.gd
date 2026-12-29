@@ -40,6 +40,7 @@ var _active_bakers: Array[SubViewport] = []
 func _ready() -> void:
 	_init_materials()
 	_build_table_props()
+	_bake_paytable(_pay_mat)
 	_refresh_stats()
 	_sync_stamp()
 
@@ -176,16 +177,14 @@ func _bake_paytable(target_mat: StandardMaterial3D) -> void:
 	if DisplayServer.get_name() == "headless":
 		return
 	var vp: SubViewport = SubViewport.new()
-	vp.size = ReelPrint.PAYTABLE_TEX_SIZE
+	var canvas: Control = ReelPrint.paired_canvas(ReelPrint.create_paytable_canvas(2), ReelPrint.create_paytable_canvas(3))
+	vp.size = Vector2i(canvas.size)
 	vp.transparent_bg = false
 	vp.disable_3d = true
 	vp.gui_disable_input = true
 	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
 	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	var canvas: Control = ReelPrint.create_paytable_canvas(_wild_print)
-	canvas.position = Vector2.ZERO
-	canvas.size = Vector2(ReelPrint.PAYTABLE_TEX_SIZE)
 	vp.add_child(canvas)
 	add_child(vp)
 	_active_bakers.append(vp)
@@ -222,7 +221,7 @@ func _refresh_stats() -> void:
 	var multiplier: int = 3 if GameState.has_upgrade(Catalog.ID_SLOT_WEIGHTED_LEVER) else 2
 	if multiplier != _wild_print:
 		_wild_print = multiplier
-		_bake_paytable(_pay_mat)
+		ReelPrint.select_multiplier(_pay_mat, multiplier)
 	if _stats_label != null:
 		var hit_rate: float = (
 			float(GameState.slot_wins_count) / float(GameState.slot_spins_count) * 100.0

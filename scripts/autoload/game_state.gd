@@ -6,6 +6,8 @@ const Stages = preload("res://scripts/core/stage_progression.gd")
 const DEFAULT_STARTING_CASH: int = 100
 const PITY_TICKETS_REQUIRED: int = 40
 const SLOT_TITO_PHYSICAL_THRESHOLD: int = 20
+const STATION_TARGETS: Array[String] = ["table", "machine", "cashout", "license_rack", "vault_shop"]
+const STATION_BUFFER_SECONDS: float = 0.85
 
 var cash: int = DEFAULT_STARTING_CASH
 var machine_credit: int = 0
@@ -21,6 +23,9 @@ var navigation_cancelled: bool = false
 var _navigation_start: Vector2
 var _navigation_target: String = ""
 var is_station_moving: bool = false
+var is_vault_opening: bool = false
+var _pending_station: String = ""
+var _station_buffer_left: float = 0.0
 var current_station: String = "machine"
 var has_active_ticket: bool = false
 var is_dispensing: bool = false
@@ -76,6 +81,7 @@ var _slot_turbo_crit_roll_override: float = -1.0
 
 
 func _ready() -> void:
+	set_process(false)
 	rng.randomize()
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.vault_shop_toggled.connect(_on_vault_shop_toggled)
@@ -146,12 +152,14 @@ func accept_navigation_click(mouse: InputEventMouseButton, target: String) -> bo
 	return same_target and not navigation_cancelled and mouse.position.distance_to(_navigation_start) <= 8.0
 
 
+func is_navigation_animating() -> bool:
+	return is_station_moving or is_vault_opening or bool(table_state.get("ticket_flying", false))
+
+
 func can_request_station(target: String) -> bool:
-	if target == current_station or target not in ["table", "machine", "cashout", "license_rack", "vault_shop"]:
+	if target == current_station or target not in STATION_TARGETS:
 		return false
-	if is_station_moving or is_mode_switching or is_slot_spinning or is_dispensing:
-		return false
-	if bool(table_state.get("ticket_flying", false)):
+	if is_navigation_animating() or is_mode_switching or is_slot_spinning or is_dispensing:
 		return false
 	if _mode_switch_guard.is_valid() and not bool(_mode_switch_guard.call()):
 		return false
@@ -159,6 +167,15 @@ func can_request_station(target: String) -> bool:
 
 
 func request_station(target: String) -> void:
+	if target not in STATION_TARGETS:
+		return
+	# 只记最后一次意图，重按当前工位可取消。出票、转轮和模式切换不排队。
+	clear_station_buffer()
+	if target == current_station or is_mode_switching or is_slot_spinning or is_dispensing:
+		return
+	if is_navigation_animating():
+		_buffer_station(target)
+		return
 	if not can_request_station(target):
 		return
 	if target == "license_rack":
@@ -169,7 +186,42 @@ func request_station(target: String) -> void:
 		EventBus.station_changed.emit(target)
 
 
+func buffer_station_exit() -> void:
+	if is_navigation_animating() and current_station in ["vault_shop", "license_rack"]:
+		_buffer_station("_exit")
+
+
+func _buffer_station(target: String) -> void:
+	_pending_station = target
+	_station_buffer_left = STATION_BUFFER_SECONDS
+	set_process(true)
+
+
+func clear_station_buffer() -> void:
+	_pending_station = ""
+	set_process(false)
+
+
+func _process(delta: float) -> void:
+	_station_buffer_left -= delta
+	if _station_buffer_left <= 0.0 or is_mode_switching or is_slot_spinning or is_dispensing:
+		clear_station_buffer()
+	elif not is_navigation_animating():
+		var target: String = _pending_station
+		clear_station_buffer()
+		if is_bankrupt():
+			return
+		if target == "_exit":
+			if current_station == "license_rack":
+				EventBus.license_rack_toggle_requested.emit(false)
+			elif current_station == "vault_shop":
+				EventBus.vault_shop_toggle_requested.emit(false)
+		else:
+			request_station(target)
+
+
 func _on_station_changed(station_name: String) -> void:
+	clear_station_buffer()
 	current_station = station_name
 
 
@@ -355,6 +407,7 @@ func register_finished_slot_spin(result: SlotSpinResult) -> void:
 		# 3) 狂热双倍印章
 		if double_stamp_charges > 0:
 			double_stamp_charges -= 1
+			EventBus.sfx_requested.emit("stamp_thud", 1.0)
 			result.payout_multiplier = 2
 			result.recalculate_total_payout()
 			EventBus.upgrade_state_changed.emit(Catalog.ID_DOUBLE_STAMP, double_stamp_charges)
@@ -480,6 +533,7 @@ func register_finished_ticket(ticket: TicketData) -> void:
 
 		if double_stamp_charges > 0:
 			double_stamp_charges -= 1
+			EventBus.sfx_requested.emit("stamp_thud", 1.0)
 			ticket.payout_multiplier = 2
 			ticket.recalculate_total_payout()
 			EventBus.upgrade_state_changed.emit(Catalog.ID_DOUBLE_STAMP, double_stamp_charges)
@@ -1274,6 +1328,8 @@ func is_bankrupt() -> bool:
 
 
 func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
+	clear_station_buffer()
+	is_vault_opening = false
 	cash = maxi(1, starting_cash)
 	machine_credit = 0
 	total_spent = 0

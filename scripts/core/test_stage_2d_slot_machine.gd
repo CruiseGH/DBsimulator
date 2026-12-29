@@ -9,6 +9,7 @@ extends SceneTree
 ## Run with: godot --headless --path . --script res://scripts/core/test_stage_2d_slot_machine.gd
 
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
+const EventBusScript = preload("res://scripts/autoload/event_bus.gd")
 
 var _ran: bool = false
 
@@ -246,10 +247,12 @@ func _test_slot_economy_tito_and_upgrades_integration() -> void:
 	assert(lic != null and bool(gs.call("purchase_game_mode_license", lic.item_id)))
 	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
 
-	# 投钞 $100（带大面额验钞模块 -> 实到 $115）
+	# 投钞 $100，按大面额验钞模块当前配置增加赠额。
 	assert(bool(gs.call("purchase_shop_item", Catalog.ID_HIGH_BILL_MODULE)))
 	assert(bool(gs.call("insert_bill", 100)))
-	assert(int(gs.get("machine_credit")) == 115)
+	assert(int(gs.get("machine_credit")) == 100 + Catalog.HIGH_BILL_BONUS_CREDIT)
+	# 后续四次 $25 和两次 $5 共需 $110，赠额调整后需补投。
+	assert(bool(gs.call("insert_bill", 10)))
 
 	# 购买全部 5 款老虎机专精 + 通用连黑/双倍/VIP
 	assert(bool(gs.call("purchase_shop_item", Catalog.ID_SLOT_TURBO_MOTOR)))
@@ -355,12 +358,12 @@ func _test_slot_economy_tito_and_upgrades_integration() -> void:
 	assert("BOOST x1.5" in (mod.get("_feedback") as Label3D).text)
 	gs.call("set_slot_turbo_crit_roll_override", -1.0)
 
-	# 4) 验证 VIP +15% 兑现所有 TITO 凭条
+	# 4) 验证 VIP 返利兑现所有 TITO 凭条
 	var pending_total: int = int(gs.call("get_pending_win_total"))
 	assert(pending_total >= 100)
 	var expected_vip: int = pending_total + ceili(float(pending_total) * Catalog.VIP_CASHOUT_BONUS_RATE)
 	var cashed: int = int(gs.call("cash_out_all"))
-	assert(cashed == expected_vip, "TITO 凭条兑现应正确叠加 VIP +15%% 返利")
+	assert(cashed == expected_vip, "TITO 凭条兑现应正确叠加 VIP 返利")
 
 	_free_node_tree(mod)
 	gs.call("reset_game", 100)
@@ -368,7 +371,7 @@ func _test_slot_economy_tito_and_upgrades_integration() -> void:
 
 func _test_slot_tito_auto_credit_and_cashout() -> void:
 	var gs: Node = root.get_node_or_null("GameState")
-	var eb: Node = root.get_node_or_null("EventBus")
+	var eb: EventBusScript = root.get_node_or_null("EventBus") as EventBusScript
 	assert(gs != null and eb != null)
 	gs.call("reset_game", 500)
 	assert(int(gs.get("SLOT_TITO_PHYSICAL_THRESHOLD")) == 20, "小额自动折现阈值应为 $20")
@@ -380,7 +383,7 @@ func _test_slot_tito_auto_credit_and_cashout() -> void:
 	var auto_events: Array[Array] = []
 	var auto_cb: Callable = func(amount: int, new_credit: int) -> void:
 		auto_events.append([amount, new_credit])
-	eb.connect("slot_tito_auto_credited", auto_cb)
+	eb.slot_tito_auto_credited.connect(auto_cb)
 
 	var win15: SlotSpinResult = SlotSpinResult.new(1001, 5)
 	win15.base_payout = 15
@@ -416,7 +419,7 @@ func _test_slot_tito_auto_credit_and_cashout() -> void:
 	var v25: PayoutVoucher = (gs.get("pending_vouchers") as Array)[1] as PayoutVoucher
 	assert(v25.payout == 25 and v25.visual_kind == PayoutVoucher.VISUAL_TITO_SLIP)
 	assert(int(gs.get("slot_total_tito_issued")) == 15 + 19 + 20 + 25)
-	eb.disconnect("slot_tito_auto_credited", auto_cb)
+	eb.slot_tito_auto_credited.disconnect(auto_cb)
 
 	# 3) 老虎机模块联动：小额折现音效/VFD/AUTO 不断流、大额 TITO 打印、multiplier_pop 与主动退票
 	gs.call("reset_game", 500)
@@ -433,7 +436,7 @@ func _test_slot_tito_auto_credit_and_cashout() -> void:
 	var sfx_events: Array[String] = []
 	var sfx_cb: Callable = func(sfx_name: String, _pitch: float) -> void:
 		sfx_events.append(sfx_name)
-	eb.connect("sfx_requested", sfx_cb)
+	eb.sfx_requested.connect(sfx_cb)
 
 	# 查找 $5 下注下纯小额（1 ~ 19 且无 WILD）、含 WILD 翻倍、以及 >= $20 的固定停点
 	var small_plain_stops: Array[int] = []
@@ -521,7 +524,7 @@ func _test_slot_tito_auto_credit_and_cashout() -> void:
 	assert(sfx_events.has("tito_print"), "主动退票应保留 TITO 打印仪式音效")
 	assert(int(mod.call("cash_out_tito_credit")) == 0, "额度为 0 时再次退票应安全返回 0")
 
-	eb.disconnect("sfx_requested", sfx_cb)
+	eb.sfx_requested.disconnect(sfx_cb)
 	_free_node_tree(mod)
 	gs.call("reset_game", 100)
 
@@ -610,7 +613,7 @@ func _test_slot_sfx_and_main_scene_hot_switch() -> void:
 
 func _test_phase3_juice_state_machines() -> void:
 	var gs: Node = root.get_node_or_null("GameState")
-	var eb: Node = root.get_node_or_null("EventBus")
+	var eb: EventBusScript = root.get_node_or_null("EventBus") as EventBusScript
 	assert(gs != null and eb != null)
 	gs.call("reset_game", 1000)
 
@@ -628,10 +631,10 @@ func _test_phase3_juice_state_machines() -> void:
 	assert(is_equal_approx(cam.fov, base_fov))
 	cam.call("set_focus_fov_offset", -1.8, 0.0)
 	assert(is_equal_approx(cam.fov, base_fov - 1.8), "听牌 FOV 应微收 -1.8°")
-	eb.emit_signal("station_changed", "table")
+	eb.station_changed.emit("table")
 	_finish_transitions(main_inst)
 	assert(is_equal_approx(cam.fov, base_fov), "切换至桌面工位后相机 FOV 必须强制复位")
-	eb.emit_signal("station_changed", "machine")
+	eb.station_changed.emit("machine")
 	_finish_transitions(main_inst)
 
 	# 2) 赢钱数字滚动与一键跳过状态机验证
@@ -651,7 +654,7 @@ func _test_phase3_juice_state_machines() -> void:
 	var tick_events: Array[String] = []
 	var sfx_cb: Callable = func(sfx_name: String, _pitch: float) -> void:
 		tick_events.append(sfx_name)
-	eb.connect("sfx_requested", sfx_cb)
+	eb.sfx_requested.connect(sfx_cb)
 	mod.set("_last_reel_tick_sfx_sec", -10.0)
 	mod.set("_reel_last_tick_step", [0, 0, 0])
 	mod.set("_near_miss_active", false)
@@ -663,7 +666,7 @@ func _test_phase3_juice_state_machines() -> void:
 	mod.set("_near_miss_active", true)
 	mod.call("_set_reel_angle_and_tick", 2, TAU / 16.0 + 0.05)
 	assert(tick_events.has("slot_near_miss_tick"), "听牌期间第 3 轴跨格应触发 slot_near_miss_tick")
-	eb.disconnect("sfx_requested", sfx_cb)
+	eb.sfx_requested.disconnect(sfx_cb)
 
 	# 手动急停不启动磁钳动画。图形模式下也检查 Tween，避免与真实换奖混淆。
 	assert(bool(gs.call("purchase_shop_item", Catalog.ID_SLOT_MAGNETIC_BRAKE)))
@@ -753,7 +756,7 @@ func _test_slot_button_clarity_and_states() -> void:
 	assert(row_gap > 0.001, "验钞上下行按钮碰撞盒存在重叠，实际间距 %.4f" % row_gap)
 
 	# 3) 校验按钮交互状态切换（常态 / AUTO ON / 急停 STOP / 低额度压暗与悬停一致性）
-	var eb: Node = root.get_node_or_null("EventBus")
+	var eb: EventBusScript = root.get_node_or_null("EventBus") as EventBusScript
 	assert(eb != null)
 	var auto_sub: Label3D = mod.get("_auto_btn_sub_label") as Label3D
 	var spin_lbl: Label3D = mod.get("_spin_btn_main_label") as Label3D
@@ -790,11 +793,11 @@ func _test_slot_button_clarity_and_states() -> void:
 		low_credit_toasts.append(msg)
 	var low_sfx_cb: Callable = func(sname: String, _pitch: float) -> void:
 		low_credit_sfx.append(sname)
-	eb.connect("toast_requested", toast_cb)
-	eb.connect("sfx_requested", low_sfx_cb)
+	eb.toast_requested.connect(toast_cb)
+	eb.sfx_requested.connect(low_sfx_cb)
 	mod.call("_trigger_spin_from_button")
-	eb.disconnect("toast_requested", toast_cb)
-	eb.disconnect("sfx_requested", low_sfx_cb)
+	eb.toast_requested.disconnect(toast_cb)
+	eb.sfx_requested.disconnect(low_sfx_cb)
 	assert(low_credit_sfx.has("slot_button_heavy"), "$0 点击 SPIN 应保留按键音效反馈")
 	assert(not low_credit_toasts.is_empty(), "$0 点击 SPIN 应保留机台额度不足提示")
 	assert(is_equal_approx(spin_mat.emission_energy_multiplier, 0.16), "$0 点击 SPIN 后应维持暗态 0.16")

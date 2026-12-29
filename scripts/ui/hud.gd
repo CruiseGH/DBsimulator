@@ -78,7 +78,8 @@ var _cashout_action_btn: Button
 var _cashout_dice_btn: Button
 var _cashout_action_pulse_style: StyleBoxFlat
 
-var _vault_bar: VBoxContainer
+var _machine_hint: Label
+var _vault_bar: HBoxContainer
 var _vault_hover_card: PanelContainer
 var _vault_item_title_label: Label
 var _vault_item_price_label: Label
@@ -152,6 +153,7 @@ func _ready() -> void:
 	EventBus.payout_vouchers_cashed.connect(_on_winning_tickets_cashed)
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.machine_dispensing_changed.connect(_on_machine_dispensing_changed)
+	EventBus.machine_hint_changed.connect(_on_machine_hint_changed)
 	EventBus.active_ticket_changed.connect(_on_active_ticket_changed)
 	EventBus.table_state_changed.connect(_on_table_state_changed)
 	EventBus.trash_count_changed.connect(_on_trash_count_changed)
@@ -197,6 +199,8 @@ func _input(event: InputEvent) -> void:
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	var switching: bool = GameState.is_station_moving or GameState.is_mode_switching
 	if switching and mouse != null and mouse.button_index == MOUSE_BUTTON_LEFT and mouse.pressed:
+		if GameState.is_vault_opening:
+			EventBus.sfx_requested.emit("button_click", 0.82)
 		get_viewport().set_input_as_handled()
 		return
 	var key: InputEventKey = event as InputEventKey
@@ -222,8 +226,15 @@ func _input(event: InputEvent) -> void:
 	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and key.keycode in [KEY_1, KEY_KP_1, KEY_2, KEY_KP_2, KEY_3, KEY_KP_3, KEY_B, KEY_L, KEY_TAB, KEY_ESCAPE]:
 		get_viewport().set_input_as_handled()
 		return
-	if (_bankrupt_root != null and _bankrupt_root.visible) or switching:
+	if (_bankrupt_root != null and _bankrupt_root.visible) or GameState.is_mode_switching:
 		if key.keycode in [KEY_1, KEY_KP_1, KEY_2, KEY_KP_2, KEY_3, KEY_KP_3, KEY_SPACE, KEY_E, KEY_G, KEY_B, KEY_L, KEY_R, KEY_TAB, KEY_ESCAPE]:
+			get_viewport().set_input_as_handled()
+	elif GameState.is_station_moving and key.keycode in [KEY_SPACE, KEY_E, KEY_G, KEY_R, KEY_TAB]:
+		# 工位键继续交给原有处理器，由 GameState 缓冲。操作键仍受转场保护。
+		get_viewport().set_input_as_handled()
+	elif GameState.is_station_moving and _current_station == "license_rack" and key.keycode in [KEY_L, KEY_ESCAPE]:
+		if not key.echo and key.get_modifiers_mask() == 0:
+			GameState.buffer_station_exit()
 			get_viewport().set_input_as_handled()
 
 
@@ -643,6 +654,12 @@ func _build_bottom_action_area() -> void:
 	center_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bottom_margin.add_child(center_holder)
 
+	_machine_hint = _make_label("", 16, COLOR_AMBER_BRIGHT, true)
+	_machine_hint.add_theme_color_override("font_outline_color", Color.BLACK)
+	_machine_hint.add_theme_constant_override("outline_size", 5)
+	_machine_hint.hide()
+	center_holder.add_child(_machine_hint)
+
 	_build_table_bottom_bar(center_holder)
 	_build_cashout_bottom_bar(center_holder)
 	_build_vault_bottom_bar(center_holder)
@@ -702,6 +719,7 @@ func _build_table_bottom_bar(parent: CenterContainer) -> void:
 	_table_controls_panel.add_child(hbox)
 
 	_quick_tear_btn = _make_action_button("快撕 [Space]", Vector2(126.0, 36.0), 14)
+	_quick_tear_btn.tooltip_text = "按住 Shift+Space 连撕 / 双击快撕"
 	_apply_button_theme(_quick_tear_btn, Color(0.26, 0.07, 0.34, 0.94), COLOR_AMBER, COLOR_AMBER_BRIGHT)
 	_quick_tear_btn.pressed.connect(func() -> void:
 		_play_button_click()
@@ -710,6 +728,7 @@ func _build_table_bottom_bar(parent: CenterContainer) -> void:
 	hbox.add_child(_quick_tear_btn)
 
 	_auto_tear_btn = _make_action_button("连撕 [Auto]", Vector2(112.0, 36.0), 14)
+	_auto_tear_btn.tooltip_text = _quick_tear_btn.tooltip_text
 	_auto_tear_btn.pressed.connect(func() -> void:
 		_play_button_click()
 		EventBus.auto_tear_toggle_requested.emit()
@@ -766,7 +785,7 @@ func _build_cashout_bottom_bar(parent: CenterContainer) -> void:
 	hbox.add_child(_cashout_dice_btn)
 
 func _build_vault_bottom_bar(parent: CenterContainer) -> void:
-	_vault_bar = VBoxContainer.new()
+	_vault_bar = HBoxContainer.new()
 	_vault_bar.name = "VaultShopActionBar"
 	_vault_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_vault_bar.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -777,7 +796,7 @@ func _build_vault_bottom_bar(parent: CenterContainer) -> void:
 	_vault_hover_card = PanelContainer.new()
 	_vault_hover_card.name = "VaultHoverCard"
 	_vault_hover_card.custom_minimum_size = Vector2(816.0, 0.0)
-	_vault_hover_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_vault_hover_card.mouse_filter = Control.MOUSE_FILTER_STOP
 	_vault_hover_card.add_theme_stylebox_override("panel", _make_panel_style(
 		Color(0.075, 0.032, 0.115, 0.94),
 		COLOR_AMBER,
@@ -812,7 +831,12 @@ func _build_vault_bottom_bar(parent: CenterContainer) -> void:
 	_vault_item_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	card_vb.add_child(_vault_item_desc_label)
 
-	_close_vault_btn = _make_action_button("关闭保险柜门 [B / Esc]", Vector2(200.0, 36.0), 14)
+	var actions: VBoxContainer = VBoxContainer.new()
+	actions.alignment = BoxContainer.ALIGNMENT_CENTER
+	actions.add_theme_constant_override("separation", 6)
+	_vault_bar.add_child(actions)
+
+	_close_vault_btn = _make_action_button("关闭保险柜 [B / Esc]", Vector2(200.0, 36.0), 14)
 	_apply_button_theme(_close_vault_btn, Color(0.22, 0.06, 0.28, 0.96), COLOR_MAGENTA, COLOR_AMBER_BRIGHT)
 	_close_vault_btn.pressed.connect(func() -> void:
 		if GameState.navigation_cancelled:
@@ -820,8 +844,6 @@ func _build_vault_bottom_bar(parent: CenterContainer) -> void:
 		_play_button_click()
 		EventBus.vault_shop_toggle_requested.emit(false)
 	)
-	_close_vault_btn.visible = false
-	_corner_actions.add_child(_close_vault_btn)
 
 	_refresh_vault_btn = _make_action_button("刷新货架 ($%d) [R]" % Catalog.SHOP_REFRESH_BASE_COST, Vector2(200.0, 36.0), 14)
 	_refresh_vault_btn.name = "VaultRefreshButton"
@@ -830,8 +852,8 @@ func _build_vault_bottom_bar(parent: CenterContainer) -> void:
 		_play_button_click()
 		EventBus.vault_shop_refresh_requested.emit()
 	)
-	_refresh_vault_btn.visible = false
-	_corner_actions.add_child(_refresh_vault_btn)
+	actions.add_child(_refresh_vault_btn)
+	actions.add_child(_close_vault_btn)
 
 
 func _build_license_bottom_bar(parent: CenterContainer) -> void:
@@ -1028,7 +1050,15 @@ func _on_winning_tickets_cashed(_total_amount: int, _ticket_count: int) -> void:
 	_schedule_bankruptcy_check()
 
 
+func _on_machine_hint_changed(hint: String) -> void:
+	_machine_hint.text = hint
+	_machine_hint.visible = _current_station == "machine" and not hint.is_empty()
+
+
 func _on_station_changed(station_name: String) -> void:
+	if station_name != _current_station:
+		_machine_hint.hide()
+		EventBus.sfx_requested.emit("station_shift", 1.0)
 	_current_station = station_name
 	_refresh_asset_status()
 	if station_name != "vault_shop":
@@ -1069,6 +1099,7 @@ func _on_active_game_changed(_game_id: String) -> void:
 
 
 func _on_game_mode_changed(_mode_id: String) -> void:
+	_machine_hint.hide()
 	_refresh_table_bar(GameState.table_state)
 	_refresh_license_bar()
 
@@ -1200,6 +1231,7 @@ func _play_button_click() -> void:
 
 
 func _on_game_reset() -> void:
+	_machine_hint.hide()
 	_hide_bankruptcy_modal()
 	if _bankrupt_timer != null:
 		_bankrupt_timer.stop()
@@ -1599,18 +1631,14 @@ func _refresh_vault_bar() -> void:
 		return
 	var at_vault: bool = _current_station == "vault_shop"
 	_vault_bar.visible = at_vault
-	_close_vault_btn.visible = at_vault
-	if _refresh_vault_btn != null:
-		_refresh_vault_btn.visible = at_vault
-		if at_vault:
-			var refresh_cost: int = GameState.get_shop_refresh_cost()
-			var has_candidates: bool = not GameState.get_available_shop_candidates().is_empty()
-			var can_refresh: bool = has_candidates and GameState.cash >= refresh_cost
-			_refresh_vault_btn.text = "刷新货架 ($%d) [R]" % refresh_cost if has_candidates else "货源已满级 [R]"
-			_refresh_vault_btn.disabled = not can_refresh
 	_sync_toast_scale()
 	if not at_vault:
 		return
+
+	var refresh_cost: int = GameState.get_shop_refresh_cost()
+	var has_candidates: bool = not GameState.get_available_shop_candidates().is_empty()
+	_refresh_vault_btn.text = "刷新货架 ($%d) [R]" % refresh_cost if has_candidates else "货源已满级 [R]"
+	_refresh_vault_btn.disabled = not has_candidates or GameState.cash < refresh_cost
 
 	if _hovered_shop_item_id.is_empty():
 		var game_name: String = Catalog.get_game_display_name(GameState.active_game_id)
@@ -1618,7 +1646,7 @@ func _refresh_vault_bar() -> void:
 		_vault_item_title_label.add_theme_color_override("font_color", COLOR_AMBER_BRIGHT)
 		_vault_item_price_label.text = "现金 $%d" % GameState.cash
 		_vault_item_price_label.add_theme_color_override("font_color", COLOR_AMBER)
-		_vault_item_desc_label.text = "上层全馆通用，下层仅限当前项目。悬停看详情，左键购买，按 R 付费刷新。"
+		_vault_item_desc_label.text = "悬停查看详情，左键购买，按 R 付费刷新。点击柜外或柜边返回。"
 		return
 
 	var item: Catalog.ShopItemData = Catalog.get_item(_hovered_shop_item_id)
@@ -1776,6 +1804,7 @@ func _on_bailout_pressed() -> void:
 	_play_button_click()
 	_hide_bankruptcy_modal()
 	GameState.claim_bailout(20)
+	EventBus.sfx_requested.emit("bailout_coins", 1.0)
 	EventBus.toast_requested.emit("洗盘子领到 $20 复活金！", "meme")
 
 

@@ -98,7 +98,8 @@ func _test_game_state_debug_api() -> void:
 			assert(int(gs.call("get_upgrade_level", item.item_id)) >= 10, "消耗品 %s 充能应 >= 10" % item.item_id)
 		else:
 			assert(bool(gs.call("is_shop_item_maxed", item.item_id)), "道具 %s 应已满级" % item.item_id)
-	assert(int(gs.get("pity_tickets_required")) == 20, "回收碗满级后废票门槛应同步降至 20")
+	var max_bowl: Dictionary = Catalog.get_pity_bowl_spec(Catalog.get_item(Catalog.ID_PITY_BOWL_UPGRADE).max_level)
+	assert(int(gs.get("pity_tickets_required")) == int(max_bowl["tickets_required"]), "回收碗门槛应同步至满级配置")
 	assert(int(gs.call("debug_max_all_upgrades", 10)) == 0, "全部满级且充能充足时再次调用应返回 0")
 
 	# 消耗部分充能后再次调用应补足至 10

@@ -2,7 +2,7 @@ extends RefCounted
 class_name SlotReelPrint
 
 ## 3×3 五线机械滚轮老虎机高清复古霓虹印刷画板生成器：
-## - 滚轮 16 格高清珐琅插画长条画布（384×4608，每格 384×288 精准匹配 r=0.350m 滚筒 1.33:1 物理纵横比，无拉伸变形）
+## - 三根滚筒共用 8 格符号图集，每格 448×264。所有画板左半为 2X，右半为 3X。
 ##   优先加载 assets/textures/slot_machine/*.png 透明底精绘图标（对标撕撕乐印刷工艺），缺图时自动回退至矢量绘制
 ## - 顶部 Art-Deco 复古霓虹灯箱画布（2048×348，超清粗体英文）
 ## - 下腹复古背光腹板 Belly Glass 画布（2048×368，头奖速览 + 5 线彩色简图）
@@ -10,7 +10,11 @@ class_name SlotReelPrint
 
 const Cfg = preload("res://scripts/core/slot_machine_config.gd")
 
-const REEL_TEX_SIZE: Vector2i = Vector2i(448, 4224)
+const REEL_SYMBOLS: Array[String] = [
+	Cfg.SYM_CHERRY, Cfg.SYM_LEMON, Cfg.SYM_BAR_1, Cfg.SYM_BELL,
+	Cfg.SYM_BAR_3, Cfg.SYM_SEVEN, Cfg.SYM_WILD_2X, Cfg.SYM_DIAMOND,
+]
+const REEL_CELL_SIZE: Vector2i = Vector2i(448, 264)
 const MARQUEE_TEX_SIZE: Vector2i = Vector2i(2048, 348)
 const BELLY_TEX_SIZE: Vector2i = Vector2i(2048, 368)
 const PAYTABLE_TEX_SIZE: Vector2i = Vector2i(1024, 1366)
@@ -40,20 +44,54 @@ static func get_symbol_icon(symbol_id: String) -> Texture2D:
 	return tex
 
 
-static func create_reel_canvas(reel_index: int, wild: int = 2) -> Control:
+static func paired_canvas(normal: Control, upgraded: Control) -> Control:
+	var atlas: Control = Control.new()
+	atlas.size = Vector2(normal.size.x * 2.0, normal.size.y)
+	upgraded.position.x = normal.size.x
+	for panel: Control in [normal, upgraded]:
+		panel.clip_contents = true
+		atlas.add_child(panel)
+	return atlas
+
+
+static func select_multiplier(material: StandardMaterial3D, multiplier: int) -> void:
+	material.uv1_scale = Vector3(0.5, 1.0, 1.0)
+	material.uv1_offset = Vector3(0.5 if multiplier == 3 else 0.0, 0.0, 0.0)
+
+
+static func create_reel_canvas(wild: int) -> Control:
 	var canvas: _ReelStripCanvas = _ReelStripCanvas.new()
-	canvas.strip = Cfg.get_strip(reel_index)
+	canvas.strip = REEL_SYMBOLS
 	canvas.wild = wild
-	canvas.size = Vector2(REEL_TEX_SIZE)
+	canvas.size = Vector2(REEL_CELL_SIZE.x, REEL_CELL_SIZE.y * REEL_SYMBOLS.size())
 	return canvas
 
 
-static func create_reel_fallback_texture(reel_index: int) -> ImageTexture:
-	var strip: Array[String] = Cfg.get_strip(reel_index)
+static func map_drum_to_atlas(drum: MeshInstance3D, reel_index: int) -> void:
+	# SlotCabinetBuilder 输出非索引三角形。用面中心确定停点，避免格线上的共边顶点取错相邻符号。
+	var source: Mesh = drum.mesh
+	var strip: Array = source.surface_get_arrays(0)
+	var uv: PackedVector2Array = strip[Mesh.ARRAY_TEX_UV] as PackedVector2Array
+	var stops: int = Cfg.REEL_STOP_COUNT
+	for first: int in range(0, uv.size(), 3):
+		var center_v: float = (uv[first].y + uv[first + 1].y + uv[first + 2].y) / 3.0
+		var stop: int = floori(center_v * stops)
+		var row: int = REEL_SYMBOLS.find(Cfg.get_symbol_at(reel_index, stop))
+		for i: int in range(first, first + 3):
+			uv[i].y = (row + uv[i].y * stops - stop) / REEL_SYMBOLS.size()
+	strip[Mesh.ARRAY_TEX_UV] = uv
+	var mapped: ArrayMesh = ArrayMesh.new()
+	mapped.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, strip)
+	mapped.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, source.surface_get_arrays(1))
+	drum.mesh = mapped
+
+
+static func create_reel_fallback_texture() -> ImageTexture:
+	var strip: Array[String] = REEL_SYMBOLS
 	var w: int = 32
 	var cell_h: int = 24
 	var h: int = strip.size() * cell_h
-	var img: Image = Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var img: Image = Image.create(w * 2, h, false, Image.FORMAT_RGBA8)
 	img.fill(Color("#0d0a20"))
 	for idx: int in range(strip.size()):
 		var col: Color = _symbol_accent_color(strip[idx])
@@ -61,8 +99,10 @@ static func create_reel_fallback_texture(reel_index: int) -> ImageTexture:
 		for y: int in range(y0 + 4, y0 + cell_h - 4):
 			for x: int in range(5, w - 5):
 				img.set_pixel(x, y, col)
+				img.set_pixel(x + w, y, col)
 		for x: int in range(w):
 			img.set_pixel(x, y0, Color("#241b48"))
+			img.set_pixel(x + w, y0, Color("#241b48"))
 	return ImageTexture.create_from_image(img)
 
 

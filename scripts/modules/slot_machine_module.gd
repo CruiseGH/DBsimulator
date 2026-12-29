@@ -34,6 +34,17 @@ const REEL_OVERSHOOT_DEGS: Array[float] = [6.6, 7.2, 7.8]
 const CRIMSON_NEON: Color = Color("#ff2e63")
 const AMBER_NEON: Color = Color("#ff9f1c")
 const WARM_BULB: Color = Color("#ffe5ad")
+const CONTROL_HINTS: Dictionary = {
+	&"BillSlotRim": "INSERT BILL · 点击投钞，默认 $10",
+	&"TitoSlotRim": "TITO CASHOUT · 退票结算，将全部机台额度退回现金",
+	&"BetCycleBtnCap": "BET · 切换总注额，LINE 为每条线的注额",
+	&"BetMaxBtnCap": "MAX BET · 按当前最高注额立即开转",
+	&"AutoSpinBtnCap": "AUTO SPIN · 开关自动连转，遇大奖暂停",
+	&"SpinBtnCap": "SPIN / STOP · 开转或急停 [Space]",
+	&"SpeedSwitchCap": "FAST / 1:1 · 切换高速和原速，高速可缩短 40% 转动时间",
+	&"OilValveBtnCap": "OIL ON / OFF · 开关自动用油，触发时消耗 1 次，免费补转第三轴",
+	&"HeatAnnealBtnCap": "HEAT · 热度显示连败次数，退火可在下一转付费三选一",
+}
 const MINT_VFD: Color = Color("#54e8b8")
 const VFD_STATUS_HEIGHT: float = 0.0235
 const GOLD_BRIGHT: Color = Color("#f2cc55")
@@ -106,7 +117,7 @@ var _reel_drums: Array[MeshInstance3D] = []
 var _wild_print: int = 0
 var _marquee_print: StandardMaterial3D
 var _belly_print: StandardMaterial3D
-var _reel_mats: Array[StandardMaterial3D] = []
+var _reel_print: StandardMaterial3D
 var _lever_pivot: Node3D
 var _lever_knob: MeshInstance3D
 var _lever_area: Area3D
@@ -119,6 +130,7 @@ var _candle_crimson_lens: MeshInstance3D
 var _candle_amber_halo: MeshInstance3D
 var _candle_crimson_halo: MeshInstance3D
 var _candle_light: OmniLight3D
+var _bay_light: OmniLight3D
 var _hopper_light: OmniLight3D
 var _hopper_coin_particles: CPUParticles3D
 var _cabinet_fx_time: float = 0.0
@@ -362,6 +374,7 @@ func advance_build_step() -> bool:
 		6:
 			_apply_reel_angles_immediate([10, 9, 7])
 			_select_bet(_selected_bet, false)
+			_bake_print_atlases()
 			_sync_upgrades()
 			_refresh_displays()
 			if not _signals_connected:
@@ -374,6 +387,7 @@ func advance_build_step() -> bool:
 				EventBus.stage_progressed.connect(_on_stage_progressed)
 				EventBus.game_reset.connect(_on_game_reset)
 			_at_machine = GameState.current_station == "machine"
+			_sync_machine_lights()
 			_build_complete = true
 			_build_stage = 7
 			if defer_staged_build and not is_mode_active:
@@ -410,6 +424,7 @@ func _on_mode_activated() -> void:
 	if not _build_complete:
 		finish_build_now()
 	_at_machine = GameState.current_station == "machine"
+	_sync_machine_lights()
 	_sync_upgrades()
 	_refresh_bet_unlock_visuals()
 	_refresh_displays()
@@ -424,6 +439,7 @@ func _on_mode_deactivated() -> void:
 	_reset_magnetic_brake_fx()
 	_reset_high_bill_fx()
 	_at_machine = false
+	_sync_machine_lights()
 	_auto_spin = false
 	_clear_tito_slips()
 	_finish_win_countup()
@@ -578,7 +594,7 @@ func cash_out_tito_credit() -> int:
 	var amount: int = GameState.cash_out_slot_credit()
 	if amount <= 0:
 		EventBus.sfx_requested.emit("button_click", 0.84)
-		_set_status("NO CREDIT TO CASHOUT")
+		_set_status("CASHOUT · 无可退额度")
 		EventBus.toast_requested.emit("当前机台无可用额度可退票", "normal")
 		_refresh_displays()
 		_sync_slot_state()
@@ -588,7 +604,7 @@ func cash_out_tito_credit() -> int:
 	_spawn_tito_eject_animation(amount, amount >= 100)
 	EventBus.sfx_requested.emit("tito_print", randf_range(0.97, 1.04))
 	EventBus.sfx_requested.emit("cash_register", randf_range(0.98, 1.04))
-	_set_status("TITO CASHOUT +$%d" % amount)
+	_set_status("TITO 退票 +$%d" % amount)
 	EventBus.toast_requested.emit("TITO 退票结算 $%d，已退回现金" % amount, "win")
 	_refresh_displays()
 	_sync_slot_state()
@@ -608,6 +624,7 @@ func _begin_spin() -> SlotSpinResult:
 		_auto_spin = false
 		_refresh_auto_button_visual()
 		var low_credit: bool = GameState.machine_credit < _selected_bet
+		EventBus.sfx_requested.emit("insufficient_funds", 1.0)
 		_set_status("LOW CREDIT" if low_credit else "退火现金不足")
 		EventBus.toast_requested.emit("机台额度不足" if low_credit else "退火需要 $%d 现金，再按可取消" % Catalog.SLOT_HEAT_ANNEAL_COST, "normal")
 		return null
@@ -938,6 +955,7 @@ func _trigger_spin_from_button() -> void:
 		return
 	if GameState.machine_credit < _selected_bet:
 		EventBus.sfx_requested.emit("slot_button_heavy", 0.78)
+		EventBus.sfx_requested.emit("insufficient_funds", 1.0)
 		_set_status("LOW CREDIT • INSERT BILL")
 		EventBus.toast_requested.emit("机台额度不足 $%d，请先在右侧验钞口投钞" % _selected_bet, "normal")
 		return
@@ -1403,7 +1421,7 @@ func _on_lever_input_event(
 	if _big_win_pause:
 		_big_win_pause = false
 	if GameState.machine_credit < _selected_bet:
-		EventBus.sfx_requested.emit("button_click", 0.84)
+		EventBus.sfx_requested.emit("insufficient_funds", 1.0)
 		_set_status("LOW CREDIT • INSERT BILL")
 		EventBus.toast_requested.emit("机台额度不足 $%d，请先投钞" % _selected_bet, "normal")
 		return
@@ -1743,6 +1761,7 @@ func _mount_procedural_rig() -> void:
 		_candle_crimson_halo = _halo(_candle_root, Vector3(0.0, 0.077, 0.034), Vector2(0.135, 0.090), CRIMSON_NEON)
 		_candle_crimson_halo.material_override.albedo_color.a = 0.08
 		_candle_light = OmniLight3D.new()
+		_candle_light.visible = false
 		_candle_light.name = "TopperCandleLight"
 		_candle_light.position = Vector3(0.0, 0.068, 0.085)
 		_candle_light.light_color = AMBER_NEON
@@ -1753,28 +1772,26 @@ func _mount_procedural_rig() -> void:
 
 	var built_drums: Array = built["reel_drums"] as Array
 	_reel_drums.clear()
-	_reel_mats.clear()
+	_reel_print = StandardMaterial3D.new()
+	var fallback: ImageTexture = ReelPrint.create_reel_fallback_texture()
+	_reel_print.albedo_color = Color(0.98, 0.98, 1.0)
+	_reel_print.albedo_texture = fallback
+	_reel_print.roughness = 0.58
+	_reel_print.metallic = 0.02
+	_reel_print.metallic_specular = 0.14
+	_reel_print.emission_enabled = true
+	_reel_print.emission = Color.WHITE
+	_reel_print.emission_texture = fallback
+	_reel_print.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+	_reel_print.emission_energy_multiplier = 0.46
+	_reel_print.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	for i: int in range(SlotMachineConfig.REEL_COUNT):
 		var drum: MeshInstance3D = built_drums[i] as MeshInstance3D if i < built_drums.size() else null
 		_reel_drums.append(drum)
-		var rmat: StandardMaterial3D = StandardMaterial3D.new()
-		var fallback: ImageTexture = ReelPrint.create_reel_fallback_texture(i)
-		rmat.albedo_color = Color(0.98, 0.98, 1.0)
-		rmat.albedo_texture = fallback
-		rmat.roughness = 0.58
-		rmat.metallic = 0.02
-		rmat.metallic_specular = 0.14
-		rmat.emission_enabled = true
-		rmat.emission = Color.WHITE
-		rmat.emission_texture = fallback
-		rmat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
-		rmat.emission_energy_multiplier = 0.46
-		rmat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-		_reel_mats.append(rmat)
 		if drum != null:
-			drum.set_surface_override_material(0, rmat)
-			if drum.mesh != null and drum.mesh.get_surface_count() > 1:
-				drum.set_surface_override_material(1, _bezel_metal_mat)
+			ReelPrint.map_drum_to_atlas(drum, i)
+			drum.set_surface_override_material(0, _reel_print)
+			drum.set_surface_override_material(1, _bezel_metal_mat)
 
 
 func _build_neon_and_marquee() -> void:
@@ -1832,14 +1849,15 @@ func _build_neon_and_marquee() -> void:
 
 func _build_reel_window_overlays() -> void:
 	# 1) 柔和偏上方的滚轮腔腹面补光（均匀打亮三列曲面滚轮而不产生中部灰白高光带）
-	var bay_light: OmniLight3D = OmniLight3D.new()
-	bay_light.name = "ReelBayLight_Center"
-	bay_light.position = Vector3(0.0, REEL_CENTER_Y + 0.055, 0.68)
-	bay_light.light_color = Color("#f6f2ea")
-	bay_light.light_energy = 0.24
-	bay_light.omni_range = 1.25
-	bay_light.shadow_enabled = false
-	add_child(bay_light)
+	_bay_light = OmniLight3D.new()
+	_bay_light.visible = false
+	_bay_light.name = "ReelBayLight_Center"
+	_bay_light.position = Vector3(0.0, REEL_CENTER_Y + 0.055, 0.68)
+	_bay_light.light_color = Color("#f6f2ea")
+	_bay_light.light_energy = 0.24
+	_bay_light.omni_range = 1.25
+	_bay_light.shadow_enabled = false
+	add_child(_bay_light)
 
 	# 2) 三列静止贴合圆柱曲面的深腔卷入暗影罩（滚轮在其背后平滑转动，上下边缘自然卷入暗槽变暗）
 	var drum_r: float = CabinetBuilder.REEL_RADIUS
@@ -2092,7 +2110,7 @@ func _build_mid_waist_instrument_belt() -> void:
 	_cap_base_emission[_tito_slot_rim] = AMBER_NEON
 	_cap_base_glow[_tito_slot_rim] = 1.15
 	_cap_hover_glow[_tito_slot_rim] = 1.85
-	_tito_cashout_label = _label(self, Vector3(tx, BELT_CENTER_Y - 0.058, 0.462), ">> CASHOUT", 0.0195, GOLD_BRIGHT)
+	_tito_cashout_label = _label(self, Vector3(tx, BELT_CENTER_Y - 0.058, 0.462), "CASHOUT 退票", 0.0195, GOLD_BRIGHT)
 	_cap_caption_labels[_tito_slot_rim] = [[_tito_cashout_label, GOLD_BRIGHT]]
 	_attach_pickable_area(
 		self,
@@ -2536,7 +2554,7 @@ func _build_upgrade_attachments_part1() -> void:
 	# 金属支架与弯曲钢导管接入机箱左侧
 	_box(_heat_sensor_root, Vector3(0.145, 0.132, -0.016), Vector3(0.056, 0.155, 0.074), _steel_mat, 0.005)
 	_box(_heat_sensor_root, Vector3(0.168, 0.132, -0.016), Vector3(0.014, 0.185, 0.092), _brass_mat, 0.003)
-	_heat_sensor_label = _mono_label(_heat_sensor_root, Vector3(0.0, 0.212, 0.079), "COLD 0", 0.027, TEXT_WHITE)
+	_heat_sensor_label = _mono_label(_heat_sensor_root, Vector3(0.0, 0.212, 0.079), "COLD 冷 0", 0.027, TEXT_WHITE)
 	_heat_caption = _attachment_button(_heat_sensor_root, "HeatAnnealBtn", Vector3(0.0, 0.067, 0.072), _anneal_caption(), _activate_heat_anneal, 0.194)
 	_fit_heat_caption()
 	_heat_anneal_btn_cap = _heat_caption.get_parent() as MeshInstance3D
@@ -2699,6 +2717,7 @@ func _toggle_speed() -> void:
 	if not GameState.has_upgrade(Catalog.ID_SLOT_TURBO_MOTOR):
 		return
 	_fast = not _fast
+	EventBus.sfx_requested.emit("turbo_switch", 1.08 if _fast else 0.92)
 	_refresh_devices()
 	_sync_slot_state()
 	EventBus.toast_requested.emit("下转高速，用时少 40%" if _fast else "下转恢复原速", "normal")
@@ -2708,6 +2727,7 @@ func _toggle_oil() -> void:
 	if GameState.slot_lucky_oil_charges <= 0 or _oil_respin:
 		return
 	_oil_auto = not _oil_auto
+	EventBus.sfx_requested.emit("oil_valve", 1.05 if _oil_auto else 0.90)
 	_refresh_devices()
 	_sync_slot_state()
 	EventBus.toast_requested.emit("已开阀，符合条件时自动用 1 次油，免费补转第三轴" if _oil_auto else "已关阀，保留润滑油", "normal")
@@ -2738,13 +2758,13 @@ func _refresh_devices() -> void:
 		_heat_sensor_label.text = "三选一加抽"
 		_heat_sensor_label.modulate = Color("#ff8ea1")
 	elif streak >= 5:
-		_heat_sensor_label.text = "HOT %d" % streak
+		_heat_sensor_label.text = "HOT 热 %d" % streak
 		_heat_sensor_label.modulate = Color("#ff7659")
 	elif streak >= 3:
-		_heat_sensor_label.text = "WARM %d" % streak
+		_heat_sensor_label.text = "WARM 温 %d" % streak
 		_heat_sensor_label.modulate = Color("#ffd166")
 	else:
-		_heat_sensor_label.text = "COLD %d" % streak
+		_heat_sensor_label.text = "COLD 冷 %d" % streak
 		_heat_sensor_label.modulate = Color("#8ef0ff")
 	for i: int in range(_bands.size()):
 		var h: float = 54.0 if i < streak else 12.0
@@ -2824,7 +2844,7 @@ func _insert_bill(amount: int) -> void:
 		_set_status("BILL +$%d • CREDIT $%d" % [amount + GameState.last_bill_bonus_credit, GameState.machine_credit])
 		_refresh_displays()
 	else:
-		EventBus.sfx_requested.emit("button_click", 0.82)
+		EventBus.sfx_requested.emit("insufficient_funds", 1.0)
 		_set_status("NOT ENOUGH CASH ($%d)" % amount)
 		EventBus.toast_requested.emit("手头现金不足 $%d" % amount, "normal")
 
@@ -2922,9 +2942,11 @@ func _activate_heat_anneal() -> bool:
 	if _is_spinning or not GameState.has_upgrade(Catalog.ID_SLOT_HEAT_SENSOR):
 		return false
 	if not _heat_anneal_armed and GameState.cash < Catalog.SLOT_HEAT_ANNEAL_COST:
+		EventBus.sfx_requested.emit("insufficient_funds", 0.95)
 		EventBus.toast_requested.emit("三选一加抽（退火）需要 $%d 现金，机台额度不可代付" % Catalog.SLOT_HEAT_ANNEAL_COST, "normal")
 		return false
 	_heat_anneal_armed = not _heat_anneal_armed
+	EventBus.sfx_requested.emit("anneal_switch", 1.06 if _heat_anneal_armed else 0.91)
 	_set_status("退火已开启 • 下转三选一" if _heat_anneal_armed else "READY")
 	var hint: String = "已取消退火，未扣费"
 	if _heat_anneal_armed:
@@ -2956,15 +2978,20 @@ func _refresh_auto_button_visual() -> void:
 		_auto_btn_sub_label.modulate = Color("#c8ffec") if _auto_spin else Color("#d2e8ff")
 
 
+func _bake_print_atlases() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	_bake_canvas_to_material(ReelPrint.paired_canvas(ReelPrint.create_reel_canvas(2), ReelPrint.create_reel_canvas(3)), _reel_print, true)
+	_bake_canvas_to_material(ReelPrint.paired_canvas(ReelPrint.create_marquee_canvas(2), ReelPrint.create_marquee_canvas(3)), _marquee_print, false)
+	_bake_canvas_to_material(ReelPrint.paired_canvas(ReelPrint.create_belly_glass_canvas(2), ReelPrint.create_belly_glass_canvas(3)), _belly_print, false)
+
+
 func _sync_wild_print(multiplier: int) -> void:
 	if multiplier == _wild_print:
 		return
 	_wild_print = multiplier
-	_clear_queued_bakes()
-	for i: int in range(_reel_mats.size()):
-		_bake_canvas_to_material(ReelPrint.create_reel_canvas(i, multiplier), ReelPrint.REEL_TEX_SIZE, _reel_mats[i], true)
-	_bake_canvas_to_material(ReelPrint.create_marquee_canvas(multiplier), ReelPrint.MARQUEE_TEX_SIZE, _marquee_print, false)
-	_bake_canvas_to_material(ReelPrint.create_belly_glass_canvas(multiplier), ReelPrint.BELLY_TEX_SIZE, _belly_print, false)
+	for material: StandardMaterial3D in [_reel_print, _marquee_print, _belly_print]:
+		ReelPrint.select_multiplier(material, multiplier)
 
 
 func _update_high_bill_fx(phase: float) -> void:
@@ -3465,7 +3492,9 @@ func _set_near_miss_visual(active: bool) -> void:
 	if _near_miss_frame != null:
 		_near_miss_frame.visible = active
 	if _near_miss_light != null:
-		_near_miss_light.visible = active
+		if active:
+			_hopper_light.visible = false
+		_near_miss_light.visible = active and _at_machine and is_mode_active
 
 	# 听牌时前两列轻度半透明压暗聚焦第 3 列 + 相机 FOV 轻度微收
 	var is_headless: bool = DisplayServer.get_name() == "headless"
@@ -3615,10 +3644,20 @@ func _on_machine_credit_changed(_credit: int) -> void:
 	_refresh_displays()
 
 
+func _sync_machine_lights() -> void:
+	var focused: bool = _at_machine and is_mode_active
+	_bay_light.visible = focused
+	if _candle_light != null:
+		_candle_light.visible = focused
+	_near_miss_light.visible = focused and _near_miss_active
+	_hopper_light.visible = focused and not _near_miss_active and _hopper_light.light_energy > 0.005
+
+
 func _on_station_changed(station_name: String) -> void:
 	if not is_mode_active or not _build_complete:
 		return
 	_at_machine = station_name == "machine"
+	_sync_machine_lights()
 	if not _at_machine:
 		_auto_spin = false
 		_reset_handle()
@@ -3808,7 +3847,7 @@ func _update_cabinet_lighting_matrix(delta: float) -> void:
 		_marquee_wash_mat.emission_energy_multiplier = wash_e
 	if _hopper_light != null:
 		_hopper_light.light_energy = hopper_light_e
-		_hopper_light.visible = _hopper_light.light_energy > 0.005
+		_hopper_light.visible = _at_machine and not _near_miss_light.visible and hopper_light_e > 0.005
 	if _hopper_strip_mat != null:
 		_hopper_strip_mat.emission_energy_multiplier = hopper_strip_e
 
@@ -4154,6 +4193,7 @@ func _set_hovered_cap(cap: MeshInstance3D) -> void:
 		return
 	_clear_hover()
 	_hovered_cap = cap
+	EventBus.machine_hint_changed.emit(str(CONTROL_HINTS.get(cap.name, "")))
 	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND)
 	if bool(_cap_dimmed.get(cap, false)):
 		_kill_cap_glow_tween(cap)
@@ -4165,6 +4205,7 @@ func _clear_hover() -> void:
 	if _hovered_cap != null and is_instance_valid(_hovered_cap):
 		var prev_cap: MeshInstance3D = _hovered_cap
 		_hovered_cap = null
+		EventBus.machine_hint_changed.emit("")
 		if bool(_cap_disabled.get(prev_cap, false)) or bool(_cap_dimmed.get(prev_cap, false)):
 			_kill_cap_glow_tween(prev_cap)
 		else:
@@ -4226,21 +4267,12 @@ func _animate_button_press(cap: MeshInstance3D) -> void:
 
 func _bake_canvas_to_material(
 	canvas: Control,
-	tex_size: Vector2i,
 	target_mat: StandardMaterial3D,
 	also_set_emission: bool
 ) -> void:
-	if DisplayServer.get_name() == "headless":
-		if canvas != null:
-			canvas.free()
-		return
-	if target_mat == null:
-		if canvas != null:
-			canvas.free()
-		return
 	_bake_queue.append({
 		"canvas": canvas,
-		"size": tex_size,
+		"size": Vector2i(canvas.size),
 		"material_id": target_mat.get_instance_id(),
 		"also_set_emission": also_set_emission,
 	})

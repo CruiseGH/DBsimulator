@@ -11,8 +11,8 @@ const Catalog = preload("res://scripts/core/shop_catalog.gd")
 
 const SHELF_TOP_Y: float = 0.032
 const SHELF_USABLE_HALF_W: float = 0.615
-const PLAQUE_BASE_W: float = 0.250
-const PLAQUE_BASE_H: float = 0.310
+const PLAQUE_BASE_W: float = 0.272
+const PLAQUE_BASE_H: float = 0.332
 const PLAQUE_TILT_RAD: float = -deg_to_rad(8.0)
 const PLAQUE_HOVER_TILT_RAD: float = -deg_to_rad(3.5)
 const PLAQUE_Z: float = 0.018
@@ -278,6 +278,8 @@ func _on_game_reset() -> void:
 
 func _sync_interaction_states() -> void:
 	var at_rack: bool = GameState.current_station == "license_rack" and _is_open
+	_light_left.visible = at_rack
+	_light_right.visible = at_rack
 
 	for slot: Dictionary in _plaques:
 		var area: Area3D = slot.get("area") as Area3D
@@ -365,7 +367,7 @@ func interact_plaque(index: int) -> bool:
 	)
 	var cost: int = lic.get_price_for_level(0) if lic != null else cfg.unlock_price
 	if cost <= 0 or GameState.cash < cost:
-		EventBus.sfx_requested.emit("button_click", 0.82)
+		EventBus.sfx_requested.emit("insufficient_funds", 1.0)
 		EventBus.toast_requested.emit("现金不足！解锁「%s」执照需要 $%d" % [cfg.display_name, cost], "normal")
 		_play_plaque_feedback(index, &"reject")
 		return false
@@ -506,10 +508,10 @@ func _refresh_plaque(index: int) -> void:
 		neon_mat.emission = COLOR_AMBER if affordable else COLOR_LOCKED_NEON
 		neon_mat.emission_energy_multiplier = 0.78 if is_hovered else (0.36 if affordable else 0.14)
 
-	_fit_caption(title_lbl, 0.030, 0.172)
-	_fit_caption(tier_lbl, 0.023, 0.146)
-	_fit_caption(status_lbl, 0.019, 0.168)
-	_fit_caption(tag_lbl, 0.0115, 0.150)
+	_fit_caption(title_lbl, 0.041, 0.184)
+	_fit_caption(tier_lbl, 0.032, 0.184)
+	_fit_caption(status_lbl, 0.027, 0.200)
+	_fit_caption(tag_lbl, 0.0155, 0.175)
 
 
 #region Procedural 3D Builders
@@ -527,41 +529,41 @@ func _build_rack_dressing() -> void:
 	# 2) 典藏匾额式顶牌（多层倒角胡桃木/黄铜画框 + 双侧装饰吊耳 + 双盏画廊暖光射灯罩）
 	_header_root = Node3D.new()
 	_header_root.name = "RackHeaderSign"
-	_header_root.position = Vector3(0.0, 0.436, -0.148)
+	_header_root.position = Vector3(0.0, 0.448, -0.148)
 	add_child(_header_root)
 
 	# 后置挂墙钢制支耳与黄铜壁板（直连砖墙前表面 z = -0.196，悬空稳固不漂浮）
-	for sx: float in [-0.34, 0.34]:
-		_box(_header_root, Vector3(sx, 0.0, -0.026), Vector3(0.032, 0.052, 0.044), _dark_steel_mat, 0.003)
-		_box(_header_root, Vector3(sx, 0.0, -0.046), Vector3(0.048, 0.068, 0.008), _brass_mat, 0.002)
+	for sx: float in [-0.36, 0.36]:
+		_box(_header_root, Vector3(sx, 0.0, -0.026), Vector3(0.032, 0.060, 0.044), _dark_steel_mat, 0.003)
+		_box(_header_root, Vector3(sx, 0.0, -0.046), Vector3(0.048, 0.076, 0.008), _brass_mat, 0.002)
 
 	# 多层倒角胡桃木外匾 + 黄铜阶梯内框 + 深色丝绒铭底
-	_box(_header_root, Vector3(0.0, 0.0, -0.003), Vector3(0.900, 0.078, 0.018), _walnut_mat, 0.005)
+	_box(_header_root, Vector3(0.0, 0.0, -0.003), Vector3(0.960, 0.092, 0.018), _walnut_mat, 0.005)
 	_mesh(
 		_header_root,
 		Vector3(0.0, 0.0, 0.008),
-		_geo.beveled_frame(Vector2(0.888, 0.070), Vector2(0.824, 0.044), 0.012, 0.005),
+		_geo.beveled_frame(Vector2(0.946, 0.084), Vector2(0.884, 0.060), 0.012, 0.005),
 		_brass_mat
 	)
-	_box(_header_root, Vector3(0.0, 0.0, 0.006), Vector3(0.832, 0.048, 0.008), _ink_mat, 0.002)
-	_box(_header_root, Vector3(0.0, 0.021, 0.011), Vector3(0.810, 0.0024, 0.003), _gold_mat, 0.0)
-	_box(_header_root, Vector3(0.0, -0.021, 0.011), Vector3(0.810, 0.0028, 0.003), _header_accent_mat, 0.001)
+	_box(_header_root, Vector3(0.0, 0.0, 0.006), Vector3(0.892, 0.064, 0.008), _ink_mat, 0.002)
+	_box(_header_root, Vector3(0.0, 0.0285, 0.011), Vector3(0.870, 0.0024, 0.003), _gold_mat, 0.0)
+	_box(_header_root, Vector3(0.0, -0.0285, 0.011), Vector3(0.870, 0.0028, 0.003), _header_accent_mat, 0.001)
 
 	# 双侧装饰吊耳 + 车削黄铜圆花饰件
 	for sx: int in [-1, 1]:
 		var fx: float = float(sx)
-		_box(_header_root, Vector3(fx * 0.464, 0.0, -0.002), Vector3(0.028, 0.048, 0.014), _brass_mat, 0.004)
-		_box(_header_root, Vector3(fx * 0.476, 0.0, -0.001), Vector3(0.014, 0.032, 0.016), _gold_mat, 0.003)
-		var ros: MeshInstance3D = _mesh(_header_root, Vector3(fx * 0.468, 0.0, 0.007), _geo.dome(0.0075, 0.0045, 14, 4), _gold_mat)
+		_box(_header_root, Vector3(fx * 0.494, 0.0, -0.002), Vector3(0.028, 0.056, 0.014), _brass_mat, 0.004)
+		_box(_header_root, Vector3(fx * 0.506, 0.0, -0.001), Vector3(0.014, 0.036, 0.016), _gold_mat, 0.003)
+		var ros: MeshInstance3D = _mesh(_header_root, Vector3(fx * 0.498, 0.0, 0.007), _geo.dome(0.0075, 0.0045, 14, 4), _gold_mat)
 		ros.rotation.x = PI * 0.5
-		for sy: float in [-0.026, 0.026]:
-			var riv: MeshInstance3D = _mesh(_header_root, Vector3(fx * 0.432, sy, 0.014), _geo.dome(0.0036, 0.0025, 10, 4), _gold_mat)
+		for sy: float in [-0.032, 0.032]:
+			var riv: MeshInstance3D = _mesh(_header_root, Vector3(fx * 0.462, sy, 0.014), _geo.dome(0.0036, 0.0025, 10, 4), _gold_mat)
 			riv.rotation.x = PI * 0.5
 
-	var header_lbl: Label3D = _make_label3d("GAME LICENSES · 项目执照陈列架", 0.024, COLOR_AMBER_BRIGHT)
+	var header_lbl: Label3D = _make_label3d("GAME LICENSES · 项目执照陈列架", 0.038, COLOR_AMBER_BRIGHT)
 	header_lbl.name = "RackHeaderLabel"
 	header_lbl.position = Vector3(0.0, 0.001, 0.0125)
-	_fit_caption(header_lbl, 0.024, 0.76)
+	_fit_caption(header_lbl, 0.038, 0.83)
 	_header_root.add_child(header_lbl)
 
 	# 3) 左右两盏小型画廊暖光射灯罩（直接锚固于顶牌顶部，无需背景板，自然向前微倾照亮执照牌）
@@ -569,7 +571,7 @@ func _build_rack_dressing() -> void:
 		var lamp_x: float = float(sx) * 0.285
 		var lamp: Node3D = Node3D.new()
 		lamp.name = "GalleryPictureLamp_%s" % ("L" if sx < 0 else "R")
-		lamp.position = Vector3(lamp_x, 0.475, -0.150)
+		lamp.position = Vector3(lamp_x, 0.494, -0.150)
 		add_child(lamp)
 		# 顶部黄铜鞍座夹扣（稳坐于 RackHeaderSign 上沿）
 		_box(lamp, Vector3(0.0, 0.004, 0.0), Vector3(0.034, 0.008, 0.024), _brass_mat, 0.002)
@@ -600,6 +602,7 @@ func _build_rack_dressing() -> void:
 
 	# 4) 专属局域画廊补光（平时氛围低亮，特写渐亮且不洗白）
 	_light_left = OmniLight3D.new()
+	_light_left.visible = false
 	_light_left.name = "RackAccentLightLeft"
 	_light_left.position = Vector3(-0.34, 0.44, 0.24)
 	_light_left.light_color = Color("#ffe0a8")
@@ -609,6 +612,7 @@ func _build_rack_dressing() -> void:
 	add_child(_light_left)
 
 	_light_right = OmniLight3D.new()
+	_light_right.visible = false
 	_light_right.name = "RackAccentLightRight"
 	_light_right.position = Vector3(0.34, 0.44, 0.24)
 	_light_right.light_color = Color("#ffe0a8")
@@ -706,7 +710,7 @@ func _build_single_plaque(index: int, cfg: GameModeConfig, slot_x: float, scale_
 	root.add_child(pivot)
 
 	var cy: float = h * 0.5
-	var frame_border: float = 0.0185
+	var frame_border: float = 0.016
 	var inner_w: float = w - frame_border * 2.0
 	var inner_h: float = h - frame_border * 2.0
 
@@ -785,11 +789,11 @@ func _build_single_plaque(index: int, cfg: GameModeConfig, slot_x: float, scale_
 	_box(pivot, Vector3((neon_w - neon_t) * 0.5, cy, 0.0092), Vector3(neon_t, neon_h - neon_t * 2.0, 0.0036), neon_mat, 0.001)
 
 	# 层 5：深色绒布垫衬 + 细金内边线
-	var mat_w: float = groove_w - 0.010
-	var mat_h: float = groove_h - 0.010
+	var mat_w: float = groove_w - 0.008
+	var mat_h: float = groove_h - 0.008
 	_box(pivot, Vector3(0.0, cy, 0.0046), Vector3(mat_w, mat_h, 0.003), _velvet_mat, 0.001)
-	var cert_w: float = mat_w - 0.010
-	var cert_h: float = mat_h - 0.010
+	var cert_w: float = mat_w - 0.008
+	var cert_h: float = mat_h - 0.008
 	_mesh(
 		pivot,
 		Vector3(0.0, cy, 0.0066),
@@ -809,41 +813,40 @@ func _build_single_plaque(index: int, cfg: GameModeConfig, slot_x: float, scale_
 	_bake_certificate_plate(index, cfg, cert_mat)
 
 	# 立体微型火漆封章浮雕（位于证书右中下偏角，拉出真实压印立体感）
-	var seal_pos: Vector3 = Vector3(0.064, 0.112, 0.0072)
-	var wax_rim: MeshInstance3D = _mesh(pivot, seal_pos, _geo.cylinder(0.0115, 0.0022), _wax_red_mat)
+	var seal_pos: Vector3 = Vector3(0.072, 0.114, 0.0072)
+	var wax_rim: MeshInstance3D = _mesh(pivot, seal_pos, _geo.cylinder(0.0120, 0.0022), _wax_red_mat)
 	wax_rim.rotation.x = PI * 0.5
-	var wax_boss: MeshInstance3D = _mesh(pivot, seal_pos + Vector3(0.0, 0.0, 0.0010), _geo.dome(0.0088, 0.0022, 14, 4), _wax_red_mat)
+	var wax_boss: MeshInstance3D = _mesh(pivot, seal_pos + Vector3(0.0, 0.0, 0.0010), _geo.dome(0.0092, 0.0022, 14, 4), _wax_red_mat)
 	wax_boss.rotation.x = PI * 0.5
-	var wax_gold: MeshInstance3D = _mesh(pivot, seal_pos + Vector3(0.0, 0.0, 0.0026), _geo.cylinder(0.0056, 0.0008), _gold_mat)
+	var wax_gold: MeshInstance3D = _mesh(pivot, seal_pos + Vector3(0.0, 0.0, 0.0026), _geo.cylinder(0.0058, 0.0008), _gold_mat)
 	wax_gold.rotation.x = PI * 0.5
 
 	# 中部起步注额徽标底板（深色凹嵌压条确保文字高对比锐利）
 	var tier_bg_mat: StandardMaterial3D = _make_mat("241b2e", 0.72, 0.10)
-	_box(pivot, Vector3(0.0, 0.164, 0.0072), Vector3(0.156, 0.040, 0.0024), tier_bg_mat, 0.0015)
-	_box(pivot, Vector3(0.0, 0.184, 0.0082), Vector3(0.158, 0.0020, 0.0016), _gold_mat, 0.0)
-	_box(pivot, Vector3(0.0, 0.144, 0.0082), Vector3(0.158, 0.0020, 0.0016), _gold_mat, 0.0)
+	_box(pivot, Vector3(0.0, 0.170, 0.0072), Vector3(0.196, 0.050, 0.0024), tier_bg_mat, 0.0015)
+	_box(pivot, Vector3(0.0, 0.195, 0.0082), Vector3(0.198, 0.0020, 0.0016), _gold_mat, 0.0)
+	_box(pivot, Vector3(0.0, 0.145, 0.0082), Vector3(0.198, 0.0020, 0.0016), _gold_mat, 0.0)
 
 	# 底部状态/价格铭条底板
 	var status_bg_mat: StandardMaterial3D = _make_mat("10242a", 0.76, 0.08)
-	_box(pivot, Vector3(0.0, 0.065, 0.0074), Vector3(0.168, 0.039, 0.0024), status_bg_mat, 0.0015)
-	_box(pivot, Vector3(0.0, 0.085, 0.0084), Vector3(0.170, 0.0020, 0.0016), _brass_mat, 0.0)
+	_box(pivot, Vector3(0.0, 0.062, 0.0074), Vector3(0.212, 0.048, 0.0024), status_bg_mat, 0.0015)
+	_box(pivot, Vector3(0.0, 0.086, 0.0084), Vector3(0.214, 0.0020, 0.0016), _brass_mat, 0.0)
 
-	# 3D 证书动态文字排版（严格保持锐利清晰、高对比、零重叠）
-	var tag_lbl: Label3D = _make_label3d("LICENSE #%02d" % (index + 1), 0.0115, Color("#4a2d12"), true)
-	tag_lbl.outline_modulate = Color("#efe2c2")
-	tag_lbl.position = Vector3(0.0, 0.256, 0.0088)
+	# 3D 证书动态文字排版（MSDF 锐利渲染、高对比、精确居中零重叠）
+	var tag_lbl: Label3D = _make_label3d("LICENSE #%02d" % (index + 1), 0.0155, Color("#4a2d12"), true)
+	tag_lbl.position = Vector3(0.0, 0.280, 0.0088)
 	pivot.add_child(tag_lbl)
 
-	var title_lbl: Label3D = _make_label3d(cfg.display_name, 0.030, COLOR_AMBER_BRIGHT)
-	title_lbl.position = Vector3(0.0, 0.217, 0.0094)
+	var title_lbl: Label3D = _make_label3d(cfg.display_name, 0.041, COLOR_AMBER_BRIGHT)
+	title_lbl.position = Vector3(0.0, 0.229, 0.0094)
 	pivot.add_child(title_lbl)
 
-	var tier_lbl: Label3D = _make_label3d(cfg.stake_tier_label, 0.023, COLOR_AMBER_BRIGHT)
-	tier_lbl.position = Vector3(0.0, 0.164, 0.0096)
+	var tier_lbl: Label3D = _make_label3d(cfg.stake_tier_label, 0.032, COLOR_AMBER_BRIGHT)
+	tier_lbl.position = Vector3(0.0, 0.170, 0.0096)
 	pivot.add_child(tier_lbl)
 
-	var status_lbl: Label3D = _make_label3d("", 0.019, COLOR_MINT)
-	status_lbl.position = Vector3(0.0, 0.065, 0.0098)
+	var status_lbl: Label3D = _make_label3d("", 0.027, COLOR_MINT)
+	status_lbl.position = Vector3(0.0, 0.062, 0.0098)
 	pivot.add_child(status_lbl)
 
 	# 层 7：装裱透明护镜玻璃（带细腻斜向反光纹，拉出真实装裱层次）
@@ -950,13 +953,21 @@ func _init_resources() -> void:
 	])
 	_font = SystemFont.new()
 	_font.font_names = font_names
-	_font.font_weight = 800
-	_font.generate_mipmaps = true
+	_font.font_weight = 700
+	_font.multichannel_signed_distance_field = true
+	_font.msdf_pixel_range = 16
+	_font.msdf_size = 64
+	_font.hinting = TextServer.HINTING_NONE
+	_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
 
 	_mono_font = SystemFont.new()
 	_mono_font.font_names = PackedStringArray(["Consolas", "Bahnschrift", "Segoe UI", "Arial"])
-	_mono_font.font_weight = 800
-	_mono_font.generate_mipmaps = true
+	_mono_font.font_weight = 700
+	_mono_font.multichannel_signed_distance_field = true
+	_mono_font.msdf_pixel_range = 16
+	_mono_font.msdf_size = 64
+	_mono_font.hinting = TextServer.HINTING_NONE
+	_mono_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
 
 	# 温润沉稳的深胡桃木（低高光、强木纹）
 	_walnut_mat = _make_mat("3e2115", 0.62, 0.03)
@@ -990,8 +1001,8 @@ func _init_resources() -> void:
 	_lock_veil_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 
 	_glass_sheen_mat = StandardMaterial3D.new()
-	_glass_sheen_mat.albedo_texture = _surfaces.acrylic_sheen(Vector2i(192, 256), 0.15, 0.11)
-	_glass_sheen_mat.albedo_color = Color(0.95, 0.96, 1.0, 0.85)
+	_glass_sheen_mat.albedo_texture = _surfaces.acrylic_sheen(Vector2i(192, 256), 0.06, 0.045)
+	_glass_sheen_mat.albedo_color = Color(0.96, 0.98, 1.0, 0.36)
 	_glass_sheen_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_glass_sheen_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_glass_sheen_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
@@ -1013,45 +1024,25 @@ func _create_cert_fallback_texture() -> ImageTexture:
 
 
 func _bake_certificate_plate(index: int, cfg: GameModeConfig, target_mat: StandardMaterial3D) -> void:
-	if DisplayServer.get_name() == "headless":
+	if DisplayServer.get_name() == "headless" or target_mat == null:
 		return
-	var plate: Control = _LicenseCertPlate.new(index, cfg, _mono_font)
-	var vp: SubViewport = SubViewport.new()
-	vp.size = Vector2i(512, 672)
-	vp.transparent_bg = false
-	vp.disable_3d = true
-	vp.gui_disable_input = true
-	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
-	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	plate.position = Vector2.ZERO
-	plate.size = Vector2(vp.size)
-	vp.add_child(plate)
-	add_child(vp)
-	_bake_vps.append(vp)
-	_finalize_cert_bake(vp, target_mat.get_instance_id())
-
-
-func _finalize_cert_bake(vp: SubViewport, material_id: int) -> void:
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	# Resolve after drawing so a pending bake cannot retain the material on teardown.
-	var target_mat: StandardMaterial3D = instance_from_id(material_id) as StandardMaterial3D
-	var vtex: ViewportTexture = vp.get_texture()
-	if vtex != null and target_mat != null:
-		var img: Image = vtex.get_image()
-		if img != null and not img.is_empty():
-			img.generate_mipmaps()
-			target_mat.albedo_texture = ImageTexture.create_from_image(img)
-	_bake_vps.erase(vp)
-	vp.queue_free()
+	var material_id: int = target_mat.get_instance_id()
+	var mono_ref: SystemFont = _mono_font
+	Surfaces.enqueue_viewport_bake(
+		self,
+		Vector2i(640, 816),
+		func() -> Control: return _LicenseCertPlate.new(index, cfg, mono_ref),
+		func(baked: ImageTexture) -> void:
+			var mat: StandardMaterial3D = instance_from_id(material_id) as StandardMaterial3D
+			if mat != null:
+				mat.albedo_texture = baked,
+		2,
+		true
+	)
 
 
 func _free_bakers() -> void:
+	Surfaces.cancel_bakes_for_owner(self)
 	for vp: SubViewport in _bake_vps:
 		if is_instance_valid(vp):
 			vp.queue_free()
@@ -1085,12 +1076,13 @@ func _fit_caption(label: Label3D, height: float, width: float) -> void:
 func _make_label3d(caption: String, height: float, tint: Color, use_mono: bool = false) -> Label3D:
 	var lbl: Label3D = Label3D.new()
 	lbl.font = _mono_font if use_mono else _font
-	lbl.font_size = 96
+	lbl.font_size = 128
 	lbl.pixel_size = height / float(lbl.font_size)
-	lbl.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	lbl.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
 	lbl.modulate = tint
-	lbl.outline_size = 6 if use_mono else 8
-	lbl.outline_modulate = Color("#08050d")
+	lbl.outline_size = 0
+	lbl.double_sided = false
+	lbl.render_priority = 3
 	lbl.text = caption
 	return lbl
 
@@ -1184,16 +1176,16 @@ class _LicenseCertPlate extends Control:
 					draw_line(Vector2(ox, oy) + dir * 13.5, Vector2(ox, oy) + dir * (13.5 + r_len), gold_line, 1.6, true)
 
 		# 4) 顶部官方徽章与编号抬头区域
-		_draw_top_crest(Vector2(cx, 94.0), gold_line, gold_hi, ink_brown)
-		draw_line(Vector2(76.0, 114.0), Vector2(w - 76.0, 114.0), ink_brown, 1.6)
+		_draw_top_crest(Vector2(cx, 112.0), gold_line, gold_hi, ink_brown)
+		draw_line(Vector2(84.0, 134.0), Vector2(w - 84.0, 134.0), ink_brown, 1.8)
 
-		# 5) 标题深色典藏丝绒匾带（精确居中对齐 3D title_lbl y = 0.217 -> py = 165）
-		var title_rect: Rect2 = Rect2(56.0, 124.0, w - 112.0, 84.0)
+		# 5) 标题深色典藏丝绒匾带（精确居中对齐 3D title_lbl y = 0.229 -> py = 223，留足 5 字标题左右边距）
+		var title_rect: Rect2 = Rect2(30.0, 150.0, w - 60.0, 144.0)
 		draw_rect(title_rect, Color("#1a1420"), true)
-		draw_rect(title_rect, gold_hi, false, 3.0)
-		draw_rect(Rect2(title_rect.position + Vector2(6.0, 6.0), title_rect.size - Vector2(12.0, 12.0)), Color(_accent_col, 0.52), false, 1.5)
+		draw_rect(title_rect, gold_hi, false, 3.2)
+		draw_rect(Rect2(title_rect.position + Vector2(6.0, 6.0), title_rect.size - Vector2(12.0, 12.0)), Color(_accent_col, 0.56), false, 1.8)
 		for side: float in [-1.0, 1.0]:
-			var dx: float = title_rect.position.x + 18.0 if side < 0.0 else title_rect.end.x - 18.0
+			var dx: float = title_rect.position.x + 14.0 if side < 0.0 else title_rect.end.x - 14.0
 			var dy: float = title_rect.position.y + title_rect.size.y * 0.5
 			draw_colored_polygon(PackedVector2Array([
 				Vector2(dx, dy - 7.0), Vector2(dx + 7.0, dy),
@@ -1201,29 +1193,29 @@ class _LicenseCertPlate extends Control:
 			]), gold_hi)
 
 		# 6) 中部证书微印纹路（位于注额徽标上方及下方，营造公文质感）
-		draw_string(_mono_font, Vector2(0.0, 232.0), "STATE GAMING COMMISSION · OFFICIAL PERMIT", HORIZONTAL_ALIGNMENT_CENTER, w, 15, Color("#563b1c"))
-		draw_line(Vector2(74.0, 392.0), Vector2(w - 74.0, 392.0), Color(ink_brown, 0.45), 1.4)
+		draw_string(_mono_font, Vector2(0.0, 310.0), "STATE GAMING COMMISSION · OFFICIAL PERMIT", HORIZONTAL_ALIGNMENT_CENTER, w, 17, Color("#563b1c"))
+		draw_line(Vector2(80.0, 488.0), Vector2(w - 80.0, 488.0), Color(ink_brown, 0.45), 1.6)
 
 		# 7) 底部签名虚线 + 左侧烫金钢印（Gold Emboss Seal） + 右侧火漆印底环（精确同心对齐 3D 浮雕）
-		var sig_y: float = 458.0
-		var sx_pos: float = 154.0
-		while sx_pos < 358.0:
-			draw_line(Vector2(sx_pos, sig_y), Vector2(minf(358.0, sx_pos + 7.0), sig_y), Color("#463018"), 2.0)
-			sx_pos += 12.0
+		var sig_y: float = 564.0
+		var sx_pos: float = 186.0
+		while sx_pos < 454.0:
+			draw_line(Vector2(sx_pos, sig_y), Vector2(minf(454.0, sx_pos + 8.0), sig_y), Color("#463018"), 2.2)
+			sx_pos += 14.0
 		# 手写风授权签字曲线
 		var sig_pts: PackedVector2Array = PackedVector2Array()
 		for st: int in range(38):
 			var t: float = float(st) / 37.0
-			var px: float = lerpf(168.0, 336.0, t) + sin(t * 24.0) * 4.0
-			var py: float = sig_y - 12.0 - sin(t * 17.0) * 10.0 * exp(-pow((t - 0.25) * 3.0, 2.0)) - sin(t * 36.0) * 4.5
+			var px: float = lerpf(202.0, 430.0, t) + sin(t * 24.0) * 4.5
+			var py: float = sig_y - 14.0 - sin(t * 17.0) * 12.0 * exp(-pow((t - 0.25) * 3.0, 2.0)) - sin(t * 36.0) * 5.0
 			sig_pts.append(Vector2(px, py))
-		draw_polyline(sig_pts, Color("#291a0e"), 2.2, true)
-		draw_string(_mono_font, Vector2(0.0, 478.0), "REGISTRAR NO. %04d-GC" % (1040 + _index * 117), HORIZONTAL_ALIGNMENT_CENTER, w, 13, Color("#573c1f"))
+		draw_polyline(sig_pts, Color("#291a0e"), 2.4, true)
+		draw_string(_mono_font, Vector2(0.0, 588.0), "REGISTRAR NO. %04d-GC" % (1040 + _index * 117), HORIZONTAL_ALIGNMENT_CENTER, w, 15, Color("#573c1f"))
 
 		# 左侧烫金钢印（锯齿边缘 + 双金环 + 五角星徽）
-		_draw_gold_emboss_seal(Vector2(82.0, 454.0), 32.0)
-		# 右侧火漆印底托与绸带燕尾（精确对齐 3D 立体红色火漆章 x = 0.064 -> px = 434, y = 0.112 -> py = 454）
-		_draw_wax_ribbon_underlay(Vector2(w - 78.0, 454.0))
+		_draw_gold_emboss_seal(Vector2(108.0, 560.0), 38.0)
+		# 右侧火漆印底托与绸带燕尾（精确对齐 3D 立体红色火漆章 x = 0.072 -> px = 530, y = 0.114 -> py = 560）
+		_draw_wax_ribbon_underlay(Vector2(530.0, 560.0))
 
 		# 8) 四边柔和内暗角（模拟装裱画框深度投影）
 		for v: int in range(10):

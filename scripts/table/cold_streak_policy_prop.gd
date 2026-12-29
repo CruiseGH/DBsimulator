@@ -144,5 +144,5 @@ func _apply_visual_state() -> void:
 	if visible and not showing_claim and count < Catalog.COLD_STREAK_MAX_STACKS:
 		partial = float(GameState.loss_streak % Catalog.COLD_STREAK_STEP) / Catalog.COLD_STREAK_STEP
 	Props.policy_pose(_policy_root, count, phase, _time, true, partial)
-	_claim_light.light_energy = 0.016 + count * 0.004 + 0.08 * sin(PI * phase) if visible else 0.0
-	_claim_light.visible = _claim_light.light_energy > 0.005
+	_claim_light.visible = visible and _claim_fx_time > 0.0
+	_claim_light.light_energy = 0.016 + count * 0.004 + 0.08 * sin(PI * phase) if _claim_light.visible else 0.0
