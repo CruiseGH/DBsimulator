@@ -22,6 +22,7 @@ func activate_mode() -> void:
 	visible = true
 	set_process(true)
 	set_physics_process(true)
+	set_process_input(has_method("_input"))
 	set_process_unhandled_input(true)
 	set_process_unhandled_key_input(true)
 	_restore_descendant_areas_pickable()
@@ -33,10 +34,16 @@ func deactivate_mode() -> void:
 		return
 	is_mode_active = false
 	_on_mode_deactivated()
+	suspend_interaction()
+
+
+## 刚预构建完成但尚未激活的隐藏模块需与休眠态保持同等输入隔离，不执行任何玩法卸载逻辑。
+func suspend_interaction() -> void:
 	_suspend_descendant_areas_pickable(self)
 	visible = false
 	set_process(false)
 	set_physics_process(false)
+	set_process_input(false)
 	set_process_unhandled_input(false)
 	set_process_unhandled_key_input(false)
 

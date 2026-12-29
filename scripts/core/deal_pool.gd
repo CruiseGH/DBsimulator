@@ -29,7 +29,8 @@ func draw_tickets(count: int, advantage_chance: float = 0.0) -> Array[TicketData
 			reset_box()
 			if _tickets.is_empty():
 				break
-		if clamped_adv > 0.0 and _tickets.size() >= 2 and (clamped_adv >= 1.0 or _rng.randf() < clamped_adv):
+		var compared: bool = clamped_adv > 0.0 and _tickets.size() >= 2 and (clamped_adv >= 1.0 or _rng.randf() < clamped_adv)
+		if compared:
 			var top_idx: int = _tickets.size() - 1
 			var peek_idx: int = _rng.randi_range(0, top_idx - 1)
 			if _tickets[peek_idx].total_payout > _tickets[top_idx].total_payout:
@@ -37,6 +38,7 @@ func draw_tickets(count: int, advantage_chance: float = 0.0) -> Array[TicketData
 				_tickets[top_idx] = _tickets[peek_idx]
 				_tickets[peek_idx] = swapped
 		var ticket: TicketData = _tickets.pop_back()
+		ticket.magnet_compared = compared
 		# 按出票顺序编号，避免编号泄露洗牌前的奖级。
 		ticket.ticket_uid = _next_ticket_uid
 		_next_ticket_uid += 1

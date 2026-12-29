@@ -8,6 +8,7 @@ signal flip_changed(showing_front: bool)
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
+const ShopProps = preload("res://scripts/scene/shop_prop_builder.gd")
 const PAPER_SHADER: Shader = preload("res://assets/shaders/ticket_paper.gdshader")
 const TICKET_WIDTH: float = 0.090
 const TICKET_HEIGHT: float = 0.130
@@ -83,6 +84,12 @@ static var _front_cache: Dictionary = {}
 static var _strip_cache: Dictionary = {}
 static var _bold_font: SystemFont
 static var _regular_font: SystemFont
+static var _serial_font: SystemFont
+static var _serial_patch_mesh: QuadMesh
+
+const BACK_POOL_MAX_SIZE: int = 4
+const BACK_POOL_NODE_NAME: StringName = &"_TicketBackViewportPool"
+const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 
 var ticket_data: TicketData
 var theme_data: TicketThemeData
@@ -103,9 +110,19 @@ var _card_size: Vector2 = Vector2(TICKET_WIDTH, TICKET_HEIGHT)
 var _face_tex_size: Vector2i = FACE_TEX_SIZE
 var _strips_root: Node3D
 var _strips: Array[PullTabStrip] = []
+var _patch_tape_node: Node3D
+var _patch_tape_local_xy: Vector2 = Vector2.ZERO
+var _patch_tape_tilt_z: float = -0.075
+var _patch_tape_tween: Tween
 var _flip_tween: Tween
 var _pulse_tween: Tween
 var _active_bakers: Array[SubViewport] = []
+var _pooled_back_slot: Dictionary = {}
+var _front_bake_pending: bool = false
+var _front_serial_root: Node3D
+var _front_serial_patch: MeshInstance3D
+var _front_serial_label: Label3D
+var _front_serial_local_xy: Vector2 = Vector2.ZERO
 var _all_emitted: bool = false
 var _flatness_amount: float = 0.0
 var _shadow_window_count: int = 0
@@ -129,6 +146,12 @@ func _ready() -> void:
 		_build_card_shell()
 
 
+func _exit_tree() -> void:
+	_release_pooled_back_viewport()
+	_clear_active_bakers()
+	Surfaces.cancel_bakes_for_owner(self)
+
+
 func _process(delta: float) -> void:
 	if not _tilt_active or _card_pivot == null:
 		return
@@ -147,8 +170,14 @@ func setup(data: TicketData, theme: TicketThemeData) -> void:
 	_ensure_fonts()
 	if _card_pivot == null:
 		_build_card_shell()
+	_release_pooled_back_viewport()
 	_clear_active_bakers()
+	Surfaces.cancel_bakes_for_owner(self)
 	_clear_strips()
+	_clear_patch_tape()
+	_front_bake_pending = false
+	if _front_serial_root != null:
+		_front_serial_root.visible = false
 
 	ticket_data = data
 	theme_data = theme
@@ -192,6 +221,8 @@ func set_showing_front(front: bool, animate: bool = true) -> void:
 	if is_showing_front == front and (_flip_tween == null or not _flip_tween.is_valid()):
 		return
 	is_showing_front = front
+	if is_showing_front:
+		_ensure_front_face_ready()
 	_reset_pull_feedback(false)
 	set_interactive(_interactive)
 	flip_changed.emit(is_showing_front)
@@ -348,6 +379,10 @@ func set_flatness(amount: float) -> void:
 	for strip: PullTabStrip in _strips:
 		strip.position.z = TICKET_THICKNESS * 0.5 + lerpf(LIP, 0.00004, _flatness_amount)
 		strip.set_paper_shape(bow, _flatness_amount)
+	if _patch_tape_node != null and is_instance_valid(_patch_tape_node) and (_patch_tape_tween == null or not _patch_tape_tween.is_valid()):
+		_patch_tape_node.position.z = _compute_patch_surface_z(_patch_tape_local_xy.y)
+		_patch_tape_node.rotation.x = _compute_patch_surface_slope(_patch_tape_local_xy.y)
+	_update_front_serial_pose()
 	if _shadow_window_count > 0:
 		for i: int in range(_shadow_window_count):
 			var st: Vector4 = _shadow_states[i]
@@ -363,6 +398,20 @@ func prepare_for_pile() -> void:
 		_pulse_tween.kill()
 	if _flip_tween != null:
 		_flip_tween.kill()
+	if _patch_tape_tween != null and _patch_tape_tween.is_valid():
+		_patch_tape_tween.kill()
+		if _patch_tape_node != null and is_instance_valid(_patch_tape_node):
+			_patch_tape_node.position = Vector3(
+				_patch_tape_local_xy.x,
+				_patch_tape_local_xy.y,
+				_compute_patch_surface_z(_patch_tape_local_xy.y)
+			)
+			_patch_tape_node.rotation = Vector3(
+				_compute_patch_surface_slope(_patch_tape_local_xy.y),
+				0.0,
+				_patch_tape_tilt_z
+			)
+			_patch_tape_node.scale = Vector3.ONE
 	_reset_pull_feedback(true)
 	_card_pivot.scale = Vector3.ONE
 	_card_pivot.position = Vector3.ZERO
@@ -383,44 +432,163 @@ func _apply_texture_to_face(mat: ShaderMaterial, tex: Texture2D) -> void:
 func _prepare_front_face() -> void:
 	if theme_data == null:
 		return
-	if _karrots:
-		# Each serial is unique. Never cache a texture by ticket UID.
-		var plate: Control = KarrotsPrint.new(KarrotsPrint.Plate.COVER, ticket_data, theme_data)
-		_bake_canvas_to_material(plate, FACE_TEX_SIZE * KARROTS_BAKE_SCALE, _front_mat, "", {})
-		return
-	if _brew_pub_joe:
-		var plate: Control = BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, ticket_data, theme_data)
-		_bake_canvas_to_material(plate, BrewPubJoePrint.BASE_SIZE * KARROTS_BAKE_SCALE, _front_mat, "", {})
-		return
-	if _one_nation:
-		var plate: Control = OneNationPrint.new(OneNationPrint.Plate.COVER, ticket_data, theme_data)
-		_bake_canvas_to_material(plate, OneNationPrint.BASE_SIZE * KARROTS_BAKE_SCALE, _front_mat, "", {})
-		return
 	var key: String = theme_data.theme_id
+	if not _front_cache.has(key):
+		var shared_cover: Texture2D = Surfaces.get_cached_ticket_cover(key)
+		if shared_cover != null:
+			_front_cache[key] = shared_cover
 	if _front_cache.has(key):
 		_apply_texture_to_face(_front_mat, _front_cache[key] as Texture2D)
+		_front_bake_pending = false
 		return
-	var canvas: _FrontFaceCanvas = _FrontFaceCanvas.new(theme_data, _bold_font, _regular_font)
-	_bake_canvas_to_material(canvas, FACE_TEX_SIZE, _front_mat, key, _front_cache)
+	# Defer front cover baking until the player actually flips the ticket.
+	_front_bake_pending = true
+
+
+func _ensure_front_face_ready() -> void:
+	if theme_data == null:
+		return
+	_update_front_serial_overlay()
+	var key: String = theme_data.theme_id
+	if not _front_cache.has(key):
+		var shared_cover: Texture2D = Surfaces.get_cached_ticket_cover(key)
+		if shared_cover != null:
+			_front_cache[key] = shared_cover
+	if _front_cache.has(key):
+		_apply_texture_to_face(_front_mat, _front_cache[key] as Texture2D)
+		_front_bake_pending = false
+		return
+	if not _front_bake_pending:
+		return
+	_front_bake_pending = false
+	if DisplayServer.get_name() == "headless":
+		return
+	var template_data: TicketData = TicketData.new(1, theme_data.theme_id, theme_data.price)
+	var plate: Control
+	var bake_size: Vector2i = FACE_TEX_SIZE
+	if _karrots:
+		plate = KarrotsPrint.new(KarrotsPrint.Plate.COVER, template_data, theme_data)
+		bake_size = FACE_TEX_SIZE
+	elif _brew_pub_joe:
+		plate = BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, template_data, theme_data)
+		bake_size = BrewPubJoePrint.BASE_SIZE
+	elif _one_nation:
+		plate = OneNationPrint.new(OneNationPrint.Plate.COVER, template_data, theme_data)
+		bake_size = OneNationPrint.BASE_SIZE
+	else:
+		plate = _FrontFaceCanvas.new(theme_data, _bold_font, _regular_font)
+		bake_size = FACE_TEX_SIZE
+	# Reuse a persistent cached SubViewport directly (zero glReadPixels stall on flip).
+	var live_tex: Texture2D = _get_or_create_persistent_plate_texture("cover:" + key, plate, bake_size)
+	_apply_texture_to_face(_front_mat, live_tex)
+
+
+func _update_front_serial_overlay() -> void:
+	if ticket_data == null or theme_data == null or _front_face == null:
+		return
+	if not (_karrots or _brew_pub_joe or _one_nation):
+		if _front_serial_root != null:
+			_front_serial_root.visible = false
+		return
+	var serial_text: String = ""
+	var serial_px: Rect2 = Rect2()
+	var patch_color: Color = Color.WHITE
+	var ink_color: Color = Color("#141218")
+	var uid: int = ticket_data.ticket_uid
+	if _karrots:
+		serial_text = "H%06d" % ((uid + 634018) % 1000000)
+		serial_px = Rect2(252.0, 750.0, 224.0, 44.0)
+		patch_color = KarrotsPrint.YELLOW
+		ink_color = KarrotsPrint.BLACK
+	elif _brew_pub_joe:
+		serial_text = "J%06d" % ((uid + 993193) % 1000000)
+		serial_px = Rect2(134.0, 920.0, 342.0, 56.0)
+		patch_color = BrewPubJoePrint.PAPER_WHITE
+		ink_color = BrewPubJoePrint.INK
+	elif _one_nation:
+		serial_text = "F%06d" % ((uid + 571940) % 1000000)
+		serial_px = Rect2(136.0, 912.0, 330.0, 60.0)
+		patch_color = Color("#dff0fc")
+		ink_color = OneNationPrint.INK
+
+	if _front_serial_root == null:
+		_front_serial_root = Node3D.new()
+		_front_serial_root.name = "FrontSerialOverlay"
+		_front_face.add_child(_front_serial_root)
+
+		if _serial_patch_mesh == null:
+			_serial_patch_mesh = QuadMesh.new()
+			_serial_patch_mesh.size = Vector2.ONE
+		var patch_mat: StandardMaterial3D = StandardMaterial3D.new()
+		patch_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		patch_mat.albedo_color = patch_color
+		_front_serial_patch = MeshInstance3D.new()
+		_front_serial_patch.name = "SerialMaskPatch"
+		_front_serial_patch.mesh = _serial_patch_mesh
+		_front_serial_patch.material_override = patch_mat
+		_front_serial_patch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_front_serial_root.add_child(_front_serial_patch)
+
+		_front_serial_label = Label3D.new()
+		_front_serial_label.name = "SerialText"
+		_front_serial_label.font = _serial_font
+		_front_serial_label.font_size = 48
+		_front_serial_label.outline_size = 0
+		_front_serial_label.shaded = false
+		_front_serial_label.position = Vector3(0.0, 0.0, 0.00018)
+		_front_serial_root.add_child(_front_serial_label)
+
+	var local_xy: Vector2 = _px_center_to_local(serial_px)
+	var local_size: Vector2 = Vector2(
+		(serial_px.size.x / float(_face_tex_size.x)) * _card_size.x,
+		(serial_px.size.y / float(_face_tex_size.y)) * _card_size.y
+	)
+	_front_serial_local_xy = local_xy
+	_front_serial_patch.scale = Vector3(local_size.x, local_size.y, 1.0)
+	var pm: StandardMaterial3D = _front_serial_patch.material_override as StandardMaterial3D
+	if pm != null:
+		pm.albedo_color = patch_color
+	_front_serial_label.text = serial_text
+	_front_serial_label.modulate = ink_color
+	var str_px: float = maxf(1.0, _serial_font.get_string_size(serial_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 48).x)
+	_front_serial_label.pixel_size = minf((local_size.y * 0.78) / 48.0, (local_size.x * 0.90) / str_px)
+	_front_serial_root.visible = true
+	_update_front_serial_pose()
+
+
+func _update_front_serial_pose() -> void:
+	if _front_serial_root == null or not _front_serial_root.visible:
+		return
+	var bow: float = BOW * (1.0 - _flatness_amount)
+	var y_norm: float = _front_serial_local_xy.y / 0.065
+	var z_off: float = -bow * y_norm * y_norm + 0.00032
+	var dz_dy: float = -2.0 * bow * _front_serial_local_xy.y / (0.065 * 0.065)
+	_front_serial_root.position = Vector3(_front_serial_local_xy.x, _front_serial_local_xy.y, z_off)
+	_front_serial_root.rotation = Vector3(-atan(dz_dy), 0.0, 0.0)
 
 
 func _prepare_back_face() -> void:
 	if ticket_data == null or theme_data == null:
 		return
+	if DisplayServer.get_name() == "headless":
+		return
+	var plate: Control
+	var tex_size: Vector2i = FACE_TEX_SIZE
 	if _karrots:
-		var plate: Control = KarrotsPrint.new(KarrotsPrint.Plate.RESULT, ticket_data, theme_data)
-		_bake_canvas_to_material(plate, FACE_TEX_SIZE * KARROTS_BAKE_SCALE, _back_mat, "", {})
-		return
-	if _brew_pub_joe:
-		var plate: Control = BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, ticket_data, theme_data)
-		_bake_canvas_to_material(plate, BrewPubJoePrint.BASE_SIZE * KARROTS_BAKE_SCALE, _back_mat, "", {})
-		return
-	if _one_nation:
-		var plate: Control = OneNationPrint.new(OneNationPrint.Plate.RESULT, ticket_data, theme_data)
-		_bake_canvas_to_material(plate, OneNationPrint.BASE_SIZE * KARROTS_BAKE_SCALE, _back_mat, "", {})
-		return
-	var canvas: _BackFaceCanvas = _BackFaceCanvas.new(ticket_data, theme_data, _bold_font, _regular_font)
-	_bake_canvas_to_material(canvas, FACE_TEX_SIZE, _back_mat, "", {})
+		plate = KarrotsPrint.new(KarrotsPrint.Plate.RESULT, ticket_data, theme_data)
+		tex_size = FACE_TEX_SIZE
+	elif _brew_pub_joe:
+		plate = BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, ticket_data, theme_data)
+		tex_size = BrewPubJoePrint.BASE_SIZE
+	elif _one_nation:
+		plate = OneNationPrint.new(OneNationPrint.Plate.RESULT, ticket_data, theme_data)
+		tex_size = OneNationPrint.BASE_SIZE
+	else:
+		plate = _BackFaceCanvas.new(ticket_data, theme_data, _bold_font, _regular_font)
+		tex_size = FACE_TEX_SIZE
+	# Reuse a persistent SubViewport and bind its ViewportTexture directly (zero glReadPixels / CPU mipmaps).
+	var vp: SubViewport = _acquire_pooled_back_viewport(plate, tex_size)
+	_apply_texture_to_face(_back_mat, vp.get_texture())
 
 
 func _build_strips() -> void:
@@ -432,8 +600,19 @@ func _build_strips() -> void:
 
 	var strip_tex: Texture2D = null
 	var cache_key: String = theme_data.theme_id
-	if _strip_cache.has(cache_key):
-		strip_tex = _strip_cache[cache_key] as Texture2D
+	var pool_host: Node = _get_back_pool_host()
+	if pool_host != self:
+		var static_vps: Dictionary = pool_host.get_meta("static_vps", {}) as Dictionary
+		if static_vps.has("strip:" + cache_key):
+			var svp: SubViewport = static_vps["strip:" + cache_key] as SubViewport
+			if is_instance_valid(svp):
+				strip_tex = svp.get_texture()
+	if strip_tex == null and _strip_cache.has(cache_key):
+		var cached_v: Variant = _strip_cache[cache_key]
+		if cached_v is ImageTexture:
+			strip_tex = cached_v as Texture2D
+		else:
+			_strip_cache.erase(cache_key)
 
 	var is_custom_print: bool = _karrots or _brew_pub_joe or _one_nation
 	var rects: Array[Rect2] = BrewPubJoePrint.get_window_rects() if _brew_pub_joe else get_window_rects(count)
@@ -663,6 +842,9 @@ func _bake_canvas_to_material(
 	cache_key: String,
 	cache_dict: Dictionary
 ) -> void:
+	if DisplayServer.get_name() == "headless":
+		canvas.free()
+		return
 	var vp: SubViewport = _create_baker_viewport(canvas, tex_size)
 	_apply_texture_to_face(target_mat, vp.get_texture())
 	_finalize_viewport_bake(vp, func(baked: ImageTexture) -> void:
@@ -674,25 +856,155 @@ func _bake_canvas_to_material(
 
 
 func _bake_strip_texture(canvas: Control, cache_key: String) -> void:
+	if DisplayServer.get_name() == "headless":
+		canvas.free()
+		return
 	var target_size: Vector2i = STRIP_TEX_SIZE
 	if _karrots:
-		target_size = KarrotsPrint.TAB_SIZE * KARROTS_BAKE_SCALE
+		target_size = KarrotsPrint.TAB_SIZE
 	elif _brew_pub_joe:
-		target_size = BrewPubJoePrint.TAB_SIZE * KARROTS_BAKE_SCALE
+		target_size = BrewPubJoePrint.TAB_SIZE
 	elif _one_nation:
-		target_size = OneNationPrint.TAB_SIZE * KARROTS_BAKE_SCALE
-	var vp: SubViewport = _create_baker_viewport(canvas, target_size)
-	var live_tex: ViewportTexture = vp.get_texture()
+		target_size = OneNationPrint.TAB_SIZE
+	# Keep a single UPDATE_ONCE SubViewport per theme on the pool host (zero glReadPixels / CPU mipmaps).
+	var live_tex: Texture2D = _get_or_create_persistent_plate_texture("strip:" + cache_key, canvas, target_size)
 	for strip: PullTabStrip in _strips:
 		if is_instance_valid(strip):
 			strip.set_front_texture(live_tex)
-	_finalize_viewport_bake(vp, func(baked: ImageTexture) -> void:
-		_strip_cache[cache_key] = baked
-		if is_instance_valid(self):
-			for strip: PullTabStrip in _strips:
-				if is_instance_valid(strip):
-					strip.set_front_texture(baked)
-	)
+
+
+func _get_or_create_persistent_plate_texture(plate_key: String, canvas: Control, tex_size: Vector2i) -> Texture2D:
+	var pool_node: Node = _get_back_pool_host()
+	var static_vps: Dictionary = pool_node.get_meta("static_vps", {}) as Dictionary
+	if static_vps.has(plate_key):
+		var existing_vp: SubViewport = static_vps[plate_key] as SubViewport
+		if is_instance_valid(existing_vp):
+			canvas.free()
+			return existing_vp.get_texture()
+	var vp: SubViewport = SubViewport.new()
+	vp.name = "CachedPlateVP_%s" % plate_key.replace(":", "_")
+	vp.size = tex_size
+	vp.transparent_bg = false
+	vp.disable_3d = true
+	vp.gui_disable_input = true
+	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	canvas.position = Vector2.ZERO
+	canvas.size = Vector2(tex_size)
+	vp.add_child(canvas)
+	pool_node.add_child(vp)
+	if pool_node != self:
+		static_vps[plate_key] = vp
+		pool_node.set_meta("static_vps", static_vps)
+	else:
+		_active_bakers.append(vp)
+	return vp.get_texture()
+
+
+func _get_back_pool_host() -> Node:
+	var host_parent: Node = get_parent()
+	if host_parent == null:
+		return self
+	var pool_node: Node = host_parent.get_node_or_null(NodePath(BACK_POOL_NODE_NAME))
+	if pool_node == null:
+		pool_node = Node.new()
+		pool_node.name = BACK_POOL_NODE_NAME
+		pool_node.set_meta("slots", [])
+		pool_node.set_meta("clock", 0)
+		host_parent.add_child(pool_node)
+	return pool_node
+
+
+func _acquire_pooled_back_viewport(canvas: Control, tex_size: Vector2i) -> SubViewport:
+	_release_pooled_back_viewport()
+	var pool_node: Node = _get_back_pool_host()
+	if pool_node == self:
+		return _create_baker_viewport(canvas, tex_size)
+
+	var slots: Array = pool_node.get_meta("slots", []) as Array
+	var clock: int = int(pool_node.get_meta("clock", 0)) + 1
+	pool_node.set_meta("clock", clock)
+
+	var chosen: Dictionary = {}
+	var free_any: Dictionary = {}
+	var oldest: Dictionary = {}
+	var oldest_tick: int = 2147483647
+
+	for s_v: Variant in slots:
+		var slot: Dictionary = s_v as Dictionary
+		var vp: SubViewport = slot.get("vp") as SubViewport
+		if not is_instance_valid(vp):
+			continue
+		var owner_id: int = int(slot.get("owner_id", 0))
+		var owner_obj: Object = instance_from_id(owner_id) if owner_id != 0 else null
+		var is_free: bool = owner_obj == null or not is_instance_valid(owner_obj)
+		if is_free:
+			slot["owner_id"] = 0
+			if vp.size == tex_size:
+				chosen = slot
+				break
+			if free_any.is_empty():
+				free_any = slot
+		var tick: int = int(slot.get("last_used", 0))
+		if tick < oldest_tick:
+			oldest_tick = tick
+			oldest = slot
+
+	if chosen.is_empty() and not free_any.is_empty():
+		chosen = free_any
+
+	if chosen.is_empty():
+		if slots.size() < BACK_POOL_MAX_SIZE:
+			var new_vp: SubViewport = SubViewport.new()
+			new_vp.name = "BackPoolVP_%d" % slots.size()
+			new_vp.size = tex_size
+			new_vp.transparent_bg = false
+			new_vp.disable_3d = true
+			new_vp.gui_disable_input = true
+			new_vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+			new_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
+			new_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+			pool_node.add_child(new_vp)
+			chosen = {
+				"vp": new_vp,
+				"owner_id": 0,
+				"last_used": 0,
+			}
+			slots.append(chosen)
+			pool_node.set_meta("slots", slots)
+		else:
+			chosen = oldest
+
+	var vp: SubViewport = chosen["vp"] as SubViewport
+	for old_child: Node in vp.get_children():
+		vp.remove_child(old_child)
+		old_child.queue_free()
+	if vp.size != tex_size:
+		vp.size = tex_size
+	canvas.position = Vector2.ZERO
+	canvas.size = Vector2(tex_size)
+	vp.add_child(canvas)
+	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+	chosen["owner_id"] = get_instance_id()
+	chosen["last_used"] = clock
+	_pooled_back_slot = chosen
+	return vp
+
+
+func _release_pooled_back_viewport() -> void:
+	if _pooled_back_slot.is_empty():
+		return
+	if int(_pooled_back_slot.get("owner_id", 0)) == get_instance_id():
+		_pooled_back_slot["owner_id"] = 0
+		var vp: SubViewport = _pooled_back_slot.get("vp") as SubViewport
+		if is_instance_valid(vp):
+			for old_child: Node in vp.get_children():
+				vp.remove_child(old_child)
+				old_child.queue_free()
+	_pooled_back_slot = {}
 
 
 func _create_baker_viewport(canvas: Control, tex_size: Vector2i) -> SubViewport:
@@ -752,6 +1064,144 @@ func _clear_strips() -> void:
 		if is_instance_valid(strip):
 			strip.queue_free()
 	_strips.clear()
+
+
+func _clear_patch_tape() -> void:
+	if _patch_tape_tween != null and _patch_tape_tween.is_valid():
+		_patch_tape_tween.kill()
+	_patch_tape_tween = null
+	if _patch_tape_node != null and is_instance_valid(_patch_tape_node):
+		_patch_tape_node.queue_free()
+	_patch_tape_node = null
+	_patch_tape_local_xy = Vector2.ZERO
+
+
+func has_near_miss_tape_patch() -> bool:
+	return _patch_tape_node != null and is_instance_valid(_patch_tape_node)
+
+
+func _compute_patch_surface_z(local_y: float) -> float:
+	var bow: float = BOW * (1.0 - _flatness_amount)
+	var y_norm: float = local_y / 0.065
+	return TICKET_THICKNESS * 0.5 + LIP + 0.00048 + bow * y_norm * y_norm
+
+
+func _compute_patch_surface_slope(local_y: float) -> float:
+	var bow: float = BOW * (1.0 - _flatness_amount)
+	var dz_dy: float = 2.0 * bow * local_y / (0.065 * 0.065)
+	return -atan(dz_dy)
+
+
+## 定位听牌窗口第 3 格图案（或对应主题右侧错位数字）在 _card_pivot 本地坐标中的精准贴胶带目标。
+func get_near_miss_patch_target() -> Dictionary:
+	var win_idx: int = 0
+	if ticket_data != null:
+		for i: int in range(ticket_data.windows.size()):
+			if bool(ticket_data.windows[i].get("is_near_miss", false)):
+				win_idx = i
+				break
+
+	var target_px: Rect2
+	if _karrots:
+		var w: Rect2 = KarrotsPrint.WINDOW
+		var cx: float = w.position.x + w.size.x * 0.72
+		var cy: float = w.position.y + w.size.y * 0.50
+		target_px = Rect2(cx - 88.0, cy - 64.0, 176.0, 128.0)
+	elif _one_nation:
+		var w: Rect2 = OneNationPrint.WINDOW
+		var cx: float = w.position.x + w.size.x * 0.70
+		var cy: float = w.position.y + w.size.y * 0.49
+		target_px = Rect2(cx - 88.0, cy - 66.0, 176.0, 132.0)
+	elif _brew_pub_joe:
+		var rects: Array[Rect2] = BrewPubJoePrint.get_window_rects()
+		var rect: Rect2 = rects[clampi(win_idx, 0, rects.size() - 1)]
+		var tw: float = rect.size.x * 0.44
+		var th: float = rect.size.y * 0.64
+		var cx: float = rect.position.x + rect.size.x * 0.72
+		var cy: float = rect.position.y + rect.size.y * 0.50
+		target_px = Rect2(cx - tw * 0.5, cy - th * 0.5, tw, th)
+	else:
+		var count: int = ticket_data.windows.size() if ticket_data != null and not ticket_data.windows.is_empty() else 1
+		var rects: Array[Rect2] = get_window_rects(count)
+		var rect: Rect2 = rects[clampi(win_idx, 0, rects.size() - 1)]
+		var payout_w: float = 112.0
+		var slots_w: float = rect.size.x - payout_w - 14.0
+		var slot_w: float = slots_w / 3.0
+		var cx: float = rect.position.x + 8.0 + slot_w * 2.5
+		var cy: float = rect.position.y + rect.size.y * 0.47
+		var tw: float = slot_w * 1.24
+		var th: float = minf(rect.size.y * 0.70, slot_w * 0.86)
+		target_px = Rect2(cx - tw * 0.5, cy - th * 0.5, tw, th)
+
+	var local_xy: Vector2 = _px_center_to_local(target_px)
+	var local_size: Vector2 = Vector2(
+		(target_px.size.x / float(_face_tex_size.x)) * _card_size.x,
+		(target_px.size.y / float(_face_tex_size.y)) * _card_size.y
+	)
+	return {
+		"window_index": win_idx,
+		"local_xy": local_xy,
+		"size": local_size,
+	}
+
+
+## 在听牌未中奖票面的第 3 格上执行 3D 锯齿琥珀老千胶带飞贴演出，并永久粘附于 _card_pivot 随票结算。
+func apply_near_miss_tape_patch(origin_world_pos: Vector3, is_crit: bool = false, fast_mode: bool = false) -> Node3D:
+	if _card_pivot == null:
+		return null
+	_clear_patch_tape()
+	var target: Dictionary = get_near_miss_patch_target()
+	var local_xy: Vector2 = target["local_xy"] as Vector2
+	var patch_size: Vector2 = target["size"] as Vector2
+	_patch_tape_local_xy = local_xy
+	var uid_seed: int = ticket_data.ticket_uid if ticket_data != null else 1
+	var tilt_sign: float = -1.0 if (uid_seed % 2 == 0) else 1.0
+	_patch_tape_tilt_z = tilt_sign * deg_to_rad(5.2 + float(uid_seed % 4) * 0.8)
+
+	var tape: Node3D = ShopProps.new().build_ticket_patch_tape(patch_size.x, patch_size.y, is_crit)
+	_card_pivot.add_child(tape)
+	_patch_tape_node = tape
+
+	var final_pos: Vector3 = Vector3(local_xy.x, local_xy.y, _compute_patch_surface_z(local_xy.y))
+	var final_rot: Vector3 = Vector3(_compute_patch_surface_slope(local_xy.y), 0.0, _patch_tape_tilt_z)
+
+	if DisplayServer.get_name() == "headless" or not is_inside_tree():
+		tape.position = final_pos
+		tape.rotation = final_rot
+		tape.scale = Vector3.ONE
+		return tape
+
+	var start_local: Vector3 = _card_pivot.to_local(origin_world_pos)
+	var mid_pos: Vector3 = start_local.lerp(final_pos, 0.56) + Vector3(0.0, 0.018, 0.055)
+	var approach_pos: Vector3 = final_pos + Vector3(0.0, 0.002, 0.014)
+	var start_rot: Vector3 = Vector3(0.42, -0.35, _patch_tape_tilt_z + 0.32 * tilt_sign)
+
+	tape.position = start_local
+	tape.rotation = start_rot
+	tape.scale = Vector3(0.45, 0.45, 1.0)
+
+	var fly_time: float = 0.14 if fast_mode else 0.22
+	var press_time: float = 0.045 if fast_mode else 0.065
+	var settle_time: float = 0.055 if fast_mode else 0.085
+
+	_patch_tape_tween = create_tween()
+	_patch_tape_tween.tween_method(
+		func(t: float) -> void:
+			if not is_instance_valid(tape):
+				return
+			var inv: float = 1.0 - t
+			tape.position = inv * inv * start_local + 2.0 * inv * t * mid_pos + t * t * approach_pos
+			tape.rotation = start_rot.lerp(final_rot, smoothstep(0.0, 1.0, t))
+			var s: float = lerpf(0.55, 1.06, smoothstep(0.0, 1.0, t))
+			tape.scale = Vector3(s, s, 1.0),
+		0.0,
+		1.0,
+		fly_time
+	).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_patch_tape_tween.tween_property(tape, "position", final_pos, press_time).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	_patch_tape_tween.parallel().tween_property(tape, "scale", Vector3(1.07, 0.94, 1.0), press_time).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	_patch_tape_tween.tween_property(tape, "scale", Vector3.ONE, settle_time).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	return tape
 
 
 func _clear_active_bakers() -> void:
@@ -818,6 +1268,9 @@ static func _ensure_fonts() -> void:
 	_regular_font = SystemFont.new()
 	_regular_font.font_names = names
 	_regular_font.font_weight = 600
+	_serial_font = SystemFont.new()
+	_serial_font.font_names = PackedStringArray(["Consolas", "Courier New", "DejaVu Sans Mono", "Arial"])
+	_serial_font.font_weight = 700
 
 
 static func draw_symbol_icon(canvas: CanvasItem, symbol_id: String, center: Vector2, radius: float) -> void:

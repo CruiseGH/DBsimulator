@@ -1,7 +1,7 @@
 extends RefCounted
 class_name ShopCatalog
 
-## 黑市保险柜商品目录：集中定义 10 款高策略黑市道具/升级（上层全馆通用 5 选 3 + 下层项目专精 5 选 3）。
+## 黑市保险柜商品目录：集中定义 15 款道具（上层通用 5 选 3，下层按当前玩法专精 5 选 3）。
 
 const TYPE_PERMANENT: String = "permanent"
 const TYPE_TIERED: String = "tiered"
@@ -14,9 +14,11 @@ const SCOPE_LICENSE: String = "license"
 
 const GAME_ID_ALL: String = "all"
 const GAME_ID_PULL_TAB: String = "pull_tab"
+const GAME_ID_SLOT_MACHINE: String = "slot_machine"
 
 const LABEL_SCOPE_GLOBAL: String = "全馆通用"
 const LABEL_SCOPE_PULL_TAB: String = "撕撕乐专精"
+const LABEL_SCOPE_SLOT_MACHINE: String = "老虎机专精"
 const LABEL_SCOPE_LICENSE: String = "项目执照"
 
 const ID_DEAL_SCANNER: String = "deal_scanner"
@@ -29,9 +31,14 @@ const ID_NEAR_MISS_TAPE: String = "near_miss_tape"
 const ID_LUCKY_MAGNET: String = "lucky_magnet"
 const ID_COLD_STREAK_POLICY: String = "cold_streak_policy"
 const ID_CASHOUT_DICE: String = "cashout_dice"
+const ID_SLOT_TURBO_MOTOR: String = "slot_turbo_motor"
+const ID_SLOT_WEIGHTED_LEVER: String = "slot_weighted_lever"
+const ID_SLOT_MAGNETIC_BRAKE: String = "slot_magnetic_brake"
+const ID_SLOT_HEAT_SENSOR: String = "slot_heat_sensor"
+const ID_SLOT_LUCKY_OIL: String = "slot_lucky_oil"
 
 const VIP_CASHOUT_THRESHOLD: int = 100
-const VIP_CASHOUT_BONUS_RATE: float = 0.15
+const VIP_CASHOUT_BONUS_RATE: float = 0.12
 const FORCE_RELOAD_COST: int = 5
 
 const SPEED_CUTTER_CRIT_MAX_PAYOUT: int = 25
@@ -39,11 +46,11 @@ const SPEED_CUTTER_CRIT_CHANCE: float = 0.35
 const SPEED_CUTTER_CRIT_MULTIPLIER: float = 1.5
 
 const HIGH_BILL_BONUS_THRESHOLD: int = 100
-const HIGH_BILL_BONUS_CREDIT: int = 15
+const HIGH_BILL_BONUS_CREDIT: int = 8
 
-const NEAR_MISS_TAPE_CRIT_CHANCE: float = 0.20
-const NEAR_MISS_TAPE_CRIT_PAYOUT: int = 40
-const NEAR_MISS_TAPE_BASE_PAYOUT: int = 12
+const NEAR_MISS_TAPE_CRIT_CHANCE: float = 0.25
+const NEAR_MISS_TAPE_CRIT_PAYOUT: int = 30
+const NEAR_MISS_TAPE_BASE_PAYOUT: int = 10
 
 const LUCKY_MAGNET_ADVANTAGE_LV1: float = 0.18
 const LUCKY_MAGNET_ADVANTAGE_LV2: float = 0.35
@@ -53,8 +60,15 @@ const COLD_STREAK_MAX_STACKS: int = 10
 const COLD_STREAK_BONUS_PER_STACK: float = 0.10
 
 const CASHOUT_DICE_WIN_CHANCE: float = 0.50
-const CASHOUT_DICE_WIN_MULTIPLIER: float = 2.0
-const CASHOUT_DICE_LOSE_MULTIPLIER: float = 0.5
+const CASHOUT_DICE_WIN_MULTIPLIER: float = 1.85
+const CASHOUT_DICE_LOSE_MULTIPLIER: float = 0.30
+
+const SLOT_TURBO_CRIT_CHANCE: float = 0.30
+const SLOT_TURBO_CRIT_MULTIPLIER: float = 1.5
+const SLOT_TURBO_MAX_BET_MULT: int = 3
+const SLOT_MAGNETIC_BRAKE_LV1: float = 0.18
+const SLOT_MAGNETIC_BRAKE_LV2: float = 0.35
+const SLOT_HEAT_ANNEAL_COST: int = 10
 
 const SHOP_TOP_SLOT_COUNT: int = 3
 const SHOP_BOTTOM_SLOT_COUNT: int = 3
@@ -242,11 +256,11 @@ static func is_item_maxed(item_id: String, current_level: int) -> bool:
 static func get_pity_bowl_spec(upgrade_level: int) -> Dictionary:
 	match upgrade_level:
 		1:
-			return {"tickets_required": 30, "rebate_amount": 12}
+			return {"tickets_required": 32, "rebate_amount": 6}
 		2:
-			return {"tickets_required": 20, "rebate_amount": 15}
+			return {"tickets_required": 25, "rebate_amount": 7}
 		_:
-			return {"tickets_required": 40, "rebate_amount": 10}
+			return {"tickets_required": 40, "rebate_amount": 5}
 
 
 static func get_lucky_magnet_chance(upgrade_level: int) -> float:
@@ -257,6 +271,16 @@ static func get_lucky_magnet_chance(upgrade_level: int) -> float:
 			return LUCKY_MAGNET_ADVANTAGE_LV2
 		_:
 			return LUCKY_MAGNET_ADVANTAGE_LV2 if upgrade_level > 2 else 0.0
+
+
+static func get_slot_magnetic_brake_chance(upgrade_level: int) -> float:
+	match upgrade_level:
+		1:
+			return SLOT_MAGNETIC_BRAKE_LV1
+		2:
+			return SLOT_MAGNETIC_BRAKE_LV2
+		_:
+			return SLOT_MAGNETIC_BRAKE_LV2 if upgrade_level > 2 else 0.0
 
 
 static func get_cold_streak_stacks(loss_streak: int) -> int:
@@ -278,12 +302,12 @@ static func _ensure_initialized() -> void:
 			ID_VIP_CASHOUT_CARD,
 			"VIP 叠兑返利卡",
 			"VIP 返利卡",
-			"在兑奖台单次一次性兑现总额 ≥ $100 时，额外发放 +15% 现金返利（向上取整）。",
+			"单次兑奖满 $100，额外多送总奖金的 12% 作为现金返利，零头向上取整。",
 			TYPE_PERMANENT,
 			SCOPE_GLOBAL,
 			GAME_ID_ALL,
 			LABEL_SCOPE_GLOBAL,
-			[75],
+			[140],
 			1,
 			0,
 			"vip_card",
@@ -295,12 +319,12 @@ static func _ensure_initialized() -> void:
 			ID_CASHOUT_DICE,
 			"黑市翻倍骰",
 			"黑市翻倍骰",
-			"在兑奖台解锁「掷骰博弈 [G]」：先结算待领奖金与 VIP 返利，再 50% 胜率掷骰——赢则总额 ×2，输则保底收回 ×0.5（向上取整，绝不归零）。",
+			"在兑奖台按 G 掷骰：把待兑奖金和 VIP 返利合并计算，50% 概率变为 1.85 倍，50% 概率变为 0.30 倍，零头向上取整。",
 			TYPE_PERMANENT,
 			SCOPE_GLOBAL,
 			GAME_ID_ALL,
 			LABEL_SCOPE_GLOBAL,
-			[60],
+			[95],
 			1,
 			0,
 			"cashout_dice",
@@ -312,12 +336,12 @@ static func _ensure_initialized() -> void:
 			ID_DOUBLE_STAMP,
 			"狂热双倍印章",
 			"双倍印章 +3",
-			"消耗品（可叠加）：每次购买 +3 次充能。仅在撕到中奖票时消耗 1 次充能并将总奖金 ×2，未中奖废票绝不消耗！",
+			"每次购买加 3 次充能（可叠加）。每次中奖自动消耗 1 次让奖金翻倍，未中奖不消耗。",
 			TYPE_CONSUMABLE,
 			SCOPE_GLOBAL,
 			GAME_ID_ALL,
 			LABEL_SCOPE_GLOBAL,
-			[35],
+			[75],
 			999,
 			3,
 			"double_stamp",
@@ -327,14 +351,14 @@ static func _ensure_initialized() -> void:
 		),
 		_make_item(
 			ID_COLD_STREAK_POLICY,
-			"连黑保底保险单",
-			"连黑保险单",
-			"防连黑怨气叠加：每连黑 10 张未中奖废票积攒 1 层理赔（每层 +10%，上限 10 层 +100%）。下次中奖按倍率放大（向上取整）并清零连黑。",
+			"连输加奖保险单",
+			"连输保险单",
+			"每连输 10 局，下次中奖奖金多加 10%，最高 +100%（翻倍）；零头向上取整，中奖后清零重计。",
 			TYPE_PERMANENT,
 			SCOPE_GLOBAL,
 			GAME_ID_ALL,
 			LABEL_SCOPE_GLOBAL,
-			[45],
+			[55],
 			1,
 			0,
 			"cold_streak_policy",
@@ -346,12 +370,12 @@ static func _ensure_initialized() -> void:
 			ID_HIGH_BILL_MODULE,
 			"大面额验钞模块",
 			"大面额验钞",
-			"解锁 $100 大面额快捷投钞键并点亮验钞器金色状态灯；每次投入 $100 触发黑市改机赠额，实到 $115 机台额度（+$15）。",
+			"解锁 $100 投钞键。每投一张 $100，机台额外多送 $8，共到账 $108 机台额度。",
 			TYPE_PERMANENT,
 			SCOPE_GLOBAL,
 			GAME_ID_ALL,
 			LABEL_SCOPE_GLOBAL,
-			[65],
+			[120],
 			1,
 			0,
 			"high_bill",
@@ -364,12 +388,12 @@ static func _ensure_initialized() -> void:
 			ID_DEAL_SCANNER,
 			"票仓扫描仪",
 			"票仓扫描仪",
-			"在售货机每列实时透视剩余大奖数与盒子估算 RTP%，大奖抽空标红警报，并解锁 $5 强制换新盒按钮。",
+			"显示每盒剩余大奖数与本盒剩余返还率（剩余奖池÷剩余票面，如 RTP 95%≈每花 $100 理论返 $95）。大奖出完标红，可花 $5 现金换新盒。",
 			TYPE_PERMANENT,
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_PULL_TAB,
 			LABEL_SCOPE_PULL_TAB,
-			[50],
+			[45],
 			1,
 			0,
 			"scanner",
@@ -381,12 +405,12 @@ static func _ensure_initialized() -> void:
 			ID_PITY_BOWL_UPGRADE,
 			"回收碗扩容套件",
 			"回收碗升级",
-			"强化桌侧废票回收碗：Lv1 降至 30张/$12，Lv2 降至 20张/$15，并点亮黄铜光环纹饰。",
+			"点回收碗把废票换成现金：未升级 40 张返 $5，Lv.1 降为 32 张返 $6，Lv.2 降为 25 张返 $7。",
 			TYPE_TIERED,
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_PULL_TAB,
 			LABEL_SCOPE_PULL_TAB,
-			[40, 85],
+			[50, 130],
 			2,
 			0,
 			"bowl_kit",
@@ -398,12 +422,12 @@ static func _ensure_initialized() -> void:
 			ID_SPEED_CUTTER,
 			"镀金拆票刀",
 			"镀金拆票刀",
-			"撕票与发收票节奏加速 38%；且小奖（≤$25）有 35% 概率触发「金刃精密切割」，奖金 ×1.5（向上取整，可与双倍印章叠加）。",
+			"连撕间隔与送票、收票耗时缩短 38%；小奖（按加奖前 ≤$25 判定）有 35% 概率变为 1.5 倍，零头向上取整。",
 			TYPE_PERMANENT,
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_PULL_TAB,
 			LABEL_SCOPE_PULL_TAB,
-			[55],
+			[65],
 			1,
 			0,
 			"gold_cutter",
@@ -415,12 +439,12 @@ static func _ensure_initialized() -> void:
 			ID_NEAR_MISS_TAPE,
 			"老千补丁胶带",
 			"补丁胶带 +3",
-			"消耗品（可叠加）：每次购买 +3 次充能。撕到基础奖金 $0 的听牌票时自动消耗 1 次改命：80% 贴出 $12 安慰奖，20% 以假乱真暴击 $40（可吃切割、保底与双倍印章）。",
+			"每卷 3 次充能（可叠加）。整张未中奖且某行差一格中奖（前两格同为头奖图案、第三格不同）时，自动消耗 1 次改判中奖：75% 得 $10，25% 得 $30。",
 			TYPE_CONSUMABLE,
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_PULL_TAB,
 			LABEL_SCOPE_PULL_TAB,
-			[25],
+			[45],
 			999,
 			3,
 			"near_miss_tape",
@@ -432,18 +456,104 @@ static func _ensure_initialized() -> void:
 			ID_LUCKY_MAGNET,
 			"灌铅吸金磁铁",
 			"吸金磁铁",
-			"售货机优势抽牌升级：Lv1 每次出票 18% 概率、Lv2 35% 概率额外检视盒内 1 张余票并择高抽出，严格票盒守恒并与扫描仪同步。",
+			"盒内至少剩 2 张时，每次出票有概率免费多抽 1 张并只留奖金较高的那张（另一张放回盒内）：Lv.1 18%，Lv.2 35%。",
 			TYPE_TIERED,
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_PULL_TAB,
 			LABEL_SCOPE_PULL_TAB,
-			[45, 95],
+			[45, 110],
 			2,
 			0,
 			"lucky_magnet",
 			1,
 			1,
 			Color("#45f2ff")
+		),
+		# 下层：赌场老虎机专精池（5 款）
+		_make_item(
+			ID_SLOT_TURBO_MOTOR,
+			"涡轮加速马达",
+			"涡轮马达",
+			"可切换高速（转动耗时少 40%）或原速；两档均生效：原奖金 ≤ 下注 3 倍时，有 30% 概率变为 1.5 倍，零头向上取整。",
+			TYPE_PERMANENT,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_SLOT_MACHINE,
+			LABEL_SCOPE_SLOT_MACHINE,
+			[95],
+			1,
+			0,
+			"slot_turbo_motor",
+			1,
+			0,
+			Color("#ff6b4a")
+		),
+		_make_item(
+			ID_SLOT_WEIGHTED_LEVER,
+			"配重铅芯拉杆",
+			"配重拉杆",
+			"按按钮或拉杆均生效：百搭 WILD 2×→3×（1 个乘 3、2 个乘 9），但 3 个 WILD 固定赔该线下注 115×，不乘 27。",
+			TYPE_PERMANENT,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_SLOT_MACHINE,
+			LABEL_SCOPE_SLOT_MACHINE,
+			[125],
+			1,
+			0,
+			"slot_weighted_lever",
+			1,
+			1,
+			Color("#ffd54f")
+		),
+		_make_item(
+			ID_SLOT_MAGNETIC_BRAKE,
+			"磁力滚轴刹车",
+			"磁力刹车",
+			"每转 Lv.1 18% / Lv.2 35% 概率免费多抽一组取更高奖（只有抽到更高才亮“磁刹择高”并闪光夹紧）；手动急停仅加快停转，不触发也不消耗概率。",
+			TYPE_TIERED,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_SLOT_MACHINE,
+			LABEL_SCOPE_SLOT_MACHINE,
+			[90, 195],
+			2,
+			0,
+			"slot_magnetic_brake",
+			1,
+			2,
+			Color("#45f2ff")
+		),
+		_make_item(
+			ID_SLOT_HEAT_SENSOR,
+			"热机频谱探测仪",
+			"热机探测仪",
+			"显示当前连输次数，解锁“三选一加抽（退火）”：下转另付 $10 现金多抽 2 组、3 组取最高，不保证中奖；再按可取消，换台自动取消。",
+			TYPE_PERMANENT,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_SLOT_MACHINE,
+			LABEL_SCOPE_SLOT_MACHINE,
+			[100],
+			1,
+			0,
+			"slot_heat_sensor",
+			1,
+			0,
+			Color("#ff2e63")
+		),
+		_make_item(
+			ID_SLOT_LUCKY_OIL,
+			"幸运润滑油",
+			"幸运润滑油 +3",
+			"每瓶 3 次充能（可叠加）。开阀后若整局未中奖且同线差一格中奖（前两轴为双钻石或 777/百搭组合），自动消耗 1 次免费补转第三轴，仍可能落空。",
+			TYPE_CONSUMABLE,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_SLOT_MACHINE,
+			LABEL_SCOPE_SLOT_MACHINE,
+			[55],
+			999,
+			3,
+			"slot_lucky_oil",
+			1,
+			1,
+			Color("#ffbe3b")
 		),
 	]
 	for item: ShopItemData in defs:

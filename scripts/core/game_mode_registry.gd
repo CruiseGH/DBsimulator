@@ -4,9 +4,8 @@ class_name GameModeRegistry
 ## 博彩项目模式注册表：管理所有已注册项目的元数据，支持按注额梯度递增与动态扩展。
 
 const MODE_PULL_TAB: String = "pull_tab"
-const MODE_SCRATCH_OFF: String = "scratch_off"
+const MODE_SLOT_MACHINE: String = "slot_machine"
 const MODE_TABLE_GAME: String = "table_game"
-const MODE_HIGH_SLOT: String = "high_slot"
 
 static var _modes: Array[GameModeConfig] = []
 static var _modes_by_id: Dictionary = {}
@@ -85,18 +84,18 @@ static func _ensure_initialized() -> void:
 			true
 		),
 		GameModeConfig.new(
-			MODE_SCRATCH_OFF,
-			"高倍刮刮乐",
-			"$5 起步",
-			250,
-			Color("ff8a2b"),
-			Color("ffd23f"),
-			"",
-			"",
-			PayoutVoucher.VISUAL_SCRATCH_CARD,
-			"license_scratch_off",
-			"引入金属涂层高倍宽幅刮刮卡机台与桌面硬币刮奖玩法（模块底座已就绪，购照可提前入驻预览）。",
-			false
+			MODE_SLOT_MACHINE,
+			"赌场老虎机",
+			"$5 / $10 / $25",
+			300,
+			Color("ff2e63"),
+			Color("ff9f1c"),
+			"res://scenes/slot_machine.tscn",
+			"res://scripts/modules/slot_table_module.gd",
+			PayoutVoucher.VISUAL_TITO_SLIP,
+			"license_slot_machine",
+			"经典 3×3 五线机械滚轮老虎机：实体三轴滚筒与右侧可下拉摇杆、2X WILD 百搭翻倍、差一格中奖时第 3 轴减速悬念、TITO 条码凭条出票与 5 款专属黑市改机道具。",
+			true
 		),
 		GameModeConfig.new(
 			MODE_TABLE_GAME,
@@ -110,20 +109,6 @@ static func _ensure_initialized() -> void:
 			PayoutVoucher.VISUAL_CASINO_CHIP,
 			"license_table_game",
 			"高额地下赌桌执照：引入赌场筹码派奖体系与黑市高风险倍投桌游模块。",
-			false
-		),
-		GameModeConfig.new(
-			MODE_HIGH_SLOT,
-			"高压老虎机",
-			"$100 起步",
-			1500,
-			Color("ff2e63"),
-			Color("ff9f1c"),
-			"",
-			"",
-			PayoutVoucher.VISUAL_TITO_SLIP,
-			"license_high_slot",
-			"VIP 高注额三轴老虎机执照：采用 TITO 条码凭条出票与百元级巨奖循环。",
 			false
 		),
 	]

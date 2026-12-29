@@ -3,7 +3,7 @@ extends SceneTree
 ## Headless project integrity check for CI.
 ## Run with: godot --headless --path . --script res://scripts/ci/validate_project.gd
 
-const SCRIPT_ROOTS: PackedStringArray = ["res://scripts", "res://tests"]
+const SCRIPT_DIRS: PackedStringArray = ["scripts", "tests"]
 const SCENE_ROOT: String = "res://scenes"
 const SHADER_ROOT: String = "res://assets"
 
@@ -11,15 +11,17 @@ const SHADER_ROOT: String = "res://assets"
 func _initialize() -> void:
 	var failures: Array[String] = []
 	var script_paths: Array[String] = []
-	for root_dir: String in SCRIPT_ROOTS:
-		script_paths.append_array(_collect_files(root_dir, ".gd"))
+	for dir_name: String in SCRIPT_DIRS:
+		var root_dir: String = "res://".path_join(dir_name)
+		if DirAccess.dir_exists_absolute(root_dir):
+			script_paths.append_array(_collect_files(root_dir, ".gd"))
 	script_paths.sort()
 
 	var scene_paths: Array[String] = _collect_files(SCENE_ROOT, ".tscn")
 	var shader_paths: Array[String] = _collect_files(SHADER_ROOT, ".gdshader")
 
 	if script_paths.is_empty():
-		failures.append("No .gd scripts found under %s" % ", ".join(SCRIPT_ROOTS))
+		failures.append("No .gd scripts found under %s" % ", ".join(SCRIPT_DIRS))
 	if scene_paths.is_empty():
 		failures.append("No .tscn scenes found under %s" % SCENE_ROOT)
 

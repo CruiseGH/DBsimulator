@@ -7,6 +7,7 @@ var price: int = 0
 var windows: Array[Dictionary] = []
 var total_payout: int = 0
 var payout_multiplier: int = 1
+var magnet_compared: bool = false
 var is_near_miss_patched: bool = false
 var near_miss_tape_payout: int = 0
 var is_precision_cut: bool = false

@@ -14,7 +14,6 @@ const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
 
 const STACK_STEP_Y: float = 0.0025
-const SCRATCH_STACK_STEP_Y: float = 0.0028
 const CHIP_HEIGHT: float = 0.0052
 const TITO_STACK_STEP_Y: float = 0.0019
 const STACK_BASE_POS: Vector3 = Vector3(0.0, 0.045, 0.14)
@@ -26,12 +25,17 @@ const TICKET_BORDER_SIZE: Vector3 = Vector3(0.114, 0.0015, 0.180)
 const BREW_FACE_WIDTH: float = 0.090
 const BREW_FACE_HEIGHT: float = 0.180
 const BREW_BORDER_SIZE: Vector3 = Vector3(0.098, 0.0015, 0.188)
-const SCRATCH_CARD_SIZE: Vector3 = Vector3(0.144, 0.0022, 0.102)
 const TITO_SLIP_SIZE: Vector3 = Vector3(0.152, 0.0014, 0.068)
 const CHIP_RADIUS: float = 0.024
 const BILL_SIZE: Vector3 = Vector3(0.148, 0.0024, 0.068)
-const WIN_BAKE_TEX_SIZE: Vector2i = Vector2i(384, 624)
-const BREW_WIN_BAKE_TEX_SIZE: Vector2i = Vector2i(384, 768)
+const WIN_BAKE_TEX_SIZE: Vector2i = Vector2i(256, 416)
+const BREW_WIN_BAKE_TEX_SIZE: Vector2i = Vector2i(256, 512)
+const MAX_VISUAL_STACK_ITEMS: int = 16
+const MAX_OVERFLOW_SLAB_HEIGHT: float = 0.16
+
+static var _win_face_mat_cache: Dictionary = {}
+static var _win_face_mat_baked: Dictionary = {}
+static var _fallback_win_tex_cache: Dictionary = {}
 
 const MINT_COLOR: Color = Color("#65ffbe")
 const GOLD_COLOR: Color = Color("#ffd54f")
@@ -63,15 +67,14 @@ var _high_bill_mat: StandardMaterial3D
 var _gold_bill_mat: StandardMaterial3D
 var _gold_bill_ink_mat: StandardMaterial3D
 var _gold_bill_strap_mat: StandardMaterial3D
-var _scratch_base_mat: StandardMaterial3D
-var _scratch_foil_mat: StandardMaterial3D
-var _scratch_reveal_mat: StandardMaterial3D
 var _tito_paper_mat: StandardMaterial3D
+var _tito_face_mat: StandardMaterial3D
 var _tito_header_mat: StandardMaterial3D
 var _tito_ink_mat: StandardMaterial3D
 var _chip_stripe_mat: StandardMaterial3D
 var _chip_inlay_mat: StandardMaterial3D
 var _chip_tier_mats: Dictionary = {}
+var _overflow_slab_mat: StandardMaterial3D
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
 
@@ -85,11 +88,11 @@ var _karrots_flap_mesh: BoxMesh
 var _brew_flap_mesh: BoxMesh
 var _one_nation_flap_mesh: BoxMesh
 var _strip_flap_mesh: BoxMesh
-var _scratch_body_mesh: BoxMesh
-var _scratch_rim_mesh: BoxMesh
-var _scratch_foil_mesh: BoxMesh
+var _tito_rim_mesh: Mesh
 var _tito_body_mesh: BoxMesh
+var _tito_face_mesh: PlaneMesh
 var _tito_header_mesh: BoxMesh
+var _overflow_slab_mesh: BoxMesh
 var _chip_cyl_mesh: CylinderMesh
 var _chip_inlay_mesh: CylinderMesh
 var _chip_stripe_mesh: BoxMesh
@@ -98,8 +101,11 @@ var _bill_frame_mesh: BoxMesh
 var _bill_strap_mesh: BoxMesh
 
 var _stack_root: Node3D
+var _overflow_slab: MeshInstance3D
 var _bills_root: Node3D
 var _stacked_tickets: Array[Node3D] = []
+var _total_voucher_count: int = 0
+var _overflow_count: int = 0
 var _stack_top_y: float = STACK_BASE_POS.y
 var _chip_column_height: float = 0.0
 var _active_bakers: Array[SubViewport] = []
@@ -107,8 +113,24 @@ var _winnings_label: Label3D
 var _prompt_label: Label3D
 var _vip_label: Label3D
 var _vip_card: Node3D
+var _vip_prop_root: Node3D
+var _vip_fx_time: float = 0.0
 var _dice_prop: Node3D
+var _dice_prop_root: Node3D
+var _dice_die1: Node3D
+var _dice_die2: Node3D
+var _dice_pip_gold_mat: StandardMaterial3D
+var _dice_pip_crimson_mat: StandardMaterial3D
+var _dice_tray_glow_mat: StandardMaterial3D
+var _dice_tray_aura_mat: StandardMaterial3D
+var _dice_ring_mesh: MeshInstance3D
+var _dice_ring_mat: StandardMaterial3D
+var _dice_light: OmniLight3D
+var _dice_win_particles: CPUParticles3D
+var _dice_lose_particles: CPUParticles3D
 var _dice_tween: Tween
+var _dice_fx_time: float = 0.0
+var _dice_fx_won: bool = true
 var _tray_light: OmniLight3D
 var _click_area: Area3D
 
@@ -120,6 +142,7 @@ var _suppress_cashed_callback: bool = false
 
 
 func _ready() -> void:
+	_at_cashout = GameState.current_station == "cashout"
 	_init_resources()
 	_build_tray_visuals()
 	_build_click_area()
@@ -131,19 +154,26 @@ func _ready() -> void:
 	EventBus.cashout_dice_requested.connect(_on_cashout_dice_requested)
 	EventBus.upgrade_state_changed.connect(_on_upgrade_state_changed)
 	EventBus.game_reset.connect(_on_game_reset)
+	EventBus.game_mode_changed.connect(_on_vip_mode_changed)
 
 	_sync_from_existing_pending()
 	_refresh_visuals()
 
 
 func _exit_tree() -> void:
+	Surfaces.cancel_bakes_for_owner(self)
+	for k_v: Variant in _win_face_mat_cache.keys():
+		if not _win_face_mat_baked.has(k_v):
+			_win_face_mat_cache.erase(k_v)
 	_clear_active_bakers()
 	if _hovered:
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 
 
 func _process(delta: float) -> void:
-	if _pending_total <= 0 and not _hovered:
+	var has_vip_vis: bool = _vip_card != null and _vip_card.visible
+	var has_dice_vis: bool = _dice_prop != null and _dice_prop.visible
+	if _pending_total <= 0 and not _hovered and not has_vip_vis and not has_dice_vis and _vip_fx_time <= 0.0 and _dice_fx_time <= 0.0:
 		return
 	_pulse_time += delta
 	var wave: float = 0.5 + 0.5 * sin(_pulse_time * 4.2)
@@ -156,6 +186,60 @@ func _process(delta: float) -> void:
 		_rim_mat.emission_energy_multiplier = 0.55 + hover_boost
 		_pad_mat.emission_energy_multiplier = 0.30 + hover_boost * 0.28
 		_tray_light.light_energy = 0.42 + hover_boost * 0.2
+
+	if _vip_fx_time > 0.0:
+		_vip_fx_time = maxf(0.0, _vip_fx_time - delta)
+	if has_vip_vis:
+		_update_vip_card_fx()
+
+	if _dice_fx_time > 0.0:
+		_dice_fx_time = maxf(0.0, _dice_fx_time - delta)
+	if has_dice_vis:
+		_update_dice_fx()
+
+
+func _update_vip_card_fx() -> void:
+	var ready: bool = GameState.get_vip_cashout_bonus(_pending_total) > 0
+	Props.sample_motion(_vip_prop_root, Props.live_phase(_vip_fx_time, 0.65), _pulse_time, false, ready)
+
+
+func _update_dice_fx() -> void:
+	var t: float = _pulse_time
+	var burst: float = clampf(_dice_fx_time / 0.92, 0.0, 1.0)
+	var w_gold: float = 0.5 + 0.5 * sin(t * 3.4)
+	var w_crim: float = 0.5 - 0.5 * sin(t * 3.4)
+	if burst > 0.01:
+		var fx_col: Color = Color("#6effa8").lerp(Color("#ffe055"), 0.5 + 0.5 * sin(t * 18.0)) if _dice_fx_won else Color("#ff2448")
+		if _dice_tray_glow_mat != null:
+			_dice_tray_glow_mat.albedo_color = fx_col
+			_dice_tray_glow_mat.emission = fx_col
+			_dice_tray_glow_mat.emission_energy_multiplier = 0.95 + burst * (3.2 if _dice_fx_won else 2.8)
+		if _dice_tray_aura_mat != null:
+			_dice_tray_aura_mat.albedo_color = Color(fx_col.r, fx_col.g, fx_col.b, 0.22 + burst * 0.72)
+		if _dice_pip_gold_mat != null:
+			_dice_pip_gold_mat.emission_energy_multiplier = (1.2 + burst * 2.6) if _dice_fx_won else 0.45
+		if _dice_pip_crimson_mat != null:
+			_dice_pip_crimson_mat.emission_energy_multiplier = (1.2 + burst * 2.8) if not _dice_fx_won else 0.75
+		if _dice_light != null:
+			_dice_light.light_color = fx_col
+			_dice_light.light_energy = burst * (1.85 if _dice_fx_won else 1.45)
+	else:
+		var idle_col: Color = Color("#ffbe42")
+		if _dice_tray_glow_mat != null:
+			_dice_tray_glow_mat.albedo_color = idle_col
+			_dice_tray_glow_mat.emission = idle_col
+			_dice_tray_glow_mat.emission_energy_multiplier = 0.52 + w_gold * 0.55
+		if _dice_tray_aura_mat != null:
+			_dice_tray_aura_mat.albedo_color = Color(idle_col.r, idle_col.g, idle_col.b, 0.12 + w_gold * 0.14)
+		if _dice_pip_gold_mat != null:
+			_dice_pip_gold_mat.emission_energy_multiplier = 0.65 + w_gold * 0.65
+		if _dice_pip_crimson_mat != null:
+			_dice_pip_crimson_mat.emission_energy_multiplier = 0.72 + w_crim * 0.65
+		if _dice_light != null:
+			_dice_light.light_energy = 0.0
+			_dice_light.light_color = idle_col
+	if _dice_light != null:
+		_dice_light.visible = _at_cashout and burst > 0.01
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -172,16 +256,33 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+func _reset_card() -> void:
+	_vip_fx_time = 0
+	if _vip_prop_root != null:
+		Props.sample_motion(_vip_prop_root, 0)
+
+
+func _on_vip_mode_changed(_mode: String) -> void:
+	_reset_card()
+
+
+func _swipe_bonus() -> void:
+	if GameState.last_cashout_bonus <= 0 or _vip_card == null or not _vip_card.visible:
+		return
+	_reset_card()
+	_vip_fx_time = 0.65
+
+
 func cash_out() -> int:
 	var has_state_pending: bool = GameState.has_pending_vouchers()
-	var stacked_count: int = _stacked_tickets.size()
+	var stacked_count: int = maxi(_total_voucher_count, _stacked_tickets.size())
 	if not has_state_pending and stacked_count == 0 and _pending_total <= 0:
 		if _at_cashout:
 			EventBus.toast_requested.emit("托盘为空，没有可兑现的中奖凭证", "normal")
 		return 0
 
 	var prev_pending: int = _pending_total
-	var origin_top_y: float = maxf(_stack_top_y, STACK_BASE_POS.y + float(maxi(stacked_count, 1)) * STACK_STEP_Y)
+	var origin_top_y: float = maxf(_stack_top_y, STACK_BASE_POS.y + float(mini(maxi(stacked_count, 1), MAX_VISUAL_STACK_ITEMS)) * STACK_STEP_Y)
 	_clear_ticket_stack()
 
 	_suppress_cashed_callback = true
@@ -196,6 +297,7 @@ func cash_out() -> int:
 	_play_bills_fly_animation(display_amount, maxi(stacked_count, 1), origin_top_y)
 
 	if display_amount > 0:
+		_swipe_bonus()
 		var bonus: int = GameState.last_cashout_bonus
 		var style: String = "jackpot" if (display_amount >= 50 or bonus > 0) else "win"
 		if bonus > 0:
@@ -211,13 +313,13 @@ func cash_out_with_dice() -> Dictionary:
 	if not GameState.has_upgrade(Catalog.ID_CASHOUT_DICE):
 		return {"ok": false}
 	var has_state_pending: bool = GameState.has_pending_vouchers()
-	var stacked_count: int = _stacked_tickets.size()
+	var stacked_count: int = maxi(_total_voucher_count, _stacked_tickets.size())
 	if not has_state_pending and stacked_count == 0 and _pending_total <= 0:
 		if _at_cashout:
 			EventBus.toast_requested.emit("托盘为空，没有可博弈的中奖凭证", "normal")
 		return {"ok": false}
 
-	var origin_top_y: float = maxf(_stack_top_y, STACK_BASE_POS.y + float(maxi(stacked_count, 1)) * STACK_STEP_Y)
+	var origin_top_y: float = maxf(_stack_top_y, STACK_BASE_POS.y + float(mini(maxi(stacked_count, 1), MAX_VISUAL_STACK_ITEMS)) * STACK_STEP_Y)
 	_clear_ticket_stack()
 
 	_suppress_cashed_callback = true
@@ -230,31 +332,122 @@ func cash_out_with_dice() -> Dictionary:
 	if bool(result.get("ok", false)):
 		var final_amount: int = int(result.get("final_amount", 0))
 		var won: bool = bool(result.get("won", false))
+		_swipe_bonus()
 		_play_dice_roll_animation(won)
 		_play_bills_fly_animation(final_amount, maxi(stacked_count, 1), origin_top_y)
 		_add_camera_trauma(0.36 if won else 0.12)
 	return result
 
 
+func _reset_dice_pose() -> void:
+	if _dice_tween != null and _dice_tween.is_valid():
+		_dice_tween.kill()
+	_dice_fx_time = 0.0
+	if _dice_prop != null:
+		_dice_prop.position = Vector3(-0.558, 0.002, 0.245)
+		_dice_prop.rotation = Vector3.ZERO
+		_dice_prop.scale = Vector3.ONE
+	for die: Node3D in [_dice_die1, _dice_die2]:
+		if die != null:
+			die.position = die.get_meta("rest_pos", die.position) as Vector3
+			die.rotation = die.get_meta("rest_rot", die.rotation) as Vector3
+	if _dice_ring_mesh != null:
+		_dice_ring_mesh.visible = false
+		_dice_ring_mesh.scale = Vector3.ONE
+	if _dice_win_particles != null:
+		_dice_win_particles.emitting = false
+		_dice_win_particles.visible = false
+	if _dice_lose_particles != null:
+		_dice_lose_particles.emitting = false
+		_dice_lose_particles.visible = false
+	if _dice_light != null:
+		_dice_light.light_energy = 0.0
+		_dice_light.visible = false
+
+
 func _play_dice_roll_animation(won: bool) -> void:
 	if _dice_prop == null or not _dice_prop.visible:
 		return
-	if _dice_tween != null and _dice_tween.is_valid():
-		_dice_tween.kill()
+	_reset_dice_pose()
+	_dice_fx_won = won
+	_dice_fx_time = 0.92
+	_update_dice_fx()
+	if DisplayServer.get_name() == "headless":
+		return
 	var base_pos: Vector3 = Vector3(-0.558, 0.002, 0.245)
-	_dice_prop.position = base_pos
-	_dice_prop.rotation = Vector3.ZERO
-	_dice_prop.scale = Vector3.ONE
 	_dice_tween = _dice_prop.create_tween()
-	_dice_tween.tween_property(_dice_prop, "position:y", base_pos.y + 0.032, 0.09).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_dice_tween.parallel().tween_property(_dice_prop, "rotation:y", TAU * (1.0 if won else 0.5), 0.24).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	_dice_tween.parallel().tween_property(_dice_prop, "scale", Vector3.ONE * (1.16 if won else 0.94), 0.10)
-	_dice_tween.tween_property(_dice_prop, "position:y", base_pos.y, 0.15).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
-	_dice_tween.parallel().tween_property(_dice_prop, "scale", Vector3.ONE, 0.15)
+	var d1_rest: Vector3 = _dice_die1.get_meta("rest_pos", Vector3(-26.5, 32.5, 14.5)) as Vector3 if _dice_die1 != null else Vector3.ZERO
+	var d1_rot: Vector3 = _dice_die1.get_meta("rest_rot", Vector3(0.0, 0.36, 0.0)) as Vector3 if _dice_die1 != null else Vector3.ZERO
+	var d2_rest: Vector3 = _dice_die2.get_meta("rest_pos", Vector3(25.0, 38.0, -13.5)) as Vector3 if _dice_die2 != null else Vector3.ZERO
+	var d2_rot: Vector3 = _dice_die2.get_meta("rest_rot", Vector3(2.04, -0.56, 0.28)) as Vector3 if _dice_die2 != null else Vector3.ZERO
+
+	# 双骰真实腾空高抛 + 多轴高速翻滚 + 落地两段微弹归稳
+	_dice_tween.tween_method(func(u: float) -> void:
+		if not is_instance_valid(_dice_prop):
+			return
+		# 主抛物线 [0..0.56] -> 一段回弹 [0.56..0.82] -> 二段微弹 [0.82..1.0]
+		var h1: float = 0.0
+		var h2: float = 0.0
+		if u < 0.56:
+			var p: float = u / 0.56
+			h1 = sin(p * PI) * 165.0
+			h2 = sin(clampf(p * 1.06, 0.0, 1.0) * PI) * 198.0
+		elif u < 0.82:
+			var p2: float = (u - 0.56) / 0.26
+			h1 = sin(p2 * PI) * 42.0
+			h2 = sin(p2 * PI) * 52.0
+		else:
+			var p3: float = (u - 0.82) / 0.18
+			h1 = sin(p3 * PI) * 13.0
+			h2 = sin(p3 * PI) * 16.0
+		var spread: float = sin(clampf(u / 0.82, 0.0, 1.0) * PI)
+		var spin_t: float = 1.0 - pow(1.0 - clampf(u / 0.90, 0.0, 1.0), 2.4)
+		if _dice_die1 != null:
+			_dice_die1.position = d1_rest + Vector3(-10.0 * spread, h1, 8.0 * spread)
+			_dice_die1.rotation = d1_rot + Vector3(TAU * 2.0, TAU * 3.0, TAU * 1.0) * spin_t
+		if _dice_die2 != null:
+			_dice_die2.position = d2_rest + Vector3(11.0 * spread, h2, -8.0 * spread)
+			_dice_die2.rotation = d2_rot + Vector3(-TAU * 2.0, -TAU * 3.0, TAU * 2.0) * spin_t
+		if not won and u >= 0.54:
+			var shake_t: float = clampf((u - 0.54) / 0.46, 0.0, 1.0)
+			var amp: float = (1.0 - shake_t) * 0.0065
+			_dice_prop.position.x = base_pos.x + sin(shake_t * 42.0) * amp
+	, 0.0, 1.0, 0.64)
 	_dice_tween.tween_callback(func() -> void:
 		if is_instance_valid(_dice_prop):
-			_dice_prop.rotation = Vector3.ZERO
+			_dice_prop.position = base_pos
+		if is_instance_valid(_dice_die1):
+			_dice_die1.position = d1_rest
+			_dice_die1.rotation = d1_rot
+		if is_instance_valid(_dice_die2):
+			_dice_die2.position = d2_rest
+			_dice_die2.rotation = d2_rot
 	)
+
+	# 爆发扩散光环 + 胜负分层粒子
+	if _dice_ring_mesh != null and _dice_ring_mat != null:
+		var rcol: Color = Color("#6bffa8") if won else Color("#ff2448")
+		_dice_ring_mat.albedo_color = Color(rcol.r, rcol.g, rcol.b, 0.88)
+		_dice_ring_mesh.visible = true
+		_dice_ring_mesh.position = Vector3(0.0, 0.015, 0.0)
+		_dice_ring_mesh.scale = Vector3.ONE * 0.55
+		var rtw: Tween = _dice_ring_mesh.create_tween()
+		rtw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		rtw.tween_property(_dice_ring_mesh, "scale", Vector3.ONE * (2.35 if won else 1.55), 0.46)
+		rtw.parallel().tween_property(_dice_ring_mesh, "position:y", 0.068 if won else 0.024, 0.46)
+		rtw.parallel().tween_property(_dice_ring_mat, "albedo_color:a", 0.0, 0.46)
+		rtw.tween_callback(func() -> void:
+			if is_instance_valid(_dice_ring_mesh):
+				_dice_ring_mesh.visible = false
+		)
+	if won and _dice_win_particles != null:
+		_dice_win_particles.visible = true
+		_dice_win_particles.restart()
+		_dice_win_particles.emitting = true
+	elif not won and _dice_lose_particles != null:
+		_dice_lose_particles.visible = true
+		_dice_lose_particles.restart()
+		_dice_lose_particles.emitting = true
 
 
 func get_stacked_count() -> int:
@@ -271,8 +464,11 @@ func get_winnings_text() -> String:
 
 func _on_station_changed(station_name: String) -> void:
 	_at_cashout = station_name == "cashout"
-	if not _at_cashout and _hovered:
-		_on_area_mouse_exited()
+	_tray_light.visible = _at_cashout
+	if not _at_cashout:
+		_dice_light.visible = false
+		_reset_card()
+	_refresh_visuals()
 
 
 func _on_cashout_requested() -> void:
@@ -289,12 +485,8 @@ func _on_upgrade_state_changed(item_id: String, _value: int) -> void:
 
 
 func _on_game_reset() -> void:
-	if _dice_tween != null and _dice_tween.is_valid():
-		_dice_tween.kill()
-	if _dice_prop != null:
-		_dice_prop.position = Vector3(-0.558, 0.002, 0.245)
-		_dice_prop.rotation = Vector3.ZERO
-		_dice_prop.scale = Vector3.ONE
+	_reset_card()
+	_reset_dice_pose()
 	_clear_ticket_stack()
 	if _bills_root != null:
 		for child: Node in _bills_root.get_children():
@@ -353,21 +545,28 @@ func _sum_game_state_pending() -> int:
 
 
 func _stack_voucher(voucher: PayoutVoucher, animate: bool) -> void:
+	_total_voucher_count += 1
 	var stack_index: int = _stacked_tickets.size()
+
+	# 超过视觉实体上限时不再生成新 3D 节点，仅增厚底座叠层并累计金额与总高。
+	if stack_index >= MAX_VISUAL_STACK_ITEMS:
+		_overflow_count += 1
+		var step_h: float = TITO_STACK_STEP_Y if voucher.visual_kind == PayoutVoucher.VISUAL_TITO_SLIP else STACK_STEP_Y
+		var slab_h: float = minf(float(_overflow_count) * step_h, MAX_OVERFLOW_SLAB_HEIGHT)
+		if _overflow_slab != null:
+			_overflow_slab.visible = true
+			_overflow_slab.scale.y = slab_h
+			_overflow_slab.position = Vector3(STACK_BASE_POS.x, STACK_BASE_POS.y + slab_h * 0.5, STACK_BASE_POS.z)
+		if _stack_root != null:
+			_stack_root.position.y = slab_h
+		_stack_top_y = minf(_stack_top_y + step_h, STACK_BASE_POS.y + MAX_OVERFLOW_SLAB_HEIGHT + float(MAX_VISUAL_STACK_ITEMS) * STACK_STEP_Y)
+		return
+
 	var item_node: Node3D
 	var target_pos: Vector3
 	var target_rot: Vector3 = Vector3(0.0, randf_range(-0.055, 0.055), 0.0)
 
 	match voucher.visual_kind:
-		PayoutVoucher.VISUAL_SCRATCH_CARD:
-			item_node = _build_scratch_card_mesh(voucher)
-			item_node.name = "WinScratchCard_%d_%d" % [stack_index, voucher.voucher_id]
-			target_pos = Vector3(
-				STACK_BASE_POS.x + randf_range(-0.012, 0.012),
-				_stack_top_y + SCRATCH_CARD_SIZE.y * 0.5,
-				STACK_BASE_POS.z + randf_range(-0.010, 0.010)
-			)
-			_stack_top_y += SCRATCH_STACK_STEP_Y
 		PayoutVoucher.VISUAL_CASINO_CHIP:
 			var chip_count: int = _chip_count_for_payout(voucher.payout)
 			item_node = _build_casino_chip_stack_mesh(voucher, chip_count)
@@ -445,62 +644,6 @@ func _build_generic_pull_tab_voucher_mesh(voucher: PayoutVoucher) -> Node3D:
 	lbl.modulate = Color("#24170a")
 	lbl.text = "$%d" % voucher.payout
 	card.add_child(lbl)
-	return card
-
-
-func _build_scratch_card_mesh(voucher: PayoutVoucher) -> Node3D:
-	var card: Node3D = Node3D.new()
-
-	var rim: MeshInstance3D = MeshInstance3D.new()
-	rim.name = "ScratchGoldRim"
-	rim.mesh = _scratch_rim_mesh
-	rim.material_override = _jackpot_border_mat if voucher.is_big_win else _gold_border_mat
-	card.add_child(rim)
-
-	var body: MeshInstance3D = MeshInstance3D.new()
-	body.name = "ScratchBody"
-	body.mesh = _scratch_body_mesh
-	body.material_override = _scratch_base_mat
-	body.position = Vector3(0.0, 0.0004, 0.0)
-	card.add_child(body)
-
-	# 顶部金属光泽标题条与 3 格已刮开银箔中奖区
-	var header: MeshInstance3D = MeshInstance3D.new()
-	header.mesh = _geo.box(Vector3(SCRATCH_CARD_SIZE.x - 0.012, 0.0004, 0.022), 0.0)
-	header.material_override = _gold_border_mat
-	header.position = Vector3(0.0, SCRATCH_CARD_SIZE.y * 0.5 + 0.00055, -0.032)
-	card.add_child(header)
-
-	for i: int in range(-1, 2):
-		var foil: MeshInstance3D = MeshInstance3D.new()
-		foil.name = "ScratchCell_%d" % (i + 1)
-		foil.mesh = _scratch_foil_mesh
-		foil.material_override = _scratch_reveal_mat if i == 0 else _scratch_foil_mat
-		foil.position = Vector3(float(i) * 0.041, SCRATCH_CARD_SIZE.y * 0.5 + 0.0006, 0.012)
-		card.add_child(foil)
-
-	var title_lbl: Label3D = Label3D.new()
-	title_lbl.font = _font
-	title_lbl.font_size = 34
-	title_lbl.pixel_size = 0.00034
-	title_lbl.position = Vector3(0.0, SCRATCH_CARD_SIZE.y * 0.5 + 0.0011, -0.032)
-	title_lbl.rotation.x = -PI * 0.5
-	title_lbl.modulate = Color("#1d1006")
-	title_lbl.text = voucher.display_title if not voucher.display_title.is_empty() else "SCRATCH WIN"
-	card.add_child(title_lbl)
-
-	var amt_lbl: Label3D = Label3D.new()
-	amt_lbl.font = _font
-	amt_lbl.font_size = 44
-	amt_lbl.pixel_size = 0.00040
-	amt_lbl.position = Vector3(0.0, SCRATCH_CARD_SIZE.y * 0.5 + 0.0012, 0.012)
-	amt_lbl.rotation.x = -PI * 0.5
-	amt_lbl.modulate = GOLD_BRIGHT if voucher.is_big_win else Color("#184f2b")
-	amt_lbl.outline_size = 6
-	amt_lbl.outline_modulate = Color("#0c0a12")
-	amt_lbl.text = "$%d" % voucher.payout
-	card.add_child(amt_lbl)
-
 	return card
 
 
@@ -590,7 +733,7 @@ func _build_tito_slip_mesh(voucher: PayoutVoucher) -> Node3D:
 
 	var rim: MeshInstance3D = MeshInstance3D.new()
 	rim.name = "TitoGlowRim"
-	rim.mesh = _geo.box(Vector3(TITO_SLIP_SIZE.x + 0.006, 0.0011, TITO_SLIP_SIZE.z + 0.006), 0.0)
+	rim.mesh = _tito_rim_mesh
 	rim.material_override = _jackpot_border_mat if voucher.is_big_win else _gold_border_mat
 	slip.add_child(rim)
 
@@ -601,39 +744,19 @@ func _build_tito_slip_mesh(voucher: PayoutVoucher) -> Node3D:
 	paper.position = Vector3(0.0, 0.00035, 0.0)
 	slip.add_child(paper)
 
-	var band: MeshInstance3D = MeshInstance3D.new()
-	band.mesh = _tito_header_mesh
-	band.material_override = _tito_header_mat
-	band.position = Vector3(0.0, TITO_SLIP_SIZE.y * 0.5 + 0.0005, -0.022)
-	slip.add_child(band)
-
-	# 机打防伪条码纹路
-	var bar_pattern: Array[float] = [0.0022, 0.0012, 0.0030, 0.0014, 0.0026, 0.0012, 0.0034, 0.0016, 0.0020, 0.0028, 0.0014, 0.0024]
-	var bx: float = -0.048
-	for b_i: int in range(bar_pattern.size()):
-		var bw: float = bar_pattern[b_i]
-		var bar: MeshInstance3D = MeshInstance3D.new()
-		bar.mesh = _geo.box(Vector3(bw, 0.00025, 0.014), 0.0)
-		bar.material_override = _tito_ink_mat
-		bar.position = Vector3(bx, TITO_SLIP_SIZE.y * 0.5 + 0.00055, 0.018)
-		slip.add_child(bar)
-		bx += bw + 0.0052
-
-	var hdr_lbl: Label3D = Label3D.new()
-	hdr_lbl.font = _font
-	hdr_lbl.font_size = 28
-	hdr_lbl.pixel_size = 0.00030
-	hdr_lbl.position = Vector3(0.0, TITO_SLIP_SIZE.y * 0.5 + 0.0009, -0.022)
-	hdr_lbl.rotation.x = -PI * 0.5
-	hdr_lbl.modulate = Color("#092226")
-	hdr_lbl.text = "CASHOUT VOUCHER · TITO"
-	slip.add_child(hdr_lbl)
+	# 复用全局缓存的 TITO 基础纹理模板（含顶部红金彩带与热敏条码），避免逐张生成 12+ 几何体与多重字形光栅化。
+	var face: MeshInstance3D = MeshInstance3D.new()
+	face.name = "TitoTemplateFace"
+	face.mesh = _tito_face_mesh
+	face.material_override = _tito_face_mat
+	face.position = Vector3(0.0, TITO_SLIP_SIZE.y * 0.5 + 0.00045, 0.0)
+	slip.add_child(face)
 
 	var amt_lbl: Label3D = Label3D.new()
 	amt_lbl.font = _font
-	amt_lbl.font_size = 44
-	amt_lbl.pixel_size = 0.00038
-	amt_lbl.position = Vector3(0.0, TITO_SLIP_SIZE.y * 0.5 + 0.0009, -0.002)
+	amt_lbl.font_size = 48
+	amt_lbl.pixel_size = 0.00035
+	amt_lbl.position = Vector3(0.0, TITO_SLIP_SIZE.y * 0.5 + 0.0009, -0.004)
 	amt_lbl.rotation.x = -PI * 0.5
 	amt_lbl.modulate = Color("#12151f")
 	amt_lbl.text = "$%d.00" % voucher.payout
@@ -661,13 +784,8 @@ func _build_winning_ticket_mesh(ticket: TicketData, is_big: bool) -> Node3D:
 	core.material_override = _paper_core_mat
 	card.add_child(core)
 
-	# 真实已撕开的中奖票面（一次性烘焙成静态纹理后立即销毁临时 SubViewport）
-	var face_mat: StandardMaterial3D = StandardMaterial3D.new()
-	face_mat.albedo_color = Color("#f6f3ec")
-	face_mat.albedo_texture = _create_fallback_win_texture(theme)
-	face_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	face_mat.roughness = 0.82
-	face_mat.metallic_specular = 0.16
+	# 按 (theme_id, payout_tier) 共享缓存中奖小票材质与贴图；首次未命中才入每帧限额串行烘焙队列。
+	var face_mat: StandardMaterial3D = _get_or_bake_winning_face_material(ticket, theme)
 
 	var face: MeshInstance3D = MeshInstance3D.new()
 	face.name = "TicketFace"
@@ -675,8 +793,6 @@ func _build_winning_ticket_mesh(ticket: TicketData, is_big: bool) -> Node3D:
 	face.material_override = face_mat
 	face.position = Vector3(0.0, TICKET_CORE_THICKNESS * 0.5 + 0.00018, 0.0)
 	card.add_child(face)
-
-	_bake_winning_face_texture(ticket, theme, face_mat, card)
 
 	# 还原撕开后的翻折拉片外观
 	if ticket.theme_id == "karrots":
@@ -723,67 +839,77 @@ func _build_winning_ticket_mesh(ticket: TicketData, is_big: bool) -> Node3D:
 	return card
 
 
-func _bake_winning_face_texture(
-	ticket: TicketData,
-	theme: TicketThemeData,
-	target_mat: StandardMaterial3D,
-	owner_card: Node3D
-) -> void:
+func _resolve_win_cache_key(ticket: TicketData) -> String:
+	var best_payout: int = 0
+	var best_symbol: String = ""
+	for w: Dictionary in ticket.windows:
+		var wp: int = int(w.get("payout", 0))
+		if wp > best_payout:
+			best_payout = wp
+			var syms: Array = w.get("symbols", [])
+			if not syms.is_empty():
+				best_symbol = String(syms[0])
+	if best_payout <= 0:
+		best_payout = maxi(ticket.total_payout, ticket.get_base_payout())
+	return "%s:%s:%d" % [ticket.theme_id, best_symbol, best_payout]
+
+
+func _get_or_bake_winning_face_material(ticket: TicketData, theme: TicketThemeData) -> StandardMaterial3D:
+	var cache_key: String = _resolve_win_cache_key(ticket)
+	if _win_face_mat_cache.has(cache_key):
+		return _win_face_mat_cache[cache_key] as StandardMaterial3D
+
+	var face_mat: StandardMaterial3D = StandardMaterial3D.new()
+	face_mat.albedo_color = Color("#f6f3ec")
+	face_mat.albedo_texture = _get_fallback_win_texture(theme)
+	face_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	face_mat.roughness = 0.82
+	face_mat.metallic_specular = 0.16
+	_win_face_mat_cache[cache_key] = face_mat
+
 	if DisplayServer.get_name() == "headless":
-		return
-	var canvas: Control
-	if ticket.theme_id == "karrots" and ticket.windows.size() == 1:
-		canvas = KarrotsPrint.new(KarrotsPrint.Plate.RESULT, ticket, theme)
-	elif ticket.theme_id == "brew_pub_joe" and ticket.windows.size() == BrewPubJoePrint.WINDOW_COUNT:
-		canvas = BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, ticket, theme)
-	elif ticket.theme_id == "one_nation_one_flag" and ticket.windows.size() == 1:
-		canvas = OneNationPrint.new(OneNationPrint.Plate.RESULT, ticket, theme)
-	else:
-		canvas = _WinningRevealCanvas.new(ticket, theme, _font, _reg_font)
+		return face_mat
 
 	var is_slim_bake: bool = ticket.theme_id == "brew_pub_joe" or ticket.theme_id == "one_nation_one_flag"
 	var bake_size: Vector2i = BREW_WIN_BAKE_TEX_SIZE if is_slim_bake else WIN_BAKE_TEX_SIZE
-	var vp: SubViewport = SubViewport.new()
-	vp.size = bake_size
-	vp.transparent_bg = false
-	vp.disable_3d = true
-	vp.gui_disable_input = true
-	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
-	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	canvas.position = Vector2.ZERO
-	canvas.size = Vector2(bake_size)
-	vp.add_child(canvas)
-	add_child(vp)
-	_active_bakers.append(vp)
-	_finalize_winning_bake(vp, target_mat, owner_card)
+	var mat_id: int = face_mat.get_instance_id()
+	var theme_id: String = ticket.theme_id
+	var font_ref: SystemFont = _font
+	var reg_font_ref: SystemFont = _reg_font
+
+	Surfaces.enqueue_viewport_bake(
+		self,
+		bake_size,
+		func() -> Control:
+			if theme_id == "karrots" and ticket.windows.size() == 1:
+				return KarrotsPrint.new(KarrotsPrint.Plate.RESULT, ticket, theme)
+			if theme_id == "brew_pub_joe" and ticket.windows.size() == BrewPubJoePrint.WINDOW_COUNT:
+				return BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, ticket, theme)
+			if theme_id == "one_nation_one_flag" and ticket.windows.size() == 1:
+				return OneNationPrint.new(OneNationPrint.Plate.RESULT, ticket, theme)
+			return _WinningRevealCanvas.new(ticket, theme, font_ref, reg_font_ref),
+		func(baked: ImageTexture) -> void:
+			_win_face_mat_baked[cache_key] = true
+			var target: StandardMaterial3D = instance_from_id(mat_id) as StandardMaterial3D
+			if target != null:
+				target.albedo_texture = baked,
+		0,
+		true
+	)
+	return face_mat
 
 
-func _finalize_winning_bake(vp: SubViewport, target_mat: StandardMaterial3D, owner_card: Node3D) -> void:
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	if is_instance_valid(owner_card):
-		var tex: ViewportTexture = vp.get_texture()
-		if tex != null:
-			var img: Image = tex.get_image()
-			if img != null and not img.is_empty():
-				img.generate_mipmaps()
-				target_mat.albedo_texture = ImageTexture.create_from_image(img)
-	_active_bakers.erase(vp)
-	vp.queue_free()
-
-
-func _create_fallback_win_texture(theme: TicketThemeData) -> ImageTexture:
+func _get_fallback_win_texture(theme: TicketThemeData) -> ImageTexture:
+	if _fallback_win_tex_cache.has(theme.theme_id):
+		return _fallback_win_tex_cache[theme.theme_id] as ImageTexture
 	var img: Image = Image.create(64, 96, false, Image.FORMAT_RGB8)
 	img.fill(Color("#f4efe0"))
 	img.fill_rect(Rect2i(4, 4, 56, 16), theme.primary_color)
 	img.fill_rect(Rect2i(8, 28, 48, 42), Color("#fff1b3"))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	var tex: ImageTexture = ImageTexture.create_from_image(img)
+	_fallback_win_tex_cache[theme.theme_id] = tex
+	return tex
 
 
 func _clear_active_bakers() -> void:
@@ -802,6 +928,13 @@ func _clear_ticket_stack() -> void:
 				_detach_headless_geometry_bases(card)
 			card.queue_free()
 	_stacked_tickets.clear()
+	_total_voucher_count = 0
+	_overflow_count = 0
+	if _overflow_slab != null:
+		_overflow_slab.visible = false
+		_overflow_slab.scale.y = 0.001
+	if _stack_root != null:
+		_stack_root.position.y = 0.0
 	_stack_top_y = STACK_BASE_POS.y
 	_chip_column_height = 0.0
 
@@ -926,6 +1059,15 @@ func _build_bill_mesh(bill_tier: String = "green") -> Node3D:
 
 
 func _build_tray_visuals() -> void:
+	_overflow_slab = MeshInstance3D.new()
+	_overflow_slab.name = "OverflowTicketSlab"
+	_overflow_slab.mesh = _overflow_slab_mesh
+	_overflow_slab.material_override = _overflow_slab_mat
+	_overflow_slab.position = STACK_BASE_POS
+	_overflow_slab.scale = Vector3(1.0, 0.001, 1.0)
+	_overflow_slab.visible = false
+	add_child(_overflow_slab)
+
 	_stack_root = Node3D.new()
 	_stack_root.name = "WinningTicketStack"
 	add_child(_stack_root)
@@ -997,6 +1139,7 @@ func _build_tray_visuals() -> void:
 			add_child(pin)
 
 	_tray_light = OmniLight3D.new()
+	_tray_light.visible = _at_cashout
 	_tray_light.name = "TrayGlowLight"
 	_tray_light.position = Vector3(0.0, 0.20, pad_z)
 	_tray_light.light_color = MINT_COLOR
@@ -1058,16 +1201,108 @@ func _build_tray_visuals() -> void:
 	var props: Props = Props.new()
 	_vip_card = Node3D.new()
 	_vip_card.name = "VipTrayInlay"
-	_vip_card.position = Vector3(0.328, 0.057, 0.459)
+	# Chrome lip ends at z=457.5 mm. Leave clearance for the 2.65 mm back.
+	_vip_card.position = Vector3(0.328, 0.057, 0.4603)
 	add_child(_vip_card)
 	props.build_card(_vip_card, false)
+	if _vip_card.get_child_count() > 0:
+		_vip_prop_root = _vip_card.get_child(0) as Node3D
 
 	_dice_prop = Node3D.new()
 	_dice_prop.name = "CashoutDiceProp"
 	_dice_prop.position = Vector3(-0.558, 0.002, 0.245)
 	_dice_prop.visible = false
 	add_child(_dice_prop)
-	props.build_dice_set(_dice_prop, false)
+	_dice_prop_root = props.build_dice_set(_dice_prop, false)
+	if _dice_prop_root != null:
+		_dice_die1 = _dice_prop_root.get_node_or_null("DicePair/Die1") as Node3D
+		_dice_die2 = _dice_prop_root.get_node_or_null("DicePair/Die2") as Node3D
+		_dice_pip_gold_mat = _dice_prop_root.get_meta("pip_gold_mat", null) as StandardMaterial3D
+		_dice_pip_crimson_mat = _dice_prop_root.get_meta("pip_crimson_mat", null) as StandardMaterial3D
+		_dice_tray_glow_mat = _dice_prop_root.get_meta("tray_glow_mat", null) as StandardMaterial3D
+		_dice_tray_aura_mat = _dice_prop_root.get_meta("tray_aura_mat", null) as StandardMaterial3D
+	# 翻倍骰胜负扩散光环 + 局部灯光 + 胜/负分层粒子
+	var ring_path: PackedVector3Array = PackedVector3Array()
+	for ri: int in range(33):
+		var a: float = TAU * float(ri) / 32.0
+		ring_path.append(Vector3(cos(a) * 0.044, 0.0, sin(a) * 0.044))
+	_dice_ring_mat = StandardMaterial3D.new()
+	_dice_ring_mat.albedo_color = Color(0.42, 1.0, 0.66, 0.0)
+	_dice_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_dice_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_dice_ring_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_dice_ring_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_dice_ring_mesh = MeshInstance3D.new()
+	_dice_ring_mesh.name = "DiceBurstRing"
+	_dice_ring_mesh.mesh = _geo.tube(ring_path, 0.0026)
+	_dice_ring_mesh.material_override = _dice_ring_mat
+	_dice_ring_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_dice_ring_mesh.visible = false
+	_dice_prop.add_child(_dice_ring_mesh)
+
+	_dice_light = OmniLight3D.new()
+	_dice_light.name = "DiceFxLight"
+	_dice_light.position = Vector3(0.0, 0.082, 0.0)
+	_dice_light.light_color = Color("#ffbe42")
+	_dice_light.light_energy = 0.0
+	_dice_light.visible = false
+	_dice_light.omni_range = 0.36
+	_dice_light.shadow_enabled = false
+	_dice_prop.add_child(_dice_light)
+
+	var win_p_mesh: BoxMesh = BoxMesh.new()
+	win_p_mesh.size = Vector3(0.0065, 0.0065, 0.0065)
+	var win_p_mat: StandardMaterial3D = StandardMaterial3D.new()
+	win_p_mat.albedo_color = Color("#88ffba")
+	win_p_mat.emission_enabled = true
+	win_p_mat.emission = Color("#ffe055")
+	win_p_mat.emission_energy_multiplier = 2.8
+	win_p_mesh.material = win_p_mat
+	_dice_win_particles = CPUParticles3D.new()
+	_dice_win_particles.name = "DiceWinParticles"
+	_dice_win_particles.position = Vector3(0.0, 0.025, 0.0)
+	_dice_win_particles.mesh = win_p_mesh
+	_dice_win_particles.amount = 24
+	_dice_win_particles.lifetime = 0.72
+	_dice_win_particles.one_shot = true
+	_dice_win_particles.explosiveness = 0.78
+	_dice_win_particles.emitting = false
+	_dice_win_particles.visible = false
+	_dice_win_particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_dice_win_particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	_dice_win_particles.emission_sphere_radius = 0.032
+	_dice_win_particles.direction = Vector3(0.0, 1.0, 0.0)
+	_dice_win_particles.spread = 34.0
+	_dice_win_particles.gravity = Vector3(0.0, 0.10, 0.0)
+	_dice_win_particles.initial_velocity_min = 0.16
+	_dice_win_particles.initial_velocity_max = 0.36
+	_dice_prop.add_child(_dice_win_particles)
+
+	var lose_p_mesh: BoxMesh = BoxMesh.new()
+	lose_p_mesh.size = Vector3(0.0055, 0.0055, 0.0055)
+	var lose_p_mat: StandardMaterial3D = StandardMaterial3D.new()
+	lose_p_mat.albedo_color = Color("#ff3b5c")
+	lose_p_mat.emission_enabled = true
+	lose_p_mat.emission = Color("#d91432")
+	lose_p_mat.emission_energy_multiplier = 2.4
+	lose_p_mesh.material = lose_p_mat
+	_dice_lose_particles = CPUParticles3D.new()
+	_dice_lose_particles.name = "DiceLoseParticles"
+	_dice_lose_particles.position = Vector3(0.0, 0.020, 0.0)
+	_dice_lose_particles.mesh = lose_p_mesh
+	_dice_lose_particles.amount = 14
+	_dice_lose_particles.lifetime = 0.45
+	_dice_lose_particles.one_shot = true
+	_dice_lose_particles.explosiveness = 0.85
+	_dice_lose_particles.emitting = false
+	_dice_lose_particles.visible = false
+	_dice_lose_particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_dice_lose_particles.direction = Vector3(0.0, 0.7, 0.0)
+	_dice_lose_particles.spread = 65.0
+	_dice_lose_particles.gravity = Vector3(0.0, -1.2, 0.0)
+	_dice_lose_particles.initial_velocity_min = 0.10
+	_dice_lose_particles.initial_velocity_max = 0.22
+	_dice_prop.add_child(_dice_lose_particles)
 
 
 func _build_click_area() -> void:
@@ -1076,7 +1311,7 @@ func _build_click_area() -> void:
 	_click_area.position = Vector3(0.0, 0.095, STACK_BASE_POS.z)
 	_click_area.collision_layer = 1
 	_click_area.collision_mask = 0
-	_click_area.input_ray_pickable = true
+	_click_area.input_ray_pickable = false
 
 	var shape: BoxShape3D = BoxShape3D.new()
 	shape.size = Vector3(0.86, 0.19, 0.56)
@@ -1110,6 +1345,12 @@ func _on_area_input_event(
 	_normal: Vector3,
 	_shape_idx: int
 ) -> void:
+	if not _at_cashout or GameState.current_station != "cashout":
+		return
+	if GameState.is_station_moving or GameState.is_mode_switching:
+		return
+	if GameState.is_vault_open or GameState.is_license_rack_open or not GameState.has_pending_vouchers():
+		return
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if mouse == null or not mouse.pressed or mouse.button_index != MOUSE_BUTTON_LEFT:
 		return
@@ -1117,6 +1358,10 @@ func _on_area_input_event(
 
 
 func _refresh_visuals() -> void:
+	_click_area.input_ray_pickable = _at_cashout and GameState.has_pending_vouchers()
+	if not _click_area.input_ray_pickable and _hovered:
+		_hovered = false
+		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 	if _winnings_label == null:
 		return
 	var vip_bonus: int = GameState.get_vip_cashout_bonus(_pending_total)
@@ -1199,20 +1444,19 @@ func _init_resources() -> void:
 	_strip_flap_mesh = BoxMesh.new()
 	_strip_flap_mesh.size = Vector3(0.020, 0.0006, 0.018)
 
-	_scratch_body_mesh = BoxMesh.new()
-	_scratch_body_mesh.size = SCRATCH_CARD_SIZE
-
-	_scratch_rim_mesh = BoxMesh.new()
-	_scratch_rim_mesh.size = Vector3(SCRATCH_CARD_SIZE.x + 0.007, 0.0016, SCRATCH_CARD_SIZE.z + 0.007)
-
-	_scratch_foil_mesh = BoxMesh.new()
-	_scratch_foil_mesh.size = Vector3(0.036, 0.0004, 0.044)
+	_tito_rim_mesh = _geo.box(Vector3(TITO_SLIP_SIZE.x + 0.006, 0.0011, TITO_SLIP_SIZE.z + 0.006), 0.0)
 
 	_tito_body_mesh = BoxMesh.new()
 	_tito_body_mesh.size = TITO_SLIP_SIZE
 
+	_tito_face_mesh = PlaneMesh.new()
+	_tito_face_mesh.size = Vector2(TITO_SLIP_SIZE.x - 0.004, TITO_SLIP_SIZE.z - 0.004)
+
 	_tito_header_mesh = BoxMesh.new()
 	_tito_header_mesh.size = Vector3(TITO_SLIP_SIZE.x - 0.008, 0.00035, 0.016)
+
+	_overflow_slab_mesh = BoxMesh.new()
+	_overflow_slab_mesh.size = Vector3(TICKET_BORDER_SIZE.x, 1.0, TICKET_BORDER_SIZE.z)
 
 	_chip_cyl_mesh = CylinderMesh.new()
 	_chip_cyl_mesh.top_radius = CHIP_RADIUS
@@ -1345,27 +1589,22 @@ func _init_resources() -> void:
 	_gold_bill_strap_mat.emission = Color("#ff4778")
 	_gold_bill_strap_mat.emission_energy_multiplier = 0.45
 
-	_scratch_base_mat = StandardMaterial3D.new()
-	_scratch_base_mat.albedo_color = Color("#1e2640")
-	_scratch_base_mat.metallic = 0.55
-	_scratch_base_mat.roughness = 0.26
-	_surfaces.apply(_scratch_base_mat, &"brushed", 0.08)
-
-	_scratch_foil_mat = StandardMaterial3D.new()
-	_scratch_foil_mat.albedo_color = Color("#ced6e6")
-	_scratch_foil_mat.metallic = 0.86
-	_scratch_foil_mat.roughness = 0.20
-
-	_scratch_reveal_mat = StandardMaterial3D.new()
-	_scratch_reveal_mat.albedo_color = Color("#fff2be")
-	_scratch_reveal_mat.roughness = 0.52
-	_scratch_reveal_mat.emission_enabled = true
-	_scratch_reveal_mat.emission = Color("#ffe082")
-	_scratch_reveal_mat.emission_energy_multiplier = 0.35
-
 	_tito_paper_mat = StandardMaterial3D.new()
 	_tito_paper_mat.albedo_color = Color("#f4f6f4")
 	_tito_paper_mat.roughness = 0.88
+
+	_tito_face_mat = StandardMaterial3D.new()
+	_tito_face_mat.albedo_color = Color.WHITE
+	_tito_face_mat.albedo_texture = _surfaces.tito_slip_texture(Vector2i(256, 128))
+	_tito_face_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_tito_face_mat.roughness = 0.84
+
+	_overflow_slab_mat = StandardMaterial3D.new()
+	_overflow_slab_mat.albedo_color = Color("#efe5cc")
+	_overflow_slab_mat.roughness = 0.82
+	_overflow_slab_mat.emission_enabled = true
+	_overflow_slab_mat.emission = GOLD_COLOR
+	_overflow_slab_mat.emission_energy_multiplier = 0.22
 
 	_tito_header_mat = StandardMaterial3D.new()
 	_tito_header_mat.albedo_color = Color("#6be6d0")

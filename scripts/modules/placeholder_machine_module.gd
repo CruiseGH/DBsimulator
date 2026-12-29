@@ -1,7 +1,7 @@
 extends StationModuleBase
 class_name PlaceholderMachineModule
 
-## 通用中槽占位/预览机台模块：用于新解锁的后续博彩项目（刮刮乐/筹码桌/老虎机）及自动化测试验证热切换闭环。
+## 通用中槽占位/预览机台模块：用于新解锁的后续博彩项目（如黑市筹码桌等）及自动化测试验证热切换闭环。
 
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
@@ -39,10 +39,15 @@ func _build_visuals() -> void:
 	var left_lit: StandardMaterial3D = _make_lit(left_col, 1.45)
 	var right_lit: StandardMaterial3D = _make_lit(right_col, 1.45)
 
-	# 机台主箱体（与拉片机同尺寸包络 1.42 × 1.92 × 0.70，严丝合缝坐落于静态底座上）
+	# 机台主箱体（原生包络 1.44 × 1.9675 × 0.808，含四只贴地调平脚，通过 cabinet_bounds() 自动对齐统一机位基准）
 	_box(Vector3(0.0, 1.02, 0.0), Vector3(1.40, 1.82, 0.68), shell_mat, 0.036)
 	_box(Vector3(0.0, 0.09, 0.0), Vector3(1.36, 0.09, 0.66), ink_mat, 0.014)
 	_box(Vector3(0.0, 1.94, 0.0), Vector3(1.44, 0.055, 0.72), steel_mat, 0.014)
+	for sx: int in [-1, 1]:
+		for sz: int in [-1, 1]:
+			var fx: float = float(sx) * 0.56
+			var fz: float = float(sz) * 0.25
+			_box(Vector3(fx, 0.0225, fz), Vector3(0.11, 0.045, 0.11), ink_mat, 0.008)
 
 	# 正面深腔显示幕墙与左右霓虹导轨
 	_box(Vector3(0.0, 1.16, 0.35), Vector3(1.24, 1.24, 0.04), ink_mat, 0.012)
@@ -134,3 +139,7 @@ func _box(pos: Vector3, size: Vector3, mat: StandardMaterial3D, bevel: float = 0
 	part.material_override = mat
 	add_child(part)
 	return part
+
+
+func cabinet_bounds() -> AABB:
+	return AABB(Vector3(-0.72, 0.0, -0.36), Vector3(1.44, 1.9675, 0.808))

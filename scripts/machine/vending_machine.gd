@@ -7,16 +7,24 @@ const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
 const Props = preload("res://scripts/scene/shop_prop_builder.gd")
+const CLIP_SHADER: Shader = preload("res://assets/shaders/prop_plane_clip.gdshader")
 const BILL_VALUES: Array[int] = [10, 20, 50]
 const BILL_VALUES_UPGRADED: Array[int] = [10, 20, 50, 100]
 const SELECT_PITCHES: Array[float] = [0.94, 1.0, 1.08]
 const BUTTON_PRESS_TIME: float = 0.045
 const FEED_INTERVAL: float = 0.06
+const MIN_FEED_INTERVAL: float = 0.012
+const MAX_DISPENSE_FEED_DURATION: float = 1.60
+const MAX_VISUAL_EJECT_COUNT: int = 36
+const MAGNET_DURATION: float = 0.65
 const FLIGHT_TIME: float = 0.32
 const STACK_LIMIT: int = 24
 const CHUTE_STACK_BOTTOM_Y: float = 1.025
 const CHUTE_STACK_MAX_H: float = 0.226
 const KARROTS_MAGAZINE_SIZE: int = 200
+const DEFAULT_SELECTED_COLUMN: int = 2
+# 最窄票仓玻璃宽 140 mm，光幕半宽 22 mm，两侧各留 2 mm。
+const SCANNER_TRAVEL: float = 0.046
 const RELOAD_SLIDE_TIME: float = 0.44
 const MINT: Color = Color("65ffbe")
 const WARM: Color = Color("ffde87")
@@ -42,10 +50,11 @@ var _wallet: Label3D
 var _chute_prompt: Label3D
 var _chute_pickup: Area3D
 var _chute_pickup_shape: CollisionShape3D
-var _selected: int = 0
+var _selected: int = DEFAULT_SELECTED_COLUMN
 var _at_machine: bool = true
 var _module_active: bool = true
 var _dispensing: bool = false
+var _skip_dispense_requested: bool = false
 var _chute_hovered: bool = false
 var _chute_count: int = 0
 var _hovered: MeshInstance3D
@@ -81,18 +90,40 @@ var _cap_push_tweens: Dictionary = {}
 var _sample_holders: Array[Node3D] = []
 var _reload_cover: Node3D
 var _reload_caption: Label3D
+var _scan_motion: Tween
+var _fx_time: float = 0.0
 var _scanner_roots: Array[Node3D] = []
 var _scanner_labels: Array[Label3D] = []
 var _scanner_led_mats: Array[StandardMaterial3D] = []
+var _scanner_heads: Array[Node3D] = []
+var _scanner_curtain_mats: Array[StandardMaterial3D] = []
+var _scanner_mini_bars: Array[Array] = []
+var _scanner_sweep_times: Array[float] = []
 var _force_reload_root: Node3D
 var _bill_buttons_default: Node3D
 var _bill_buttons_upgraded: Node3D
+var _high_bill_fx_rig: Node3D
 var _high_bill_led_mat: StandardMaterial3D
+var _high_bill_led_b_mat: StandardMaterial3D
 var _high_bill_led_halo: MeshInstance3D
-var _high_bill_led_tween: Tween
+var _high_bill_uv_bar_mat: StandardMaterial3D
+var _high_bill_uv_sweep: MeshInstance3D
+var _high_bill_uv_sweep_mat: StandardMaterial3D
+var _high_bill_reward: Node3D
+var _feeding_bill: MeshInstance3D
+var _bill_slide: Tween
+var _bill_paper_mat: ShaderMaterial
+var _bill_ink_mat: ShaderMaterial
+var _high_bill_bonus_fx_time: float = 0.0
 var _magnet_root: Node3D
 var _magnet_lv1: Node3D
 var _magnet_lv2: Node3D
+var _magnet_prop_lv1: Node3D
+var _magnet_prop_lv2: Node3D
+var _magnet_fx_time: float = 0.0
+var _magnet_target_x: float = 0.0
+var _magnet_waves: Array[MeshInstance3D] = []
+var _magnet_sparks: Array[MeshInstance3D] = []
 
 
 func _ready() -> void:
@@ -129,6 +160,8 @@ func _ready() -> void:
 	_flap_mat = _make_chute_flap_material()
 	_cap_grad_tex = _surfaces.button_cap_gradient(Vector2i(256, 256))
 	_cap_lens_mat = _make_button_lens_material()
+	_bill_paper_mat = _make_bill_clip_mat(Color("96da86"), 0.54)
+	_bill_ink_mat = _make_bill_clip_mat(Color("185539"), 0.0)
 	_build_cabinet()
 	for i: int in range(_themes.size()):
 		var pool: DealPool = DealPool.new(_themes[i])
@@ -138,7 +171,9 @@ func _ready() -> void:
 	_build_chute()
 	_build_lucky_magnet_mount()
 	_batch_static_parts(self)
-	_select(0)
+	# Dynamic sparks must remain individual meshes after static batching.
+	_build_magnet_waves()
+	_select(DEFAULT_SELECTED_COLUMN)
 	_update_cash(GameState.cash, 0)
 	_update_credit(GameState.machine_credit)
 	_sync_machine_upgrades()
@@ -161,7 +196,25 @@ func _material(color: Color, glow: float = 0.0) -> StandardMaterial3D:
 	return mat
 
 
-func _mesh(parent: Node3D, pos: Vector3, shape: Mesh, mat: StandardMaterial3D) -> MeshInstance3D:
+func _make_bill_clip_mat(color: Color, glow: float = 0.0) -> ShaderMaterial:
+	var mat: ShaderMaterial = ShaderMaterial.new()
+	mat.shader = CLIP_SHADER
+	mat.set_shader_parameter(&"albedo_color", color)
+	mat.set_shader_parameter(&"use_albedo_texture", false)
+	mat.set_shader_parameter(&"roughness", 0.92)
+	mat.set_shader_parameter(&"metallic", 0.0)
+	mat.set_shader_parameter(&"specular", 0.04)
+	mat.set_shader_parameter(&"emission_color", Vector3(color.r, color.g, color.b))
+	mat.set_shader_parameter(&"emission_energy", glow)
+	mat.set_shader_parameter(&"use_emission_texture", false)
+	mat.set_shader_parameter(&"clip_enabled", true)
+	mat.set_shader_parameter(&"clip_world_space", true)
+	mat.set_shader_parameter(&"clip_normal", Vector3.FORWARD)
+	mat.set_shader_parameter(&"clip_offset", 0.0)
+	return mat
+
+
+func _mesh(parent: Node3D, pos: Vector3, shape: Mesh, mat: Material) -> MeshInstance3D:
 	var part: MeshInstance3D = MeshInstance3D.new()
 	part.position = pos
 	part.mesh = shape
@@ -170,7 +223,7 @@ func _mesh(parent: Node3D, pos: Vector3, shape: Mesh, mat: StandardMaterial3D) -
 	return part
 
 
-func _box(parent: Node3D, pos: Vector3, size: Vector3, mat: StandardMaterial3D, bevel: float = 0.005) -> MeshInstance3D:
+func _box(parent: Node3D, pos: Vector3, size: Vector3, mat: Material, bevel: float = 0.005) -> MeshInstance3D:
 	return _mesh(parent, pos, _geo.box(size, bevel), mat)
 
 
@@ -426,12 +479,47 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 	var led_mat: StandardMaterial3D = _material(MINT, 1.45)
 	_rod(scanner_root, Vector3(-0.146, 0, 0.009), Vector3(-0.146, 0, 0.012), 0.009, _gold)
 	_mesh(scanner_root, Vector3(-0.146, 0, 0.012), _geo.dome(0.006, 0.005), led_mat).rotation.x = PI * 0.5
-	var scan_lbl: Label3D = _label(scanner_root, Vector3(0.010, 0, 0.011), "", 0.026, MINT)
+	var scan_lbl: Label3D = _label(scanner_root, Vector3(-0.016, 0, 0.011), "", 0.025, MINT)
 	scan_lbl.outline_size = 6
 	scan_lbl.outline_modulate = Color("#061014")
+	# 右侧 5 根迷你 3D 实时频谱柱（不与读数文字重叠）
+	var mini_bars: Array = []
+	for bi: int in range(5):
+		var bmat: StandardMaterial3D = _material(MINT, 1.25)
+		var bar: MeshInstance3D = _box(scanner_root, Vector3(0.114 + float(bi) * 0.010, -0.008, 0.011), Vector3(0.006, 0.016, 0.002), bmat, 0.0)
+		bar.name = "MiniSpec%d" % bi
+		mini_bars.append(bar)
+	# 可往复巡航的激光读头 + 下垂半透明青绿激光扫描幕（仅扫过下方票仓玻璃，不遮文字）
+	var read_head: MeshInstance3D = _box(scanner_root, Vector3(-SCANNER_TRAVEL, -0.015, 0.014), Vector3(0.042, 0.003, 0.003), led_mat, 0)
+	read_head.name = "ReadHead"
+	var curtain_grad: Gradient = Gradient.new()
+	curtain_grad.colors = PackedColorArray([Color(1, 1, 1, 0.9), Color(1, 1, 1, 0.42), Color(1, 1, 1, 0)])
+	curtain_grad.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
+	var curtain_tex: GradientTexture2D = GradientTexture2D.new()
+	curtain_tex.gradient = curtain_grad
+	curtain_tex.width = 32
+	curtain_tex.height = 16
+	curtain_tex.fill = GradientTexture2D.FILL_RADIAL
+	curtain_tex.fill_from = Vector2(0.5, 0.5)
+	curtain_tex.fill_to = Vector2(1.0, 0.5)
+	var curtain_mat: StandardMaterial3D = StandardMaterial3D.new()
+	curtain_mat.albedo_texture = curtain_tex
+	curtain_mat.albedo_color = Color(0.28, 1.0, 0.78, 0.14)
+	curtain_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	curtain_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	curtain_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	curtain_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	curtain_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	var curtain: MeshInstance3D = _mesh(read_head, Vector3(0.0, -0.132, -0.021), _geo.quad(Vector2(0.044, 0.215)), curtain_mat)
+	curtain.name = "LaserCurtain"
+	curtain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_scanner_roots.append(scanner_root)
 	_scanner_labels.append(scan_lbl)
 	_scanner_led_mats.append(led_mat)
+	_scanner_heads.append(read_head)
+	_scanner_curtain_mats.append(curtain_mat)
+	_scanner_mini_bars.append(mini_bars)
+	_scanner_sweep_times.append(0.0)
 	_refresh_scanner_display(index)
 
 
@@ -462,12 +550,13 @@ func _build_column_magazine(column: Node3D, index: int, theme: TicketThemeData) 
 	_box(column, Vector3(0, 1.026, 0.079), Vector3(glass_w + 0.008, 0.003, 0.005), _chrome, 0.001)
 
 	# 底部微型金属编号铭牌（CHUTE 01 / 02 / 03）
-	var badge_pos: Vector3 = Vector3(0, 1.016, 0.082)
-	_box(column, badge_pos, Vector3(0.122, 0.017, 0.003), _gold, 0.001)
-	_box(column, badge_pos + Vector3(0, 0, 0.0012), Vector3(0.115, 0.013, 0.002), _ink, 0.0)
-	_label(column, badge_pos + Vector3(0, 0, 0.0028), "CHUTE 0%d" % (index + 1), 0.013, Color("ffe8a6"))
-	for rx: float in [-0.054, 0.054]:
-		var riv: MeshInstance3D = _mesh(column, badge_pos + Vector3(rx, 0, 0.0018), _geo.dome(0.0024, 0.0018, 8, 3), _chrome)
+	# 背面贴合玻璃下压条前沿 z = 0.0815，底边高于价格条上沿 10.5 mm。
+	var badge_pos: Vector3 = Vector3(0, 1.026, 0.083)
+	_box(column, badge_pos, Vector3(0.130, 0.026, 0.003), _gold, 0.001)
+	_box(column, badge_pos + Vector3(0, 0, 0.002), Vector3(0.122, 0.022, 0.001), _ink, 0.0)
+	_label(column, badge_pos + Vector3(0, 0, 0.0035), "CHUTE 0%d" % (index + 1), 0.019, Color("ffe8a6"))
+	for rx: float in [-0.056, 0.056]:
+		var riv: MeshInstance3D = _mesh(column, badge_pos + Vector3(rx, 0, 0.0025), _geo.dome(0.0024, 0.0018, 8, 3), _chrome)
 		riv.rotation.x = PI * 0.5
 
 	# 堆叠彩票本体（锚定底部，随出票收缩高度且纸层纹理由上至下平滑位移）
@@ -520,9 +609,11 @@ func _build_controls() -> void:
 		for sy: float in [0.464, 0.786]:
 			_screw_cross(self, Vector3(sx, sy, 0.057), 0.0048)
 
-	_button(self, "BuyOne", Vector2(-0.483, 0.625), Vector2(0.214, 0.132), "BUY 1", 0.052, _buy.bind(false), false, 0.056)
-	_button(self, "PlayAll", Vector2(-0.115, 0.625), Vector2(0.410, 0.132), "PLAY ALL", 0.070, _buy.bind(true), false, 0.056)
-	_halo(Vector3(-0.115, 0.625, 0.0725), Vector2(0.58, 0.218), Color("ff1a2c"))
+	_button(self, "BuyOne", Vector2(-0.541, 0.625), Vector2(0.108, 0.132), "BUY\n×1", 0.036, _buy_batch.bind(1), false, 0.056)
+	_button(self, "BuyFive", Vector2(-0.401, 0.625), Vector2(0.108, 0.132), "BUY\n×5", 0.036, _buy_batch.bind(5), false, 0.056)
+	_button(self, "BuyTwenty", Vector2(-0.261, 0.625), Vector2(0.108, 0.132), "BUY\n×20", 0.036, _buy_batch.bind(20), false, 0.056)
+	_button(self, "PlayAll", Vector2(-0.038, 0.625), Vector2(0.256, 0.132), "PLAY ALL", 0.048, _buy_batch.bind(0), false, 0.056)
+	_halo(Vector3(-0.038, 0.625, 0.0725), Vector2(0.38, 0.218), Color("ff1a2c"))
 
 	# 票仓扫描仪解锁：花 $5 强制换新盒快捷按钮（平时隐藏）
 	_reload_cover = Node3D.new()
@@ -580,13 +671,22 @@ func _build_controls() -> void:
 				_geo.dome(0.0040, 0.0038, 12, 4), _green_led if led_i == 0 else _amber_led)
 		led_dome.rotation.x = PI * 0.5
 
-	# 大面额验钞模块专属金色状态灯（购买 high_bill_module 后点亮）
+	# 大面额验钞模块专属双黄巡检灯 + 紫外青绿导光扫描束 + $100 赠额金粒组件（独立挂于 HighBillFxRig 避免静态合批）
+	_high_bill_fx_rig = Node3D.new()
+	_high_bill_fx_rig.name = "HighBillFxRig"
+	add_child(_high_bill_fx_rig)
 	_high_bill_led_mat = _material(Color("5c481c"), 0.0)
-	_rod(self, Vector3(0.602, 0.678, 0.071), Vector3(0.602, 0.678, 0.076), 0.0068, _gold)
-	var gold_led: MeshInstance3D = _mesh(self, Vector3(0.602, 0.678, 0.076),
+	_high_bill_led_b_mat = _material(Color("5c481c"), 0.0)
+	_rod(_high_bill_fx_rig, Vector3(0.602, 0.678, 0.071), Vector3(0.602, 0.678, 0.076), 0.0068, _gold)
+	var gold_led: MeshInstance3D = _mesh(_high_bill_fx_rig, Vector3(0.602, 0.678, 0.076),
 			_geo.dome(0.0046, 0.0044, 12, 4), _high_bill_led_mat)
 	gold_led.name = "HighBillGoldLed"
 	gold_led.rotation.x = PI * 0.5
+	_rod(_high_bill_fx_rig, Vector3(0.205, 0.678, 0.071), Vector3(0.205, 0.678, 0.076), 0.0068, _gold)
+	var gold_led_b: MeshInstance3D = _mesh(_high_bill_fx_rig, Vector3(0.205, 0.678, 0.076),
+			_geo.dome(0.0046, 0.0044, 12, 4), _high_bill_led_b_mat)
+	gold_led_b.name = "HighBillGoldLedB"
+	gold_led_b.rotation.x = PI * 0.5
 	var gold_ramp: Gradient = Gradient.new()
 	gold_ramp.colors = PackedColorArray([Color(Color("ffcf48"), 0.72), Color(Color("ffcf48"), 0.0)])
 	var gold_tex: GradientTexture2D = GradientTexture2D.new()
@@ -599,9 +699,42 @@ func _build_controls() -> void:
 	gold_halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	gold_halo_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	gold_halo_mat.albedo_texture = gold_tex
-	_high_bill_led_halo = _mesh(self, Vector3(0.602, 0.678, 0.083), _geo.quad(Vector2(0.036, 0.036)), gold_halo_mat)
+	_high_bill_led_halo = _mesh(_high_bill_fx_rig, Vector3(0.602, 0.678, 0.083), _geo.quad(Vector2(0.036, 0.036)), gold_halo_mat)
 	_high_bill_led_halo.name = "HighBillGoldHalo"
 	_high_bill_led_halo.visible = false
+
+	# 进钞口紫外/青绿验钞光条与触发高速横扫光束
+	_high_bill_uv_bar_mat = _material(Color("45f7d4"), 0.0)
+	var uv_bar: MeshInstance3D = _box(_high_bill_fx_rig, Vector3(0.404, 0.642, 0.085), Vector3(0.324, 0.005, 0.004), _high_bill_uv_bar_mat, 0.001)
+	uv_bar.name = "HighBillUvBar"
+	uv_bar.visible = false
+	var uv_grad: Gradient = Gradient.new()
+	uv_grad.colors = PackedColorArray([Color(1, 1, 1, 0.95), Color(1, 1, 1, 0.42), Color(1, 1, 1, 0)])
+	uv_grad.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
+	var uv_tex: GradientTexture2D = GradientTexture2D.new()
+	uv_tex.gradient = uv_grad
+	uv_tex.width = 32
+	uv_tex.height = 16
+	uv_tex.fill = GradientTexture2D.FILL_RADIAL
+	uv_tex.fill_from = Vector2(0.5, 0.5)
+	uv_tex.fill_to = Vector2(1.0, 0.5)
+	_high_bill_uv_sweep_mat = StandardMaterial3D.new()
+	_high_bill_uv_sweep_mat.albedo_texture = uv_tex
+	_high_bill_uv_sweep_mat.albedo_color = Color(0.30, 1.0, 0.85, 0.0)
+	_high_bill_uv_sweep_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_high_bill_uv_sweep_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_high_bill_uv_sweep_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_high_bill_uv_sweep_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_high_bill_uv_sweep_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_high_bill_uv_sweep = _mesh(_high_bill_fx_rig, Vector3(0.404, 0.624, 0.092), _geo.quad(Vector2(0.072, 0.044)), _high_bill_uv_sweep_mat)
+	_high_bill_uv_sweep.name = "HighBillUvSweep"
+	_high_bill_uv_sweep.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_high_bill_uv_sweep.visible = false
+
+	_high_bill_reward = Props.new().build_bill_reward(_high_bill_fx_rig)
+	# Confine the award to the fascia below the credit window (bottom y=0.716).
+	_high_bill_reward.position = Vector3(0.404, 0.634, 0.118)
+	_high_bill_reward.scale = Vector3.ONE * 0.00123
 
 	# 紧凑内嵌倒角漏斗进钞框（无厚重下垂黑杠，彻底释放与下方 $10/$20/$50 的视觉间距）
 	_mesh(self, Vector3(0.404, 0.614, 0.078),
@@ -748,38 +881,162 @@ func _build_chute() -> void:
 
 
 func _build_lucky_magnet_mount() -> void:
-	# 挂载于售货机右侧立柱外缘安全空位（x = 0.722, y = 1.34），完全避让票仓视窗、按钮与门锁。
+	# 挂载于售货机右侧中上部立柱外缘安全空位（y = 1.135），在主镜头下彻底避开背景管道压力表（x=0.997, y=1.303），
+	# 同时严格避让下方 T-Handle 安全门锁（y <= 0.928）与前缘蓝色霓虹灯管。
 	_magnet_root = Node3D.new()
 	_magnet_root.name = "LuckyMagnetMount"
-	_magnet_root.position = Vector3(0.724, 1.345, 0.014)
-	_magnet_root.rotation = Vector3(0.0, -0.18, -PI * 0.5)
+	_magnet_root.position = Vector3(0.718, 1.135, 0.014)
+	_magnet_root.rotation = Vector3(0.0, -0.14, 0.0)
 	_magnet_root.visible = false
 	add_child(_magnet_root)
+
+	# 黑市外挂改装抱箍/L型角铁安装座 + 防刮橡胶垫片 + 紧固螺栓 + 接线柱与编织电源线
+	var retrofit: Node3D = Node3D.new()
+	retrofit.name = "RetrofitBracket"
+	_magnet_root.add_child(retrofit)
+
+	# 1) 贴合机台右侧立柱的橡胶防刮垫片与重型钢制背板
+	_box(retrofit, Vector3(-0.002, 0.0, 0.0), Vector3(0.006, 0.128, 0.060), _rubber_mat, 0.001)
+	_box(retrofit, Vector3(0.005, 0.0, 0.0), Vector3(0.009, 0.120, 0.054), _steel, 0.002)
+	# 上下 L 型角铁抱箍耳片 + 黄铜加强筋 + 紧固六角螺栓
+	for sy: float in [-1.0, 1.0]:
+		_box(retrofit, Vector3(0.022, sy * 0.048, 0.0), Vector3(0.036, 0.010, 0.048), _steel, 0.002)
+		_box(retrofit, Vector3(0.018, sy * 0.039, 0.021), Vector3(0.024, 0.014, 0.005), _gold, 0.001)
+		_box(retrofit, Vector3(0.018, sy * 0.039, -0.021), Vector3(0.024, 0.014, 0.005), _gold, 0.001)
+		for sz: float in [-0.017, 0.017]:
+			var bolt: MeshInstance3D = _mesh(retrofit, Vector3(0.011, sy * 0.054, sz), _geo.hex_prism(0.0042, 0.006), _chrome)
+			bolt.rotation.z = PI * 0.5
+		_mesh(retrofit, Vector3(0.028, sy * 0.056, 0.0), _geo.hex_prism(0.0045, 0.008), _gold)
+
+	# 2) 下方黑市供电接线盒 + 铜接线柱 + 短段编织电源线接入机台侧缝
+	var jbox: Node3D = Node3D.new()
+	jbox.position = Vector3(0.008, -0.072, -0.004)
+	retrofit.add_child(jbox)
+	_box(jbox, Vector3.ZERO, Vector3(0.022, 0.026, 0.034), _polymer, 0.003)
+	_box(jbox, Vector3(0.010, 0.0, 0.0), Vector3(0.004, 0.020, 0.026), _gold, 0.001)
+	for sz: float in [-0.007, 0.007]:
+		var term: MeshInstance3D = _mesh(jbox, Vector3(0.014, 0.003, sz), _geo.cylinder(0.0032, 0.007), _gold)
+		term.rotation.z = PI * 0.5
+	var tap_led: MeshInstance3D = _mesh(jbox, Vector3(0.012, -0.006, 0.0), _geo.dome(0.0028, 0.0024, 10, 4), _amber_led)
+	tap_led.rotation.z = -PI * 0.5
+
+	var cable_mat: StandardMaterial3D = _material(Color("1a1d24"))
+	cable_mat.roughness = 0.82
+	cable_mat.metallic = 0.08
+	_surfaces.apply(cable_mat, &"rubber_rib", 0.24)
+	var cable_pts: PackedVector3Array = PackedVector3Array([
+		Vector3(0.016, -0.068, 0.006),
+		Vector3(0.026, -0.084, 0.002),
+		Vector3(0.022, -0.104, -0.018),
+		Vector3(0.006, -0.114, -0.044),
+		Vector3(-0.008, -0.110, -0.064),
+	])
+	_mesh(retrofit, Vector3.ZERO, _geo.tube(cable_pts, 0.0042), cable_mat)
+	var coil_lead: PackedVector3Array = PackedVector3Array([
+		Vector3(0.018, -0.062, -0.006),
+		Vector3(0.036, -0.056, -0.002),
+		Vector3(0.058, -0.044, 0.004),
+	])
+	_mesh(retrofit, Vector3.ZERO, _geo.tube(coil_lead, 0.0024), _gold)
+	var grommet: MeshInstance3D = _mesh(retrofit, Vector3(-0.006, -0.110, -0.064), _geo.cylinder(0.0085, 0.006), _rubber_mat)
+	grommet.rotation.z = PI * 0.5
+
+	# 3) 磁铁本体挂点（精准坐入抱箍马鞍槽，保留 Lv1 / Lv2 外观切换）
+	var mag_holder: Node3D = Node3D.new()
+	mag_holder.name = "MagnetHolder"
+	mag_holder.position = Vector3(0.010, 0.0, 0.0)
+	mag_holder.rotation = Vector3(0.0, 0.0, -PI * 0.5)
+	_magnet_root.add_child(mag_holder)
 
 	var props: Props = Props.new()
 	_magnet_lv1 = Node3D.new()
 	_magnet_lv1.name = "MagnetLv1"
 	_magnet_lv1.visible = false
-	_magnet_root.add_child(_magnet_lv1)
-	props.build_magnet(_magnet_lv1, false, 1)
+	mag_holder.add_child(_magnet_lv1)
+	_magnet_prop_lv1 = props.build_magnet(_magnet_lv1, false, 1)
 
 	_magnet_lv2 = Node3D.new()
 	_magnet_lv2.name = "MagnetLv2"
 	_magnet_lv2.visible = false
-	_magnet_root.add_child(_magnet_lv2)
-	props.build_magnet(_magnet_lv2, false, 2)
+	mag_holder.add_child(_magnet_lv2)
+	_magnet_prop_lv2 = props.build_magnet(_magnet_lv2, false, 2)
+
+
+func _build_magnet_waves() -> void:
+	var path: PackedVector3Array = PackedVector3Array()
+	for i: int in range(49):
+		var a: float = TAU * i / 48.0
+		path.append(Vector3(cos(a), sin(a), 0) * 0.10)
+	var loop: Mesh = _geo.tube(path, 0.0035)
+	for i: int in range(2):
+		var mat: StandardMaterial3D = _material(Color.WHITE)
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		var wave: MeshInstance3D = _mesh(self, Vector3.ZERO, loop, mat)
+		wave.name = "MagnetWave%d" % i
+		wave.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_magnet_waves.append(wave)
+	var spark_mat: StandardMaterial3D = _material(Color("b3fbff"), 2.1)
+	var gold_mat: StandardMaterial3D = _material(Color("ffce59"), 1.8)
+	for i: int in range(10):
+		var spark: MeshInstance3D = _box(self, Vector3.ZERO, Vector3(0.024, 0.004, 0.002), spark_mat if i % 2 == 0 else gold_mat, 0)
+		spark.name = "MagnetSpark%d" % i
+		spark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_magnet_sparks.append(spark)
+	_sample_magnet_waves(0)
+
+
+func _sample_magnet_waves(p: float) -> void:
+	# Keep the front-facing ellipses clear of the glass, scanner and price tags.
+	for i: int in range(_magnet_waves.size()):
+		var wave: MeshInstance3D = _magnet_waves[i]
+		var u: float = clampf((p - 0.08 - i * 0.11) / 0.78, 0, 1)
+		wave.visible = u > 0 and u < 1 and (i == 0 or _magnet_lv2.visible)
+		var mat: StandardMaterial3D = wave.material_override as StandardMaterial3D
+		if not wave.visible:
+			wave.transform = Transform3D.IDENTITY
+			mat.albedo_color.a = 0
+			continue
+		var travel: float = smoothstep(0, 0.72, u)
+		wave.position = Vector3(lerpf(0.82, _magnet_target_x, travel), 1.143, 0.122 + i * 0.009)
+		wave.scale = Vector3(0.34 + 1.48 * u, 0.24 + 0.85 * u, 1)
+		var tint: Color = Color("26deff") if i == 0 else Color("a342ff").lerp(Color("ffbe29"), smoothstep(0.57, 0.79, u))
+		mat.albedo_color = Color(tint, smoothstep(0, 0.11, u) - smoothstep(0.66, 1, u))
+	var impact: float = clampf((p - Props.MAGNET_CONTACT) / 0.37, 0, 1)
+	for i: int in range(_magnet_sparks.size()):
+		var spark: MeshInstance3D = _magnet_sparks[i]
+		spark.visible = impact > 0 and impact < 1
+		if not spark.visible:
+			spark.transform = Transform3D.IDENTITY
+			continue
+		var angle: float = TAU * i / _magnet_sparks.size() + 0.22
+		var radius: float = 0.023 + (0.12 + 0.02 * (i % 3)) * sqrt(impact)
+		spark.position = Vector3(_magnet_target_x + radius * cos(angle), 1.143 + 0.59 * radius * sin(angle), 0.14)
+		spark.rotation.z = angle
+		spark.scale = Vector3.ONE * maxf(0.01, 1.0 - impact * impact)
+
+
+func _stop_magnet() -> void:
+	_magnet_fx_time = 0
+	_magnet_target_x = 0
+	_sample_magnet_waves(0)
+	Props.sample_motion(_magnet_prop_lv1, 0)
+	Props.sample_motion(_magnet_prop_lv2, 0)
 
 
 func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption: String,
 		height: float, action: Callable, bill: bool = false, mount_z: float = 0.056) -> void:
 	var is_large: bool = size.y >= 0.11
+	var is_batch_key: bool = id == "BuyOne" or id == "BuyFive" or id == "BuyTwenty"
 	var is_hero: bool = id == "PlayAll"
 	var is_gold_bill: bool = id == "BillUp100"
-	# 严格同心圆角几何参数（小按钮使用克制圆角，避免鼓成“果冻块”）
-	var r_cap: float = 0.018 if is_large else minf(0.0085, size.y * 0.16)
-	var well_gap: float = 0.0038 if is_large else 0.0028
-	var well_wall: float = 0.0018 if is_large else 0.0014
-	var bezel_rim: float = 0.0104 if is_large else 0.0068
+	# 严格同心圆角几何参数（小按钮与窄批量键使用克制圆角与紧凑护圈，避免鼓成“果冻块”或挤碰）
+	var r_cap: float = 0.014 if is_batch_key else (0.018 if is_large else minf(0.0085, size.y * 0.16))
+	var well_gap: float = 0.0030 if is_batch_key else (0.0038 if is_large else 0.0028)
+	var well_wall: float = 0.0014 if is_batch_key else (0.0018 if is_large else 0.0014)
+	var bezel_rim: float = 0.0068 if is_batch_key else (0.0104 if is_large else 0.0068)
 	if id.begins_with("BillUp") or id == "ForceReload":
 		bezel_rim = 0.0058
 	var r_well_in: float = r_cap + well_gap
@@ -852,9 +1109,13 @@ func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption
 		lbl.position.y = 0.004
 	if id == "ForceReload":
 		_reload_caption = lbl
-	if id.begins_with("BillUp"):
-		var text_width: float = _font.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, lbl.font_size).x
-		lbl.pixel_size = minf(lbl.pixel_size, (size.x - 0.012) / text_width)
+	if id.begins_with("BillUp") or is_batch_key or is_hero:
+		var max_line_width: float = 0.0
+		for line_text: String in caption.split("\n"):
+			max_line_width = maxf(max_line_width, _font.get_string_size(line_text, HORIZONTAL_ALIGNMENT_LEFT, -1, lbl.font_size).x)
+		if max_line_width > 0.0:
+			var pad_x: float = 0.012 if id.begins_with("BillUp") else 0.016
+			lbl.pixel_size = minf(lbl.pixel_size, (size.x - pad_x) / max_line_width)
 	lbl.outline_size = 5 if is_large else 4
 	lbl.outline_modulate = Color(0.02, 0.15, 0.13, 0.78) if bill else Color(0.24, 0.02, 0.06, 0.78)
 	lbl.render_priority = 0
@@ -866,7 +1127,8 @@ func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption
 	lens.name = "AcrylicLens"
 	lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	_pickable(cap, id, size + Vector2(0.024, 0.024), action)
+	var hit_pad: Vector2 = Vector2(0.008, 0.020) if is_batch_key else Vector2(0.024, 0.024)
+	_pickable(cap, id, size + hit_pad, action)
 
 # 票面与飞出票共用同一套印花。字符只描述图案，价格和库存由票池提供。
 const ART: Array = [
@@ -956,62 +1218,48 @@ func _is_printed_theme(theme_id: String) -> bool:
 
 func _printed_cover_material(theme: TicketThemeData) -> StandardMaterial3D:
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
-	mat.albedo_color = Color(0.95, 0.95, 0.95)
+	mat.albedo_color = theme.primary_color.darkened(0.25)
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	var chute_mat: StandardMaterial3D = StandardMaterial3D.new()
-	chute_mat.albedo_color = Color(0.95, 0.95, 0.95)
+	chute_mat.albedo_color = theme.primary_color.darkened(0.25)
 	chute_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	chute_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_chute_print_mats[theme.theme_id] = chute_mat
 	if DisplayServer.get_name() == "headless":
+		mat.albedo_color = Color(0.95, 0.95, 0.95)
+		chute_mat.albedo_color = Color(0.95, 0.95, 0.95)
 		return mat
 
-	var vp: SubViewport = SubViewport.new()
-	vp.size = BrewPubJoePrint.BASE_SIZE * 2 if _is_slim_theme(theme.theme_id) else Vector2i(1024, 1664)
-	vp.transparent_bg = false
-	vp.disable_3d = true
-	vp.gui_disable_input = true
-	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
-	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	var sample: TicketData = TicketData.new(1, theme.theme_id, theme.price)
-	var plate: Control
-	if theme.theme_id == "brew_pub_joe":
-		plate = BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, sample, theme)
-	elif theme.theme_id == "one_nation_one_flag":
-		plate = OneNationPrint.new(OneNationPrint.Plate.COVER, sample, theme)
-	else:
-		plate = KarrotsPrint.new(KarrotsPrint.Plate.COVER, sample, theme)
-	plate.position = Vector2.ZERO
-	plate.size = Vector2(vp.size)
-	vp.add_child(plate)
-	add_child(vp)
-	_cover_bake_vps.append(vp)
-	var live_tex: ViewportTexture = vp.get_texture()
-	mat.albedo_texture = live_tex
-	chute_mat.albedo_texture = live_tex
-	_finalize_printed_cover_bake(vp, mat, chute_mat)
+	var bake_size: Vector2i = BrewPubJoePrint.BASE_SIZE if _is_slim_theme(theme.theme_id) else Vector2i(512, 832)
+	var mat_id: int = mat.get_instance_id()
+	var chute_mat_id: int = chute_mat.get_instance_id()
+	var theme_id: String = theme.theme_id
+	Surfaces.enqueue_viewport_bake(
+		self,
+		bake_size,
+		func() -> Control:
+			var sample: TicketData = TicketData.new(1, theme_id, theme.price)
+			if theme_id == "brew_pub_joe":
+				return BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, sample, theme)
+			if theme_id == "one_nation_one_flag":
+				return OneNationPrint.new(OneNationPrint.Plate.COVER, sample, theme)
+			return KarrotsPrint.new(KarrotsPrint.Plate.COVER, sample, theme),
+		func(baked: ImageTexture) -> void:
+			Surfaces.cache_ticket_cover(theme_id, baked)
+			var disp: StandardMaterial3D = instance_from_id(mat_id) as StandardMaterial3D
+			if disp != null:
+				disp.albedo_color = Color(0.95, 0.95, 0.95)
+				disp.albedo_texture = baked
+			var chute: StandardMaterial3D = instance_from_id(chute_mat_id) as StandardMaterial3D
+			if chute != null:
+				chute.albedo_color = Color(0.95, 0.95, 0.95)
+				chute.albedo_texture = baked,
+		0,
+		true,
+		func() -> bool: return Surfaces.is_ticket_art_ready(theme_id)
+	)
 	return mat
-
-
-func _finalize_printed_cover_bake(vp: SubViewport, display_mat: StandardMaterial3D, chute_mat: StandardMaterial3D) -> void:
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	var tex: ViewportTexture = vp.get_texture()
-	if tex != null:
-		var img: Image = tex.get_image()
-		if img != null and not img.is_empty():
-			img.generate_mipmaps()
-			var baked: ImageTexture = ImageTexture.create_from_image(img)
-			display_mat.albedo_texture = baked
-			chute_mat.albedo_texture = baked
-	_cover_bake_vps.erase(vp)
-	vp.queue_free()
 
 
 func _make_stack_edge_material(theme: TicketThemeData) -> StandardMaterial3D:
@@ -1120,6 +1368,7 @@ func _batch_static_parts(root: Node3D) -> void:
 				and cname != &"ReloadBlankingPlate"
 				and cname != &"BillButtonsDefault"
 				and cname != &"BillButtonsUpgraded"
+				and cname != &"HighBillFxRig"
 				and cname != &"LuckyMagnetMount"
 				and not (child is Area3D)
 			):
@@ -1205,6 +1454,8 @@ func _hover(cap: MeshInstance3D) -> void:
 	_leave(_hovered)
 	_leave_chute()
 	_hovered = cap
+	if cap.name == &"BillSlotRim":
+		EventBus.machine_hint_changed.emit("点击投钞 · 默认 $10")
 	var hover_glow: float = float(_cap_hover_glow.get(cap, 1.12))
 	_tween_cap_glow(cap, hover_glow, 0.11)
 	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND)
@@ -1212,6 +1463,8 @@ func _hover(cap: MeshInstance3D) -> void:
 
 func _leave(cap: MeshInstance3D) -> void:
 	if cap != null and cap == _hovered:
+		if cap.name == &"BillSlotRim":
+			EventBus.machine_hint_changed.emit("")
 		var base_glow: float = float(_cap_base_glow.get(cap, 0.56))
 		_tween_cap_glow(cap, base_glow, 0.14)
 		_hovered = null
@@ -1228,25 +1481,39 @@ func set_module_active(active: bool) -> void:
 		return
 	_module_active = active
 	if not active:
+		_reset_readers()
 		_at_machine = false
 		_leave(_hovered)
 		_leave_chute()
 	else:
 		_at_machine = GameState.current_station == "machine"
 		_sync_machine_upgrades()
+		_reconcile_chute_count()
 		_sync_chute_pickup()
 		_refresh_affordable()
 
 
+func _unhandled_input(event: InputEvent) -> void:
+	if not _module_active or not _at_machine or not _dispensing:
+		return
+	var key: InputEventKey = event as InputEventKey
+	if key != null and key.pressed and not key.echo and key.keycode == KEY_SPACE:
+		_request_skip_dispense()
+		get_viewport().set_input_as_handled()
+
+
 func _hover_chute() -> void:
-	if not _module_active or not _at_machine or _dispensing or _stack.is_empty():
+	if not _module_active or not _at_machine:
+		return
+	if not _dispensing and _stack.is_empty():
 		return
 	_leave(_hovered)
 	_chute_hovered = true
-	_paper.emission_energy_multiplier = 1.15
-	for chute_mat: StandardMaterial3D in _chute_print_mats.values():
-		if chute_mat != null:
-			chute_mat.albedo_color = Color(1.12, 1.12, 1.06)
+	if not _dispensing:
+		_paper.emission_energy_multiplier = 1.15
+		for chute_mat: StandardMaterial3D in _chute_print_mats.values():
+			if chute_mat != null:
+				chute_mat.albedo_color = Color(1.12, 1.12, 1.06)
 	_chute_prompt.modulate = MINT
 	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND)
 
@@ -1265,15 +1532,30 @@ func _leave_chute() -> void:
 
 
 func _press_chute(_camera: Node, event: InputEvent, _point: Vector3, _normal: Vector3, _shape: int) -> void:
-	if not _module_active or not _at_machine or _dispensing or _stack.is_empty():
+	if not _module_active or not _at_machine:
 		return
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if mouse == null or not mouse.pressed or mouse.button_index != MOUSE_BUTTON_LEFT:
 		return
+	if _dispensing:
+		_request_skip_dispense()
+		return
+	if _stack.is_empty():
+		return
 	_collect_chute_tickets()
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		Surfaces.cancel_bakes_for_owner(self)
+		Geometry.prepare_for_deletion(self)
+
+
 func _exit_tree() -> void:
+	if is_queued_for_deletion():
+		Surfaces.cancel_bakes_for_owner(self)
+	if _magnet_fx_time > 0:
+		_stop_magnet()
 	if _hovered != null or _chute_hovered:
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 
@@ -1317,13 +1599,26 @@ func _change_station(station: String) -> void:
 		return
 	_at_machine = station == "machine"
 	if not _at_machine:
+		_reset_readers()
 		_leave(_hovered)
 		_leave_chute()
-	elif not _dispensing and not _stack.is_empty() and GameState.unopened_tickets.is_empty():
-		_clear_stack_immediately()
-		_chute_count = 0
+	elif not _dispensing:
+		_reconcile_chute_count()
 		_sync_chute_pickup()
 		_refresh_affordable()
+
+
+func _reconcile_chute_count() -> void:
+	# 桌面按先进先出取票。已点击取走的批次即使未撕，也不应重新出现在槽内。
+	_chute_count = mini(_chute_count, GameState.unopened_tickets.size())
+	var excess: int = _stack.size() - _chute_count
+	if excess <= 0:
+		return
+	for i: int in range(excess):
+		var sheet: Node3D = _stack.pop_front()
+		sheet.queue_free()
+	for i: int in range(_stack.size()):
+		_stack[i].position.y = 0.217 + float(i) * 0.0035
 
 
 func _select(index: int, play_sfx: bool = false) -> void:
@@ -1391,6 +1686,8 @@ func _sync_machine_upgrades() -> void:
 	_set_button_group_enabled(_force_reload_root, has_scanner)
 
 	var magnet_level: int = GameState.get_upgrade_level(Catalog.ID_LUCKY_MAGNET)
+	if _magnet_root.visible != (magnet_level > 0) or _magnet_lv2.visible != (magnet_level >= 2):
+		_stop_magnet()
 	if _magnet_root != null:
 		_magnet_root.visible = magnet_level > 0
 		if _magnet_lv1 != null:
@@ -1401,16 +1698,30 @@ func _sync_machine_upgrades() -> void:
 	var has_high_bill: bool = GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE)
 	_set_button_group_enabled(_bill_buttons_default, not has_high_bill)
 	_set_button_group_enabled(_bill_buttons_upgraded, has_high_bill)
+	if _high_bill_fx_rig != null:
+		var uv_bar: Node3D = _high_bill_fx_rig.get_node_or_null("HighBillUvBar") as Node3D
+		if uv_bar != null:
+			uv_bar.visible = has_high_bill
 	if _high_bill_led_mat != null:
 		if has_high_bill:
 			_high_bill_led_mat.albedo_color = Color("ffd559")
 			_high_bill_led_mat.emission_enabled = true
 			_high_bill_led_mat.emission = Color("ffbe3b")
-			_high_bill_led_mat.emission_energy_multiplier = 2.0
+			_high_bill_led_mat.emission_energy_multiplier = 1.65
 		else:
 			_high_bill_led_mat.albedo_color = Color("3c3322")
 			_high_bill_led_mat.emission_enabled = false
 			_high_bill_led_mat.emission_energy_multiplier = 0.0
+	if _high_bill_led_b_mat != null:
+		if has_high_bill:
+			_high_bill_led_b_mat.albedo_color = Color("ffd559")
+			_high_bill_led_b_mat.emission_enabled = true
+			_high_bill_led_b_mat.emission = Color("ffbe3b")
+			_high_bill_led_b_mat.emission_energy_multiplier = 0.65
+		else:
+			_high_bill_led_b_mat.albedo_color = Color("3c3322")
+			_high_bill_led_b_mat.emission_enabled = false
+			_high_bill_led_b_mat.emission_energy_multiplier = 0.0
 	if _high_bill_led_halo != null:
 		_high_bill_led_halo.visible = has_high_bill
 
@@ -1442,6 +1753,7 @@ func _on_force_reload_column_requested(column_index: int) -> void:
 	if not GameState.has_upgrade(Catalog.ID_DEAL_SCANNER):
 		return
 	if not GameState.pay_force_reload(Catalog.FORCE_RELOAD_COST):
+		EventBus.sfx_requested.emit("insufficient_funds", 0.95)
 		_status.text = "现金不足"
 		EventBus.toast_requested.emit("现金不足，强制换新盒需要 $%d" % Catalog.FORCE_RELOAD_COST, "normal")
 		return
@@ -1450,6 +1762,8 @@ func _on_force_reload_column_requested(column_index: int) -> void:
 	_leave_chute()
 	_pools[column_index].reset_box()
 	_box_numbers[column_index] += 1
+	if column_index < _scanner_sweep_times.size():
+		_scanner_sweep_times[column_index] = 1.15
 	await _play_reload_animation(column_index)
 	_set_dispensing(false)
 	_show_stock(column_index)
@@ -1484,7 +1798,7 @@ func _magazine_ratio(index: int, remaining: int) -> float:
 	return clampf(float(in_mag) / float(cap), 0.0, 1.0)
 
 
-func _play_reload_animation(index: int) -> void:
+func _play_reload_animation(index: int, skippable: bool = false) -> void:
 	var prev: Tween = _stack_tweens[index]
 	if prev != null and prev.is_valid():
 		prev.kill()
@@ -1517,7 +1831,14 @@ func _play_reload_animation(index: int) -> void:
 	tw.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	tw.tween_property(stack_mesh, "position:y", rest_center_y, 0.065)
 	tw.parallel().tween_property(cap, "position:y", CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H, 0.065)
-	await tw.finished
+	if skippable:
+		await _wait_dispense_seconds(RELOAD_SLIDE_TIME + 0.12)
+		if tw != null and tw.is_valid():
+			tw.kill()
+		stack_mesh.position.y = rest_center_y
+		cap.position.y = CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H
+	else:
+		await tw.finished
 
 	_stack_ratios[index] = 1.0
 	_show_stock(index, _mag_capacities[index])
@@ -1608,65 +1929,152 @@ func _affordable_count() -> int:
 	return floori(float(GameState.machine_credit) / _themes[_selected].price)
 
 
-func _pulse_high_bill_gold_led() -> void:
-	if _high_bill_led_mat == null:
+func _process(delta: float) -> void:
+	if not _module_active:
 		return
-	if _high_bill_led_tween != null and _high_bill_led_tween.is_valid():
-		_high_bill_led_tween.kill()
-	_high_bill_led_mat.emission_enabled = true
-	_high_bill_led_mat.albedo_color = Color("fff2a8")
-	_high_bill_led_mat.emission = Color("ffd859")
-	_high_bill_led_mat.emission_energy_multiplier = 4.6
-	if _high_bill_led_halo != null:
-		_high_bill_led_halo.visible = true
-		_high_bill_led_halo.scale = Vector3.ONE * 1.55
-	_high_bill_led_tween = create_tween()
-	_high_bill_led_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_high_bill_led_tween.tween_property(_high_bill_led_mat, "emission_energy_multiplier", 2.0, 0.42)
-	_high_bill_led_tween.parallel().tween_property(_high_bill_led_mat, "albedo_color", Color("ffd559"), 0.42)
-	_high_bill_led_tween.parallel().tween_property(_high_bill_led_mat, "emission", Color("ffbe3b"), 0.42)
-	if _high_bill_led_halo != null:
-		_high_bill_led_tween.parallel().tween_property(_high_bill_led_halo, "scale", Vector3.ONE, 0.42)
+	_fx_time += delta
+	var t: float = _fx_time
+
+	if GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE):
+		_high_bill_bonus_fx_time = maxf(0, _high_bill_bonus_fx_time - delta)
+		_update_bill_fx(Props.live_phase(_high_bill_bonus_fx_time, 0.70))
+
+	# 2) 票仓扫描仪：常态读头平稳巡航 + 迷你 3D 频谱跳动 + 大奖抽空红警急闪 + 购票/换盒高速激光扫幕
+	for ci: int in range(_scanner_roots.size()):
+		var sroot: Node3D = _scanner_roots[ci]
+		if not sroot.visible:
+			continue
+		if _scanner_sweep_times[ci] > 0.0:
+			_scanner_sweep_times[ci] = maxf(0.0, _scanner_sweep_times[ci] - delta)
+		var sw_f: float = clampf(_scanner_sweep_times[ci] / 0.65, 0.0, 1.0)
+		var depleted: bool = ci < _pools.size() and _pools[ci].get_remaining_jackpot_count() <= 0
+		var head: Node3D = _scanner_heads[ci]
+		var cmat: StandardMaterial3D = _scanner_curtain_mats[ci]
+		var lmat: StandardMaterial3D = _scanner_led_mats[ci]
+		if head != null:
+			var speed_h: float = 11.0 if sw_f > 0.01 else (3.6 if depleted else 1.55)
+			head.position.x = sin(t * speed_h + float(ci) * 1.6) * SCANNER_TRAVEL
+		var alert_blink: float = 0.5 + 0.5 * sin(t * (14.0 if sw_f > 0.01 else (10.5 if depleted else 3.2)) + float(ci))
+		if lmat != null:
+			var base_e: float = 1.65 if depleted else 1.15
+			lmat.emission_energy_multiplier = base_e + alert_blink * (1.65 if depleted else 0.65) + sw_f * 2.1
+		if cmat != null:
+			var beam_col: Color = Color(1.0, 0.22, 0.36) if depleted else Color(0.28, 1.0, 0.78)
+			var beam_a: float = clampf((0.18 if depleted else 0.13) + sw_f * 0.68, 0.0, 0.85)
+			cmat.albedo_color = Color(beam_col.r, beam_col.g, beam_col.b, beam_a)
+		var mbars: Array = _scanner_mini_bars[ci]
+		for bi: int in range(mbars.size()):
+			var bmesh: MeshInstance3D = mbars[bi] as MeshInstance3D
+			if bmesh == null:
+				continue
+			var bw: float = 0.5 + 0.5 * sin(t * (5.4 + float(bi) * 0.8 + sw_f * 10.0) + float(ci) * 1.3 + float(bi) * 0.9)
+			var sy: float = clampf(0.35 + bw * (1.15 + sw_f * 0.75), 0.25, 1.95)
+			bmesh.scale.y = sy
+			bmesh.position.y = -0.012 + sy * 0.008
+			var bmat: StandardMaterial3D = bmesh.material_override as StandardMaterial3D
+			if bmat != null:
+				var bcol: Color = Color("#ff3355") if depleted else (MINT.lerp(WARM, clampf(bw * 0.6 + sw_f * 0.6, 0.0, 1.0)))
+				bmat.albedo_color = bcol.darkened(0.36)
+				bmat.emission = bcol
+				bmat.emission_energy_multiplier = (0.50 if depleted else 0.32) + bw * 0.21 + sw_f * 0.36
+
+	if _magnet_root.visible:
+		var previous: float = _magnet_fx_time
+		_magnet_fx_time = maxf(0, _magnet_fx_time - delta)
+		var magnet: Node3D = _magnet_prop_lv2 if _magnet_lv2.visible else _magnet_prop_lv1
+		var phase: float = 1.0 - _magnet_fx_time / MAGNET_DURATION if _magnet_fx_time > 0 else 0.0
+		Props.sample_motion(magnet, phase, t)
+		if previous > 0:
+			if previous > MAGNET_DURATION * (1 - Props.MAGNET_CONTACT) and phase >= Props.MAGNET_CONTACT:
+				EventBus.sfx_requested.emit("dispense_clack", 1.24)
+			_sample_magnet_waves(phase)
+			if _magnet_fx_time == 0:
+				_magnet_target_x = 0
+
+
+func _update_bill_fx(phase: float) -> void:
+	var scan: float = smoothstep(0.22, 0.53, phase)
+	var flash: float = smoothstep(0.48, 0.54, phase) - smoothstep(0.68, 0.94, phase)
+	var tint: Color = Color("ffbc32").lerp(Color("29ff91"), flash).lerp(Color("ffda49"), smoothstep(0.62, 0.74, phase))
+	var power: float = 0.74 + 0.21 * sin(_fx_time * 2.2) + 3 * flash
+	_high_bill_led_mat.albedo_color = tint
+	_high_bill_led_mat.emission = tint
+	_high_bill_led_mat.emission_energy_multiplier = power
+	_high_bill_led_b_mat.albedo_color = tint
+	_high_bill_led_b_mat.emission = tint
+	_high_bill_led_b_mat.emission_energy_multiplier = power
+	_high_bill_led_halo.scale = Vector3.ONE * (1 + 0.5 * flash)
+	_high_bill_uv_bar_mat.emission_enabled = true
+	_high_bill_uv_bar_mat.emission = Color("56d7fa").lerp(Color("b4ff48"), flash)
+	_high_bill_uv_bar_mat.emission_energy_multiplier = 0.65 + flash * 2.4
+	_high_bill_uv_sweep.visible = scan > 0 and scan < 1
+	_high_bill_uv_sweep.position.x = 0.404 - cos(TAU * scan) * 0.125
+	_high_bill_uv_sweep_mat.albedo_color = Color(0.5, 0.65, 1, sin(PI * scan))
+	Props.bill_reward(_high_bill_reward, phase)
+
+
+func _pulse_high_bill_gold_led() -> void:
+	_high_bill_bonus_fx_time = 0.70
+
+
+func _clear_feeding_bill() -> void:
+	if _bill_slide != null and _bill_slide.is_valid():
+		_bill_slide.kill()
+	if is_instance_valid(_feeding_bill):
+		_feeding_bill.hide()
+		_feeding_bill.queue_free()
+	_feeding_bill = null
 
 
 func _insert(amount: int) -> void:
 	if _dispensing:
 		return
 	if not GameState.insert_bill(amount):
+		EventBus.sfx_requested.emit("insufficient_funds", 1.0)
 		_status.text = "现金不足"
 		EventBus.toast_requested.emit("现金不足，无法投入 $%d" % amount, "normal")
 		return
 	if GameState.last_bill_bonus_credit > 0:
 		_pulse_high_bill_gold_led()
 	EventBus.sfx_requested.emit("bill_insert", 1.0)
+	if DisplayServer.get_name() == "headless":
+		return
+	_clear_feeding_bill()
+	var slot_world: Vector3 = to_global(NOTE_SLOT + Vector3(0.0, 0.0, 0.004))
+	var inward_world: Vector3 = (-global_transform.basis.z).normalized()
+	var clip_offset: float = inward_world.dot(slot_world)
+	for bmat: ShaderMaterial in [_bill_paper_mat, _bill_ink_mat]:
+		bmat.set_shader_parameter(&"clip_enabled", true)
+		bmat.set_shader_parameter(&"clip_world_space", true)
+		bmat.set_shader_parameter(&"clip_normal", inward_world)
+		bmat.set_shader_parameter(&"clip_offset", clip_offset)
 	var bill: MeshInstance3D = _box(self, NOTE_SLOT + Vector3(0, -0.046, 0.27),
-			Vector3(0.337, 0.002, 0.155), _material(Color("96da86"), 0.54), 0)
+			Vector3(0.312, 0.002, 0.155), _bill_paper_mat, 0)
+	_feeding_bill = bill
 	bill.rotation.x = 0.32
-	var ink: StandardMaterial3D = _material(Color("185539"))
-	_box(bill, Vector3(0, 0.002, 0), Vector3(0.303, 0.001, 0.124), ink, 0)
-	_box(bill, Vector3(0, 0.003, 0), Vector3(0.293, 0.001, 0.113), bill.material_override as StandardMaterial3D, 0)
+	_box(bill, Vector3(0, 0.002, 0), Vector3(0.303, 0.001, 0.124), _bill_ink_mat, 0)
+	_box(bill, Vector3(0, 0.003, 0), Vector3(0.293, 0.001, 0.113), _bill_paper_mat, 0)
 	var bill_text: String = "$%d" % amount
 	var letter_size: float = 0.09 if bill_text.length() <= 3 else (0.068 if bill_text.length() == 4 else 0.052)
-	_mesh(bill, Vector3(0, 0.006, 0), _geo.lettering(bill_text, letter_size), ink).rotation.x = -PI / 2
-	var slide: Tween = bill.create_tween()
-	slide.tween_property(bill, "position", NOTE_SLOT + Vector3.BACK * 0.107, 0.19)
-	slide.parallel().tween_property(bill, "rotation:x", 0.0, 0.19)
-	slide.tween_property(bill, "position:z", 0.017, 0.18)
-	slide.tween_callback(bill.queue_free)
+	_mesh(bill, Vector3(0, 0.006, 0), _geo.lettering(bill_text, letter_size), _bill_ink_mat).rotation.x = -PI / 2
+	_bill_slide = bill.create_tween()
+	_bill_slide.tween_property(bill, "position", NOTE_SLOT + Vector3.BACK * 0.084, 0.19)
+	_bill_slide.parallel().tween_property(bill, "rotation:x", 0.0, 0.19)
+	_bill_slide.tween_property(bill, "position:z", NOTE_SLOT.z - 0.082, 0.20)
+	_bill_slide.tween_callback(bill.queue_free)
 
 
 func _on_game_reset() -> void:
-	if _high_bill_led_tween != null and _high_bill_led_tween.is_valid():
-		_high_bill_led_tween.kill()
-	if _high_bill_led_halo != null:
-		_high_bill_led_halo.scale = Vector3.ONE
+	_reset_readers()
 	_leave(_hovered)
 	_leave_chute()
 	_clear_stack_immediately()
 	_chute_count = 0
 	_set_chute_pickable(false)
 	_chute_prompt.visible = false
+	_skip_dispense_requested = true
 	_set_dispensing(false)
+	_skip_dispense_requested = false
 	for i: int in range(_pools.size()):
 		var prev_tw: Tween = _stack_tweens[i]
 		if prev_tw != null and prev_tw.is_valid():
@@ -1676,65 +2084,194 @@ func _on_game_reset() -> void:
 		_show_stock(i)
 		_set_stack_ratio(i, _magazine_ratio(i, _pools[i].get_remaining_count()), false)
 		EventBus.deal_updated.emit(i, _pools[i].get_remaining_count(), _pools[i].get_remaining_jackpot_count())
-	_select(0, false)
+	_select(DEFAULT_SELECTED_COLUMN, false)
 	_update_cash(GameState.cash, 0)
 	_update_credit(GameState.machine_credit)
 	_sync_machine_upgrades()
 	_refresh_affordable()
 
 
+func _request_skip_dispense() -> void:
+	if not _dispensing or _skip_dispense_requested:
+		return
+	_skip_dispense_requested = true
+
+
+func _wait_dispense_seconds(seconds: float) -> void:
+	if seconds <= 0.0 or _skip_dispense_requested or DisplayServer.get_name() == "headless":
+		return
+	var remaining: float = seconds
+	while remaining > 0.0 and not _skip_dispense_requested and is_inside_tree():
+		await get_tree().process_frame
+		if not is_instance_valid(self) or not _dispensing:
+			return
+		remaining -= get_process_delta_time()
+
+
+func _enable_chute_skip_prompt() -> void:
+	_chute_pickup.position = Vector3(0.0, 0.275, 0.19)
+	(_chute_pickup_shape.shape as BoxShape3D).size = Vector3(1.12, 0.18, 0.34)
+	_chute_prompt.text = "点击出票槽或按 [Space] 快进"
+	_chute_prompt.modulate = MINT if _chute_hovered else WARM
+	_chute_prompt.visible = true
+	_set_chute_pickable(true)
+
+
+func _snap_dispense_stack_to_chute(col_index: int, total_drawn: int) -> void:
+	var prev_stack_tw: Tween = _stack_tweens[col_index]
+	if prev_stack_tw != null and prev_stack_tw.is_valid():
+		prev_stack_tw.kill()
+	var target_visual_count: int = mini(_chute_count + total_drawn, STACK_LIMIT)
+	while _stack.size() < target_visual_count:
+		var ticket: Node3D = _make_ejected_ticket(col_index)
+		var landing: Vector2 = Vector2(randf_range(-0.174, 0.174), randf_range(0.184, 0.214))
+		var yaw: float = randf_range(-0.24, 0.24)
+		ticket.set_meta("landing", landing)
+		ticket.set_meta("yaw", yaw)
+		_stack.append(ticket)
+	for i: int in range(_stack.size()):
+		var sheet: Node3D = _stack[i]
+		if not is_instance_valid(sheet):
+			continue
+		var flight_tw: Tween = sheet.get_meta("flight_tween", null) as Tween
+		if flight_tw != null and flight_tw.is_valid():
+			flight_tw.kill()
+		var landing: Vector2 = sheet.get_meta("landing", Vector2(randf_range(-0.174, 0.174), randf_range(0.184, 0.214))) as Vector2
+		var yaw: float = float(sheet.get_meta("yaw", 0.0))
+		sheet.position = Vector3(landing.x, 0.217 + float(i) * 0.0035, landing.y)
+		sheet.rotation = Vector3(0.0, yaw, 0.0)
+
+
 func _buy(all_credit: bool) -> void:
+	_buy_batch(0 if all_credit else 1)
+
+
+func _buy_batch(batch_count: int) -> void:
 	if not _module_active or not _at_machine or _dispensing:
 		return
+	EventBus.sfx_requested.emit("buy_click", randf_range(0.97, 1.03))
 	var affordable: int = _affordable_count()
 	if affordable == 0:
+		EventBus.sfx_requested.emit("insufficient_funds", 1.05)
 		_status.text = "余额不足"
 		EventBus.toast_requested.emit("请先投钞或选择较低单价的票", "normal")
 		return
+	var desired: int = affordable if batch_count <= 0 else mini(batch_count, affordable)
+	if desired <= 0:
+		return
+
+	_skip_dispense_requested = false
 	_set_dispensing(true)
 	_leave(_hovered)
 	_leave_chute()
-	_set_chute_pickable(false)
-	_chute_prompt.visible = false
+	if desired > 1:
+		_enable_chute_skip_prompt()
+	else:
+		_set_chute_pickable(false)
+		_chute_prompt.visible = false
+
 	var col_index: int = _selected
 	var pool: DealPool = _pools[col_index]
 	var cap: int = _mag_capacities[col_index]
 	if pool.get_remaining_count() <= 0:
 		pool.reset_box()
 		_box_numbers[col_index] += 1
-		await _play_reload_animation(col_index)
+		await _play_reload_animation(col_index, true)
+		if not is_instance_valid(self) or not _dispensing:
+			return
+
 	var before_remaining: int = pool.get_remaining_count()
 	var remaining_in_mag: int = _in_current_magazine(col_index, before_remaining)
 	var advantage_chance: float = GameState.get_lucky_magnet_advantage_chance()
-	var drawn: Array[TicketData] = pool.draw_tickets(affordable if all_credit else 1, advantage_chance)
+	var drawn: Array[TicketData] = pool.draw_tickets(desired, advantage_chance)
 
-	# 分段驱动视觉出票：每抽空当前一摞（如 200 张），先降到空仓并播放机械装填动画，再继续出票。
-	var ejected: int = 0
-	while ejected < drawn.size():
-		if remaining_in_mag <= 0:
-			await get_tree().create_timer(0.16).timeout
+	var total_reloads_needed: int = 0
+	if cap > 0 and drawn.size() >= remaining_in_mag and remaining_in_mag > 0:
+		var excess: int = drawn.size() - remaining_in_mag
+		total_reloads_needed = 1 + (excess / cap)
+	var reloads_played: int = 0
+
+	# 出票视觉步数与总时长双封顶：无论买 20 张还是 500 张，喂票阶段封顶 <= MAX_DISPENSE_FEED_DURATION，
+	# 期间点击出票槽或按 [Space] 可立刻快进完成出票。
+	var visual_steps: int = mini(drawn.size(), MAX_VISUAL_EJECT_COUNT)
+	var step_interval: float = 0.0
+	if visual_steps > 1:
+		step_interval = clampf(
+			MAX_DISPENSE_FEED_DURATION / float(visual_steps - 1),
+			MIN_FEED_INTERVAL,
+			FEED_INTERVAL
+		)
+
+	var prev_end_i: int = 0
+	for step_idx: int in range(visual_steps):
+		if _skip_dispense_requested:
+			break
+		var end_i: int = drawn.size() if step_idx == visual_steps - 1 else maxi(
+			prev_end_i + 1,
+			roundi(float(step_idx + 1) * float(drawn.size()) / float(visual_steps))
+		)
+		end_i = mini(end_i, drawn.size())
+		var slice_count: int = end_i - prev_end_i
+		var any_compared: bool = false
+		for ti: int in range(prev_end_i, end_i):
+			if drawn[ti].magnet_compared:
+				any_compared = true
+				break
+
+		if remaining_in_mag <= 0 and cap > 0:
+			reloads_played += 1
 			_box_numbers[col_index] += 1
-			await _play_reload_animation(col_index)
+			if reloads_played <= 1 and not _skip_dispense_requested:
+				await _wait_dispense_seconds(0.12)
+				if not is_instance_valid(self) or not _dispensing:
+					return
+				if not _skip_dispense_requested:
+					await _play_reload_animation(col_index, true)
+					if not is_instance_valid(self) or not _dispensing:
+						return
 			remaining_in_mag = cap
-		var chunk: int = mini(drawn.size() - ejected, remaining_in_mag)
-		var feed: Tween = create_tween()
-		for k: int in range(chunk):
-			if k > 0:
-				feed.tween_interval(FEED_INTERVAL)
-			var visual_remaining: int = remaining_in_mag - (k + 1)
-			feed.tween_callback(_eject.bind(ejected + k, drawn.size(), col_index, visual_remaining))
-		await feed.finished
-		ejected += chunk
-		remaining_in_mag -= chunk
 
-	if remaining_in_mag == 0:
-		await get_tree().create_timer(0.18).timeout
+		remaining_in_mag -= slice_count
+		while remaining_in_mag < 0 and cap > 0:
+			reloads_played += 1
+			_box_numbers[col_index] += 1
+			remaining_in_mag += cap
+
+		if _skip_dispense_requested:
+			break
+		_eject(end_i - 1, drawn.size(), col_index, remaining_in_mag, any_compared)
+		prev_end_i = end_i
+		if step_idx < visual_steps - 1 and not _skip_dispense_requested:
+			await _wait_dispense_seconds(step_interval)
+			if not is_instance_valid(self) or not _dispensing:
+				return
+
+	if _skip_dispense_requested:
+		if reloads_played < total_reloads_needed:
+			_box_numbers[col_index] += (total_reloads_needed - reloads_played)
 		if pool.get_remaining_count() == 0:
 			pool.reset_box()
-		_box_numbers[col_index] += 1
-		await _play_reload_animation(col_index)
+		_snap_dispense_stack_to_chute(col_index, drawn.size())
+		EventBus.sfx_requested.emit("dispense_clack", 1.06)
+	else:
+		if reloads_played < total_reloads_needed:
+			await _wait_dispense_seconds(0.14)
+			if not is_instance_valid(self) or not _dispensing:
+				return
+			if pool.get_remaining_count() == 0:
+				pool.reset_box()
+			_box_numbers[col_index] += (total_reloads_needed - reloads_played)
+			if not _skip_dispense_requested:
+				await _play_reload_animation(col_index, true)
+				if not is_instance_valid(self) or not _dispensing:
+					return
+		await _wait_dispense_seconds(FLIGHT_TIME + 0.08)
+		if not is_instance_valid(self) or not _dispensing:
+			return
+		if _skip_dispense_requested:
+			_snap_dispense_stack_to_chute(col_index, drawn.size())
 
-	await get_tree().create_timer(FLIGHT_TIME + 0.12).timeout
+	_skip_dispense_requested = false
 	var added: bool = GameState.add_dispensed_tickets(drawn)
 	_set_dispensing(false)
 	if added:
@@ -1811,7 +2348,40 @@ func _collect_chute_tickets() -> void:
 	EventBus.station_changed.emit("table")
 
 
-func _eject(index: int, count: int, col_index: int, visual_remaining: int) -> void:
+func _reset_readers() -> void:
+	if _scan_motion != null and _scan_motion.is_valid():
+		_scan_motion.kill()
+	_clear_feeding_bill()
+	_high_bill_bonus_fx_time = 0.0
+	_stop_magnet()
+	for i: int in range(_scanner_sweep_times.size()):
+		_scanner_sweep_times[i] = 0.0
+	for scanner: Node3D in _scanner_roots:
+		var head: Node3D = scanner.get_node_or_null("ReadHead") as Node3D
+		if head != null:
+			head.position.x = -0.14
+	if GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE):
+		_update_bill_fx(0)
+	else:
+		_high_bill_uv_sweep.hide()
+		Props.bill_reward(_high_bill_reward, 0)
+
+
+func _show_draw(index: int, compared: bool) -> void:
+	if not _module_active:
+		return
+	var scanner: Node3D = _scanner_roots[index]
+	if scanner.visible:
+		if index < _scanner_sweep_times.size():
+			_scanner_sweep_times[index] = 0.68
+	if compared and _magnet_root.visible:
+		_stop_magnet()
+		_magnet_target_x = (scanner.get_parent() as Node3D).position.x
+		_magnet_fx_time = MAGNET_DURATION
+
+
+func _eject(index: int, count: int, col_index: int, visual_remaining: int, compared: bool = false) -> void:
+	_show_draw(col_index, compared)
 	_status.text = "出票 %d/%d" % [index + 1, count]
 	_show_stock(col_index, visual_remaining)
 	_set_stack_ratio(col_index, _magazine_ratio(col_index, visual_remaining), true)
@@ -1828,9 +2398,13 @@ func _eject(index: int, count: int, col_index: int, visual_remaining: int) -> vo
 	var yaw: float = randf_range(-0.24, 0.24)
 	ticket.position = Vector3(0, 0.340, -0.02)
 	ticket.rotation = Vector3.ZERO
+	ticket.set_meta("landing", landing)
+	ticket.set_meta("yaw", yaw)
 	# 用当前纸堆中的次序决定落点，连发超过堆高时，空中的几张也能逐层叠放。
 	_stack.append(ticket)
-	ticket.create_tween().tween_method(_flight.bind(ticket, landing, yaw), 0.0, 1.0, FLIGHT_TIME)
+	var flight_tw: Tween = ticket.create_tween()
+	flight_tw.tween_method(_flight.bind(ticket, landing, yaw), 0.0, 1.0, FLIGHT_TIME)
+	ticket.set_meta("flight_tween", flight_tw)
 
 
 func _make_ejected_ticket(col_index: int) -> Node3D:

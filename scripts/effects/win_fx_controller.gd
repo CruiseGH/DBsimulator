@@ -6,8 +6,7 @@ class_name WinFxController
 ## 统一调度普通中奖、大奖命中的音效、镜头震动、3D 补光脉冲、
 ## 近景比例 3D 纸屑/闪点粒子与屏幕边缘霓虹暗角闪光（无弹幕/梗文案）。
 
-const CLOSEUP_DISTANCE: float = 0.204
-const CLOSEUP_VERTICAL_OFFSET: float = 0.010
+const CLOSEUP_DISTANCE: float = TicketController.CLOSEUP_DISTANCE
 
 const COLOR_SMALL_WIN_VIGNETTE: Color = Color("#7cff9b")
 const COLOR_SMALL_WIN_LIGHT: Color = Color("#b9ff9c")
@@ -15,27 +14,31 @@ const COLOR_BIG_WIN_VIGNETTE: Color = Color("#ffbe3b")
 const COLOR_BIG_WIN_LIGHT: Color = Color("#ffd554")
 
 var _fx_anchor: Node3D
+var _slot_fx_anchor: Node3D
 var _flash_light: OmniLight3D
 var _small_sparkle_left: CPUParticles3D
 var _small_sparkle_right: CPUParticles3D
 var _big_confetti_left: CPUParticles3D
 var _big_confetti_right: CPUParticles3D
 var _big_confetti_top: CPUParticles3D
+var _slot_sparkle_left: CPUParticles3D
+var _slot_sparkle_right: CPUParticles3D
+var _slot_confetti_left: CPUParticles3D
+var _slot_confetti_right: CPUParticles3D
+var _slot_confetti_top: CPUParticles3D
 
 var _overlay_layer: CanvasLayer
 var _vignette_rect: TextureRect
 var _light_tween: Tween
 var _vignette_tween: Tween
 
-var _default_closeup_world: Transform3D = Transform3D.IDENTITY
-
 
 func _ready() -> void:
-	_compute_default_closeup_world()
 	_build_3d_fx()
 	_build_screen_overlay()
 
 	EventBus.ticket_window_opened.connect(_on_ticket_window_opened)
+	EventBus.slot_spin_finished.connect(_on_slot_spin_finished)
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.game_reset.connect(_on_game_reset)
 
@@ -60,6 +63,11 @@ func clear_fx() -> void:
 		_big_confetti_left,
 		_big_confetti_right,
 		_big_confetti_top,
+		_slot_sparkle_left,
+		_slot_sparkle_right,
+		_slot_confetti_left,
+		_slot_confetti_right,
+		_slot_confetti_top,
 	]:
 		if emitter != null:
 			emitter.emitting = false
@@ -71,7 +79,7 @@ func _on_game_reset() -> void:
 
 
 func _on_station_changed(station_name: String) -> void:
-	if station_name != "table":
+	if station_name != "table" and station_name != "machine":
 		clear_fx()
 
 
@@ -93,6 +101,157 @@ func _on_ticket_window_opened(
 		EventBus.sfx_requested.emit("win_small", randf_range(0.98, 1.04))
 		_add_camera_trauma(0.18)
 		_play_small_win_fx(ticket)
+
+
+func _on_slot_spin_finished(result: SlotSpinResult) -> void:
+	if result == null or result.total_payout <= 0:
+		return
+	_align_anchor_to_slot_machine()
+	if result.is_jackpot or result.total_payout >= 250:
+		EventBus.sfx_requested.emit("slot_jackpot", 1.0)
+		_add_camera_trauma(0.68)
+		_pulse_light_jackpot(Color("#ffe56b"), 2.9)
+		_pulse_vignette_jackpot(Color("#ff2e63").lerp(COLOR_BIG_WIN_VIGNETTE, 0.65), 0.72)
+		_fire_slot_big_emitters(true)
+	elif result.is_big_win() or result.total_payout >= 100:
+		EventBus.sfx_requested.emit("slot_win_big", randf_range(0.98, 1.04))
+		_add_camera_trauma(0.40)
+		_pulse_light_jackpot(COLOR_BIG_WIN_LIGHT, 2.2)
+		_pulse_vignette_jackpot(COLOR_BIG_WIN_VIGNETTE, 0.54)
+		_fire_slot_big_emitters(false)
+	else:
+		EventBus.sfx_requested.emit("slot_win_small", randf_range(0.97, 1.05))
+		_add_camera_trauma(0.14)
+		_pulse_light(Color("#ff9f1c").lerp(COLOR_BIG_WIN_LIGHT, 0.5), 1.25, 0.04, 0.30)
+		_pulse_vignette(Color("#ff2e63").lerp(COLOR_BIG_WIN_VIGNETTE, 0.55), 0.30, 0.04, 0.30)
+		_fire_emitter(_slot_sparkle_left)
+		_fire_emitter(_slot_sparkle_right)
+
+
+func _fire_slot_big_emitters(second_wave: bool) -> void:
+	_fire_emitter(_slot_confetti_left)
+	_fire_emitter(_slot_confetti_right)
+	_fire_emitter(_slot_confetti_top)
+	_fire_emitter(_slot_sparkle_left)
+	_fire_emitter(_slot_sparkle_right)
+	if second_wave and DisplayServer.get_name() != "headless" and is_inside_tree():
+		var wave2: Tween = create_tween()
+		wave2.tween_interval(0.32)
+		wave2.tween_callback(func() -> void:
+			if not is_instance_valid(self):
+				return
+			_fire_emitter(_slot_confetti_left)
+			_fire_emitter(_slot_confetti_right)
+			_fire_emitter(_slot_confetti_top)
+			_add_camera_trauma(0.32)
+		)
+
+
+## 统一分级胜利特效入口（$100+ 大奖 / $1,000+ 超级头奖多波次爆发）。
+func trigger_tiered_win_fx(payout: int, play_default_sfx: bool = true) -> void:
+	if payout <= 0:
+		return
+	_align_anchor_to_ticket(null)
+	if payout >= 1000:
+		if play_default_sfx:
+			EventBus.sfx_requested.emit("win_big", 1.06)
+		_add_camera_trauma(0.72)
+		_pulse_light_jackpot(Color("#ffe56b"), 3.4)
+		_pulse_vignette_jackpot(Color("#ff2e63").lerp(COLOR_BIG_WIN_VIGNETTE, 0.65), 0.78)
+		_fire_emitter(_big_confetti_left)
+		_fire_emitter(_big_confetti_right)
+		_fire_emitter(_big_confetti_top)
+		_fire_emitter(_small_sparkle_left)
+		_fire_emitter(_small_sparkle_right)
+		# 第二波超级头奖彩纸喷涌
+		if DisplayServer.get_name() != "headless" and is_inside_tree():
+			var wave2: Tween = create_tween()
+			wave2.tween_interval(0.32)
+			wave2.tween_callback(func() -> void:
+				if not is_instance_valid(self):
+					return
+				_fire_emitter(_big_confetti_left)
+				_fire_emitter(_big_confetti_right)
+				_fire_emitter(_big_confetti_top)
+				_add_camera_trauma(0.36)
+			)
+	elif payout >= 100:
+		if play_default_sfx:
+			EventBus.sfx_requested.emit("win_big", randf_range(0.98, 1.03))
+		_add_camera_trauma(0.42)
+		_pulse_light_jackpot(COLOR_BIG_WIN_LIGHT, 2.45)
+		_pulse_vignette_jackpot(COLOR_BIG_WIN_VIGNETTE, 0.58)
+		_fire_emitter(_big_confetti_left)
+		_fire_emitter(_big_confetti_right)
+		_fire_emitter(_big_confetti_top)
+	else:
+		if play_default_sfx:
+			EventBus.sfx_requested.emit("win_small", randf_range(0.98, 1.04))
+		_add_camera_trauma(0.16)
+		_pulse_light(COLOR_SMALL_WIN_LIGHT, 1.25, 0.04, 0.30)
+		_fire_emitter(_small_sparkle_left)
+		_fire_emitter(_small_sparkle_right)
+
+
+## 撕撕乐特写阶段改件倍率 / 补丁胶带改判胜利特效（仅在 final_payout > 0 时触发）。
+func trigger_ticket_upgrade_fx(
+	ticket: TicketData,
+	final_payout: int,
+	is_big_win: bool,
+	play_default_sfx: bool = false
+) -> void:
+	if final_payout <= 0:
+		return
+	var price: int = maxi(1, ticket.price) if ticket != null else 1
+	var is_super_jackpot: bool = final_payout >= 1000 or final_payout >= price * 100
+	var is_big_tier: bool = is_big_win or final_payout >= 100 or final_payout >= price * 10
+	_align_anchor_to_ticket(ticket)
+	if is_super_jackpot:
+		if play_default_sfx:
+			EventBus.sfx_requested.emit("win_big", 1.06)
+		_add_camera_trauma(0.68)
+		_pulse_light_jackpot(Color("#ffe56b"), 3.2)
+		_pulse_vignette_jackpot(Color("#ff2e63").lerp(COLOR_BIG_WIN_VIGNETTE, 0.65), 0.74)
+		_fire_emitter(_big_confetti_left)
+		_fire_emitter(_big_confetti_right)
+		_fire_emitter(_big_confetti_top)
+		_fire_emitter(_small_sparkle_left)
+		_fire_emitter(_small_sparkle_right)
+		if DisplayServer.get_name() != "headless" and is_inside_tree():
+			var wave2: Tween = create_tween()
+			wave2.tween_interval(0.30)
+			wave2.tween_callback(func() -> void:
+				if not is_instance_valid(self):
+					return
+				_fire_emitter(_big_confetti_left)
+				_fire_emitter(_big_confetti_right)
+				_fire_emitter(_big_confetti_top)
+				_add_camera_trauma(0.32)
+			)
+	elif is_big_tier:
+		if play_default_sfx:
+			EventBus.sfx_requested.emit("win_big", randf_range(0.98, 1.04))
+		_add_camera_trauma(0.45)
+		_play_big_win_fx(ticket)
+	else:
+		if play_default_sfx:
+			EventBus.sfx_requested.emit("win_small", randf_range(1.00, 1.06))
+		_add_camera_trauma(0.22)
+		_play_small_win_fx(ticket)
+
+
+func _align_anchor_to_slot_machine() -> void:
+	if _fx_anchor == null:
+		return
+	var root: Node = get_parent()
+	if root != null:
+		var marker: Node3D = root.get_node_or_null("MachineMarker") as Node3D
+		if marker != null:
+			var mx: Transform3D = marker.global_transform
+			var origin: Vector3 = mx.origin - mx.basis.z * 0.42 + mx.basis.y * 0.02
+			_fx_anchor.global_transform = Transform3D(mx.basis.orthonormalized(), origin)
+			return
+	_fx_anchor.global_transform = Transform3D(Basis.IDENTITY, Vector3(0.0, 1.22, 0.58))
 
 
 func _play_small_win_fx(ticket: TicketData) -> void:
@@ -205,7 +364,7 @@ func _align_anchor_to_ticket(ticket: TicketData) -> void:
 func _resolve_ticket_world_transform(ticket: TicketData) -> Transform3D:
 	var root: Node = get_parent()
 	if root != null:
-		var controller: Node = root.get_node_or_null("TearTableRoot/TableBay/PullTabTableModule/TicketController")
+		var controller: Node = root.get_node_or_null("TearTableRoot/TableBay/ActiveTableModule/PullTabTableModule/TicketController")
 		if controller == null:
 			controller = root.get_node_or_null("TearTableRoot/TicketController")
 		if controller != null:
@@ -216,10 +375,7 @@ func _resolve_ticket_world_transform(ticket: TicketData) -> Transform3D:
 			for child: Node in controller.get_children():
 				if child is Ticket3D and (child as Node3D).is_inside_tree():
 					return (child as Node3D).global_transform
-	return _default_closeup_world
-
-
-func _compute_default_closeup_world() -> void:
+	# 主场景在子节点就绪后才移动桌面和镜头标记，回退位置必须按触发时的视轴计算。
 	var marker_xform: Transform3D = Transform3D(
 		Basis(
 			Vector3(1.0, 0.0, 0.0),
@@ -228,24 +384,18 @@ func _compute_default_closeup_world() -> void:
 		),
 		Vector3(-1.57, 1.72, 1.16)
 	)
-	var root: Node = get_parent()
 	if root != null:
 		var marker: Node3D = root.get_node_or_null("TableMarker") as Node3D
 		if marker != null:
 			marker_xform = marker.global_transform
-	var origin: Vector3 = (
-		marker_xform.origin
-		- marker_xform.basis.z * CLOSEUP_DISTANCE
-		+ marker_xform.basis.y * CLOSEUP_VERTICAL_OFFSET
-	)
-	_default_closeup_world = Transform3D(marker_xform.basis.orthonormalized(), origin)
+	var view_basis: Basis = marker_xform.basis.orthonormalized()
+	return Transform3D(view_basis, marker_xform.origin - view_basis.z * CLOSEUP_DISTANCE)
 
 
 func _build_3d_fx() -> void:
 	_fx_anchor = Node3D.new()
 	_fx_anchor.name = "TicketFxAnchor"
 	add_child(_fx_anchor)
-	_fx_anchor.global_transform = _default_closeup_world
 
 	_flash_light = OmniLight3D.new()
 	_flash_light.name = "WinFlashLight"
@@ -369,6 +519,53 @@ func _build_3d_fx() -> void:
 		fade_ramp
 	)
 
+	# 老虎机中远景比例庆祝粒子（锚定在机柜左右立柱与冠顶两侧向外喷涌，极具量感且绝不糊住 3×3 滚筒）
+	_slot_fx_anchor = Node3D.new()
+	_slot_fx_anchor.name = "SlotCabinetFxAnchor"
+	_slot_fx_anchor.position = Vector3(0.0, 0.0, 0.0)
+	add_child(_slot_fx_anchor)
+
+	var slot_sparkle_mesh: QuadMesh = _make_particle_quad(Vector2(0.018, 0.018))
+	var slot_confetti_mesh: QuadMesh = _make_particle_quad(Vector2(0.026, 0.017))
+	var slot_colors: Gradient = _make_gradient([
+		[0.0, Color("#ffd84d")],
+		[0.24, Color("#ff3b72")],
+		[0.50, Color("#ffae2b")],
+		[0.74, Color("#4bf0ff")],
+		[1.0, Color("#fff2a8")],
+	])
+
+	_slot_sparkle_left = _make_emitter_on(
+		_slot_fx_anchor, "SlotSmallSparklesLeft", slot_sparkle_mesh,
+		18, 0.82, Vector3(-0.62, 1.40, 0.50), Vector3(0.03, 0.24, 0.03),
+		Vector3(-0.85, 0.62, 0.22), 34.0, 0.85, 1.75, Vector3(0.0, -2.4, 0.0),
+		0.80, 1.35, sparkle_colors, fade_ramp
+	)
+	_slot_sparkle_right = _make_emitter_on(
+		_slot_fx_anchor, "SlotSmallSparklesRight", slot_sparkle_mesh,
+		18, 0.82, Vector3(0.62, 1.40, 0.50), Vector3(0.03, 0.24, 0.03),
+		Vector3(0.85, 0.62, 0.22), 34.0, 0.85, 1.75, Vector3(0.0, -2.4, 0.0),
+		0.80, 1.35, sparkle_colors, fade_ramp
+	)
+	_slot_confetti_left = _make_emitter_on(
+		_slot_fx_anchor, "SlotBigConfettiLeft", slot_confetti_mesh,
+		34, 1.35, Vector3(-0.64, 1.48, 0.52), Vector3(0.04, 0.30, 0.04),
+		Vector3(-0.82, 0.85, 0.28), 36.0, 1.15, 2.35, Vector3(0.0, -2.6, 0.0),
+		0.75, 1.35, slot_colors, fade_ramp
+	)
+	_slot_confetti_right = _make_emitter_on(
+		_slot_fx_anchor, "SlotBigConfettiRight", slot_confetti_mesh,
+		34, 1.35, Vector3(0.64, 1.48, 0.52), Vector3(0.04, 0.30, 0.04),
+		Vector3(0.82, 0.85, 0.28), 36.0, 1.15, 2.35, Vector3(0.0, -2.6, 0.0),
+		0.75, 1.35, slot_colors, fade_ramp
+	)
+	_slot_confetti_top = _make_emitter_on(
+		_slot_fx_anchor, "SlotBigConfettiTop", slot_confetti_mesh,
+		28, 1.30, Vector3(0.0, 2.02, 0.44), Vector3(0.46, 0.03, 0.04),
+		Vector3(0.0, 0.92, 0.32), 48.0, 0.95, 2.05, Vector3(0.0, -2.5, 0.0),
+		0.75, 1.35, slot_colors, fade_ramp
+	)
+
 
 func _make_particle_quad(quad_size: Vector2) -> QuadMesh:
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
@@ -385,6 +582,31 @@ func _make_particle_quad(quad_size: Vector2) -> QuadMesh:
 
 
 func _make_emitter(
+	node_name: String,
+	particle_mesh: Mesh,
+	amount: int,
+	lifetime: float,
+	local_pos: Vector3,
+	box_extents: Vector3,
+	emit_dir: Vector3,
+	spread_deg: float,
+	vel_min: float,
+	vel_max: float,
+	gravity_vec: Vector3,
+	scale_min: float,
+	scale_max: float,
+	initial_colors: Gradient,
+	alpha_ramp: Gradient
+) -> CPUParticles3D:
+	return _make_emitter_on(
+		_fx_anchor, node_name, particle_mesh, amount, lifetime, local_pos, box_extents,
+		emit_dir, spread_deg, vel_min, vel_max, gravity_vec, scale_min, scale_max,
+		initial_colors, alpha_ramp
+	)
+
+
+func _make_emitter_on(
+	parent_node: Node3D,
 	node_name: String,
 	particle_mesh: Mesh,
 	amount: int,
@@ -434,7 +656,7 @@ func _make_emitter(
 	emitter.color_initial_ramp = initial_colors
 	emitter.color_ramp = alpha_ramp
 
-	_fx_anchor.add_child(emitter)
+	parent_node.add_child(emitter)
 	return emitter
 
 

@@ -16,6 +16,8 @@ var _bold_font: SystemFont
 var _reg_font: SystemFont
 var _stack: VBoxContainer
 var _active_toasts: Array[Control] = []
+var _pending_toasts: Array[Dictionary] = []
+var _flush_scheduled: bool = false
 
 
 func _ready() -> void:
@@ -51,13 +53,152 @@ func _ready() -> void:
 
 
 func show_toast(message: String, style: String = "normal") -> void:
+	var trimmed: String = message.strip_edges()
+	if trimmed.is_empty():
+		return
+	_pending_toasts.append({
+		"message": trimmed,
+		"style": style,
+	})
+	if not _flush_scheduled:
+		_flush_scheduled = true
+		_flush_pending_toasts.call_deferred()
+
+
+func _flush_pending_toasts() -> void:
+	_flush_scheduled = false
+	if _pending_toasts.is_empty():
+		return
+	var batch: Array[Dictionary] = _pending_toasts.duplicate()
+	_pending_toasts.clear()
+	if not is_inside_tree():
+		return
+
+	var win_items: Array[Dictionary] = []
+	var other_items: Array[Dictionary] = []
+	var seen_other: Dictionary = {}
+
+	for item: Dictionary in batch:
+		var msg: String = str(item.get("message", ""))
+		var st: String = str(item.get("style", "normal"))
+		if msg.is_empty():
+			continue
+		if _is_mergeable_win_style(st):
+			win_items.append(item)
+		else:
+			if not seen_other.has(msg):
+				seen_other[msg] = true
+				other_items.append(item)
+
+	if win_items.size() >= 2:
+		var merged: Dictionary = _merge_win_toasts(win_items)
+		_spawn_toast_now(str(merged["message"]), str(merged["style"]), true)
+	elif win_items.size() == 1:
+		_spawn_toast_now(str(win_items[0]["message"]), str(win_items[0]["style"]), false)
+
+	for item: Dictionary in other_items:
+		_spawn_toast_now(str(item["message"]), str(item["style"]), false)
+
+
+func _is_mergeable_win_style(style: String) -> bool:
+	return style == "win" or style == "jackpot"
+
+
+func _style_priority(style: String) -> int:
+	match style:
+		"jackpot":
+			return 3
+		"win":
+			return 2
+		"meme":
+			return 1
+		_:
+			return 0
+
+
+func _merge_win_toasts(items: Array[Dictionary]) -> Dictionary:
+	var best_style: String = "win"
+	var best_prio: int = _style_priority(best_style)
+	var segments: Array[String] = []
+	var has_jackpot_banner: bool = false
+
+	for item: Dictionary in items:
+		var msg: String = str(item.get("message", ""))
+		var st: String = str(item.get("style", "win"))
+		var prio: int = _style_priority(st)
+		if prio > best_prio:
+			best_prio = prio
+			best_style = st
+		if msg.begins_with("大奖命中"):
+			has_jackpot_banner = true
+			continue
+		var seg: String = _compact_combo_segment(msg)
+		if not seg.is_empty() and not segments.has(seg):
+			segments.append(seg)
+
+	if segments.is_empty():
+		var fallback: Dictionary = items[items.size() - 1]
+		return {
+			"message": str(fallback.get("message", "")),
+			"style": best_style,
+		}
+
+	var joined: String = " → ".join(segments)
+	if has_jackpot_banner or best_style == "jackpot":
+		joined = "连携爆发：" + joined
+	return {
+		"message": joined,
+		"style": best_style,
+	}
+
+
+func _compact_combo_segment(message: String) -> String:
+	var msg: String = message.strip_edges()
+	if msg.begins_with("胶带补出大奖 "):
+		return msg.replace("胶带补出大奖 ", "胶带暴击 ").replace("，余 ", "(余").replace(" 次", ")")
+	if msg.begins_with("胶带补出 "):
+		return msg.replace("胶带补出 ", "胶带 ").replace("，余 ", "(余").replace(" 次", ")")
+	if msg.begins_with("金刀加奖至 "):
+		return "金刀×1.5 " + msg.trim_prefix("金刀加奖至 ")
+	if msg.begins_with("涡轮马达超频复算！小奖 "):
+		return "涡轮" + msg.trim_prefix("涡轮马达超频复算！小奖 ")
+	if msg.begins_with("保险赔付 "):
+		var bonus_idx: int = msg.find("奖金加 ")
+		if bonus_idx >= 0:
+			return "保险+" + msg.substr(bonus_idx + 4).replace(" 至 ", "→")
+	if msg.begins_with("印章叠加翻倍至 "):
+		return "印章×2 " + msg.trim_prefix("印章叠加翻倍至 ").replace("，余 ", "(余").replace(" 次", ")")
+	if msg.begins_with("印章翻倍至 "):
+		return "印章×2 " + msg.trim_prefix("印章翻倍至 ").replace("，余 ", "(余").replace(" 次", ")")
+	return msg
+
+
+func _pick_eviction_target() -> Control:
+	if _active_toasts.is_empty():
+		return null
+	var victim: Control = _active_toasts[0]
+	var lowest_prio: int = int(victim.get_meta("toast_priority", 0))
+	for toast: Control in _active_toasts:
+		if not is_instance_valid(toast):
+			return toast
+		var prio: int = int(toast.get_meta("toast_priority", 0))
+		if prio < lowest_prio:
+			lowest_prio = prio
+			victim = toast
+	return victim
+
+
+func _spawn_toast_now(message: String, style: String, is_merged: bool) -> void:
 	if message.is_empty():
 		return
 	while _active_toasts.size() >= MAX_VISIBLE_TOASTS:
-		var oldest: Control = _active_toasts[0]
-		_dismiss_toast(oldest, true)
+		var victim: Control = _pick_eviction_target()
+		if victim == null:
+			break
+		_dismiss_toast(victim, true)
 
 	var entry: Control = _create_toast_entry(message, style)
+	entry.set_meta("toast_priority", _style_priority(style))
 	_stack.add_child(entry)
 	_active_toasts.append(entry)
 
@@ -65,9 +206,9 @@ func show_toast(message: String, style: String = "normal") -> void:
 	var hold_seconds: float = 2.4
 	match style:
 		"win":
-			hold_seconds = 2.6
+			hold_seconds = 3.0 if is_merged else 2.6
 		"jackpot":
-			hold_seconds = 3.5
+			hold_seconds = 3.8 if is_merged else 3.5
 		"meme":
 			hold_seconds = 2.8
 
@@ -137,7 +278,10 @@ func _create_toast_entry(message: String, style: String) -> Control:
 	text_label.text = message
 	text_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	text_label.add_theme_font_override("font", _bold_font if style == "jackpot" or style == "win" else _reg_font)
-	text_label.add_theme_font_size_override("font_size", 17 if style == "jackpot" else 15)
+	var base_font_size: int = 17 if style == "jackpot" else 15
+	if message.length() > 36:
+		base_font_size -= 2
+	text_label.add_theme_font_size_override("font_size", base_font_size)
 
 	match style:
 		"win":

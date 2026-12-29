@@ -29,12 +29,15 @@ const COLOR_MUTED: Color = Color("#9aa3bc")
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
 var _props: Props = Props.new()
+var _display_store: Node3D
+var _display_models: Dictionary = {}
+var _prewarm_item_index: int = 0
 var _font: SystemFont
 
 var _left_door_pivot: Node3D
 var _right_door_pivot: Node3D
 var _door_tween: Tween
-var _light_tween: Tween
+var _cabinet_brightness: float = 0.0
 
 var _steel_mat: StandardMaterial3D
 var _dark_steel_mat: StandardMaterial3D
@@ -53,6 +56,7 @@ var _door_click_area: Area3D
 var _door_hint_label: Label3D
 
 var _is_open: bool = false
+var _return_station: String = "machine"
 var _door_hovered: bool = false
 var _hovered_slot_index: int = -1
 var _hovered_item_id: String = ""
@@ -91,7 +95,12 @@ func _ready() -> void:
 	_build_interior_cabinet()
 	_build_item_pedestals()
 	_build_door_interaction()
+	_display_store = Node3D.new()
+	_display_store.name = "DisplayStorage"
+	_display_store.visible = false
+	add_child(_display_store)
 
+	EventBus.display_item_clicked.connect(_on_display_clicked)
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.active_game_changed.connect(_on_active_game_changed)
 	EventBus.vault_shop_toggle_requested.connect(_on_vault_shop_toggle_requested)
@@ -107,6 +116,8 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if _is_open:
+		GameState.is_vault_opening = false
 	if _door_hovered or not _hovered_item_id.is_empty():
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 
@@ -131,31 +142,36 @@ func _process(delta: float) -> void:
 			continue
 		var base_y: float = float(slot["base_y"])
 		var is_hovered: bool = slot_idx == _hovered_slot_index
+		var prev_hb: float = float(slot.get("hover_blend", 0.0))
+		var hb: float = lerpf(prev_hb, 1.0 if is_hovered else 0.0, minf(1.0, delta * 8.5))
+		slot["hover_blend"] = hb
 		var phase: float = float(slot["phase"])
-		var bob: float = sin(_pulse_time * (4.2 if is_hovered else 1.8) + phase) * (0.0045 if is_hovered else 0.0014)
-		var lift: float = 0.012 if is_hovered else 0.0
+		var anim_phase: float = float(slot.get("anim_phase", phase)) + delta * lerpf(1.0, 2.6, hb)
+		slot["anim_phase"] = anim_phase
+
+		# Unified slot-machine showcase carrier for all 15 props: gentle ambient float + smooth hover lift & Y-sway.
+		var bob: float = sin(anim_phase * 1.65 + phase) * lerpf(0.0014, 0.0045, hb)
+		var lift: float = 0.012 * hb
 		model_root.position.y = lerpf(model_root.position.y, base_y + lift + bob, minf(1.0, delta * 12.0))
-		if is_hovered:
-			model_root.rotation.y = sin(_pulse_time * 2.2) * 0.16
+		var target_rot_y: float = sin(anim_phase * 0.95) * 0.16 * hb
+		model_root.rotation.y = lerpf(model_root.rotation.y, target_rot_y, minf(1.0, delta * 8.0))
+
+		if model_root.get_child_count() > 0 and model_root.get_child(0).has_meta("shelf"):
+			Props.sample_shelf_idle(model_root.get_child(0) as Node3D, anim_phase, _pulse_time, hb)
 		else:
-			model_root.rotation.y = lerpf(model_root.rotation.y, 0.0, minf(1.0, delta * 8.0))
+			_preview_device(model_root, is_hovered, hb, delta)
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	var key: InputEventKey = event as InputEventKey
 	if key == null or not key.pressed or key.echo or key.get_modifiers_mask() != 0:
 		return
-	if key.keycode == KEY_B:
-		if GameState.current_station == "cashout" and not _is_open:
-			open_vault()
-			get_viewport().set_input_as_handled()
-		elif GameState.current_station == "vault_shop" and _is_open:
-			close_vault(true)
-			get_viewport().set_input_as_handled()
-	elif key.keycode == KEY_ESCAPE:
-		if GameState.current_station == "vault_shop" and _is_open:
-			close_vault(true)
-			get_viewport().set_input_as_handled()
+	if key.keycode == KEY_B and not _is_open:
+		GameState.request_station("vault_shop")
+		get_viewport().set_input_as_handled()
+	elif key.keycode in [KEY_B, KEY_ESCAPE] and _is_open and GameState.current_station == "vault_shop":
+		close_vault()
+		get_viewport().set_input_as_handled()
 	elif key.keycode == KEY_R:
 		if GameState.current_station == "vault_shop" and _is_open:
 			EventBus.vault_shop_refresh_requested.emit()
@@ -168,6 +184,8 @@ func open_vault() -> void:
 			EventBus.station_changed.emit("vault_shop")
 		return
 
+	if GameState.current_station in ["machine", "table", "cashout"]:
+		_return_station = GameState.current_station
 	_is_open = true
 	_door_hovered = false
 	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
@@ -179,86 +197,89 @@ func open_vault() -> void:
 	EventBus.station_changed.emit("vault_shop")
 
 	_animate_doors(true)
-	_animate_lights(true)
 
 
-func close_vault(return_to_cashout: bool = true) -> void:
+func close_vault(return_to_origin: bool = true) -> void:
 	if not _is_open:
+		return
+	var navigate_back: bool = return_to_origin and GameState.current_station == "vault_shop"
+	if navigate_back and not GameState.can_request_station(_return_station):
+		GameState.buffer_station_exit()
 		return
 
 	_is_open = false
 	_clear_item_hover()
+	_reset_previews()
 	_sync_interaction_states()
 
 	EventBus.vault_shop_toggled.emit(false)
 	EventBus.sfx_requested.emit("vault_close", 1.0)
 
 	_animate_doors(false)
-	_animate_lights(false)
 
-	if return_to_cashout and GameState.current_station == "vault_shop":
-		EventBus.station_changed.emit("cashout")
+	if navigate_back:
+		GameState.request_station(_return_station)
+
+
+func _set_cabinet_brightness(level: float) -> void:
+	_cabinet_brightness = level
+	for lamp: OmniLight3D in [_upper_light, _lower_light]:
+		lamp.visible = _is_open or level > 0.0
+		lamp.light_energy = 0.35 * level
+	_led_strip_amber.emission_energy_multiplier = 0.55 * level
+	_led_strip_mint.emission_energy_multiplier = 0.55 * level
 
 
 func _animate_doors(opening: bool) -> void:
+	GameState.is_vault_opening = false
 	if _door_tween != null and _door_tween.is_valid():
 		_door_tween.kill()
+	var target_brightness: float = 1.0 if opening else 0.0
 	if _left_door_pivot == null or _right_door_pivot == null:
+		_set_cabinet_brightness(target_brightness)
 		return
 
 	var target_left: float = -DOOR_OPEN_ANGLE_RAD if opening else 0.0
 	var target_right: float = DOOR_OPEN_ANGLE_RAD if opening else 0.0
 
+	if DisplayServer.get_name() == "headless":
+		_left_door_pivot.rotation.y = target_left
+		_right_door_pivot.rotation.y = target_right
+		_set_cabinet_brightness(target_brightness)
+		return
 	_door_tween = create_tween()
 	if opening:
+		GameState.is_vault_opening = true
+		_door_tween.finished.connect(func() -> void:
+			GameState.is_vault_opening = false
+		)
+		# 解锁时先启用光源，门扇开始运动后再从当前亮度渐亮。
+		_set_cabinet_brightness(_cabinet_brightness)
 		_door_tween.tween_interval(DOOR_OPEN_DELAY)
 		_door_tween.tween_callback(func() -> void:
 			EventBus.sfx_requested.emit("vault_open", 1.0)
 		)
 		_door_tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		_door_tween.tween_property(_left_door_pivot, "rotation:y", target_left, DOOR_OPEN_DURATION)
-		_door_tween.parallel().tween_property(_right_door_pivot, "rotation:y", target_right, DOOR_OPEN_DURATION)
 	else:
 		_door_tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-		_door_tween.tween_property(_left_door_pivot, "rotation:y", target_left, DOOR_CLOSE_DURATION)
-		_door_tween.parallel().tween_property(_right_door_pivot, "rotation:y", target_right, DOOR_CLOSE_DURATION)
-
-
-func _animate_lights(opening: bool) -> void:
-	if _light_tween != null and _light_tween.is_valid():
-		_light_tween.kill()
-	if _upper_light == null or _lower_light == null:
-		return
-
-	if opening:
-		_upper_light.visible = true
-		_lower_light.visible = true
-		_light_tween = create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		_light_tween.tween_interval(0.10)
-		_light_tween.tween_property(_upper_light, "light_energy", 1.19, 0.36)
-		_light_tween.parallel().tween_property(_lower_light, "light_energy", 0.96, 0.36)
-		_light_tween.parallel().tween_property(_led_strip_amber, "emission_energy_multiplier", 1.55, 0.36)
-		_light_tween.parallel().tween_property(_led_strip_mint, "emission_energy_multiplier", 1.40, 0.36)
-	else:
-		_light_tween = create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-		_light_tween.tween_property(_upper_light, "light_energy", 0.0, 0.24)
-		_light_tween.parallel().tween_property(_lower_light, "light_energy", 0.0, 0.24)
-		_light_tween.parallel().tween_property(_led_strip_amber, "emission_energy_multiplier", 0.0, 0.24)
-		_light_tween.parallel().tween_property(_led_strip_mint, "emission_energy_multiplier", 0.0, 0.24)
-		_light_tween.tween_callback(func() -> void:
-			if not _is_open:
-				_upper_light.visible = false
-				_lower_light.visible = false
-		)
+	var duration: float = DOOR_OPEN_DURATION if opening else DOOR_CLOSE_DURATION
+	_door_tween.tween_property(_left_door_pivot, "rotation:y", target_left, duration)
+	_door_tween.parallel().tween_property(_right_door_pivot, "rotation:y", target_right, duration)
+	_door_tween.parallel().tween_method(_set_cabinet_brightness, _cabinet_brightness, target_brightness, duration)
 
 
 func _on_station_changed(station_name: String) -> void:
+	# 保险柜与执照架互切时保留上一次常规工位，避免返回空界面。
+	if station_name in ["machine", "table", "cashout"]:
+		_return_station = station_name
 	if station_name != "vault_shop" and _is_open:
 		close_vault(false)
 	_sync_interaction_states()
 
 
 func _on_active_game_changed(_game_id: String) -> void:
+	_clear_item_hover()
+	_reset_previews()
 	_update_scope_signs()
 
 
@@ -294,32 +315,36 @@ func _on_money_changed(_new_amount: int, _delta: int) -> void:
 	_refresh_all_pedestals()
 
 
-func _on_upgrade_state_changed(_item_id: String, _value: int) -> void:
+func _on_upgrade_state_changed(item_id: String, _value: int) -> void:
+	if item_id == Catalog.ID_LUCKY_MAGNET:
+		for slot: Dictionary in _slots:
+			if slot["item_id"] == item_id:
+				var holder: Node3D = slot["model_root"] as Node3D
+				var next: Node3D = _prepare_display(Catalog.get_item(item_id))
+				if next.get_parent() != holder:
+					if holder.get_child_count() > 0:
+						holder.get_child(0).reparent(_display_store, false)
+					next.reparent(holder, false)
+				var anim_phase: float = float(slot.get("anim_phase", float(slot["phase"])))
+				var hb: float = float(slot.get("hover_blend", 0.0))
+				Props.sample_shelf_idle(next, anim_phase, _pulse_time, hb)
 	_refresh_all_pedestals()
 
 
 func _on_game_reset() -> void:
+	GameState.is_vault_opening = false
 	if _door_tween != null and _door_tween.is_valid():
 		_door_tween.kill()
-	if _light_tween != null and _light_tween.is_valid():
-		_light_tween.kill()
 	_is_open = false
+	_return_station = "machine"
+	_set_cabinet_brightness(0.0)
 	_door_hovered = false
 	_clear_item_hover()
+	_reset_previews()
 	if _left_door_pivot != null:
 		_left_door_pivot.rotation.y = 0.0
 	if _right_door_pivot != null:
 		_right_door_pivot.rotation.y = 0.0
-	if _upper_light != null:
-		_upper_light.light_energy = 0.0
-		_upper_light.visible = false
-	if _lower_light != null:
-		_lower_light.light_energy = 0.0
-		_lower_light.visible = false
-	if _led_strip_amber != null:
-		_led_strip_amber.emission_energy_multiplier = 0.0
-	if _led_strip_mint != null:
-		_led_strip_mint.emission_energy_multiplier = 0.0
 	_update_scope_signs()
 	_sync_interaction_states()
 	_refresh_all_pedestals()
@@ -374,22 +399,6 @@ func _on_door_mouse_exited() -> void:
 		_door_hint_label.modulate = Color(0.95, 0.78, 0.42, 0.85)
 
 
-func _on_door_input_event(
-	_camera: Node,
-	event: InputEvent,
-	_position: Vector3,
-	_normal: Vector3,
-	_shape_idx: int
-) -> void:
-	if GameState.current_station != "cashout" or _is_open:
-		return
-	var mouse: InputEventMouseButton = event as InputEventMouseButton
-	if mouse == null or not mouse.pressed or mouse.button_index != MOUSE_BUTTON_LEFT:
-		return
-	get_viewport().set_input_as_handled()
-	open_vault()
-
-
 func _on_slot_mouse_entered(slot_index: int) -> void:
 	if not _is_open or GameState.current_station != "vault_shop":
 		return
@@ -421,26 +430,17 @@ func _on_slot_mouse_exited(slot_index: int) -> void:
 	EventBus.shop_item_hovered.emit("")
 
 
-func _on_slot_input_event(
-	_camera: Node,
-	event: InputEvent,
-	_position: Vector3,
-	_normal: Vector3,
-	_shape_idx: int,
-	slot_index: int
-) -> void:
+func _on_display_clicked(slot_index: int) -> void:
 	if not _is_open or GameState.current_station != "vault_shop":
 		return
-	var mouse: InputEventMouseButton = event as InputEventMouseButton
-	if mouse == null or not mouse.pressed or mouse.button_index != MOUSE_BUTTON_LEFT:
+	if _door_tween != null and _door_tween.is_valid():
+		EventBus.sfx_requested.emit("button_click", 0.82)
 		return
 	if slot_index < 0 or slot_index >= _slots.size():
 		return
 	var item_id: String = str(_slots[slot_index].get("item_id", ""))
-	if item_id.is_empty():
-		return
-	get_viewport().set_input_as_handled()
-	_attempt_purchase(slot_index, item_id)
+	if not item_id.is_empty():
+		_attempt_purchase(slot_index, item_id)
 
 
 func _attempt_purchase(slot_index: int, item_id: String) -> void:
@@ -484,20 +484,66 @@ func _play_slot_nudge(slot_index: int, success: bool) -> void:
 	var model_root: Node3D = slot["model_root"] as Node3D
 	if model_root == null or not model_root.visible:
 		return
+	if DisplayServer.get_name() == "headless":
+		return
 	var prev_tw: Tween = slot.get("bounce_tween") as Tween
 	if prev_tw != null and prev_tw.is_valid():
 		prev_tw.kill()
+	model_root.position.x = 0.0
+	model_root.scale = Vector3.ONE
 	var tw: Tween = model_root.create_tween()
 	if success:
-		tw.tween_property(model_root, "scale", Vector3.ONE * 1.055, 0.10).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		tw.tween_property(model_root, "scale", Vector3.ONE, 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_property(model_root, "scale", Vector3(1.038, 1.045, 1.038), 0.09).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw.tween_property(model_root, "scale", Vector3.ONE, 0.17).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	else:
-		tw.tween_property(model_root, "scale", Vector3(1.06, 0.92, 1.06), 0.06).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		tw.tween_property(model_root, "scale", Vector3.ONE, 0.12).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		# Restrained horizontal shake + base-anchored micro-press (zero shelf or neighbor clipping).
+		tw.tween_property(model_root, "position:x", -0.0055, 0.04).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.parallel().tween_property(model_root, "scale", Vector3(1.022, 0.96, 1.022), 0.05).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_property(model_root, "position:x", 0.0048, 0.05).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+		tw.parallel().tween_property(model_root, "scale", Vector3.ONE, 0.09).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_property(model_root, "position:x", -0.0022, 0.045).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+		tw.tween_property(model_root, "position:x", 0.0, 0.045).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	slot["bounce_tween"] = tw
 
 
+## 供主场景在空闲帧渐进预热 1 件未构建的黑市 3D 展品（优先老虎机专精道具）；全部就绪后返回 true。
+func prewarm_next_display() -> bool:
+	if _display_store == null or DisplayServer.get_name() == "headless":
+		return true
+	var items: Array[Catalog.ShopItemData] = Catalog.get_all_items()
+	for item: Catalog.ShopItemData in items:
+		if item != null and item.item_id.begins_with("slot_") and not _display_models.has(item.item_id):
+			_prepare_display(item)
+			return false
+	while _prewarm_item_index < items.size():
+		var item: Catalog.ShopItemData = items[_prewarm_item_index]
+		_prewarm_item_index += 1
+		if item != null and not _display_models.has(item.item_id):
+			_prepare_display(item)
+			return false
+	return true
+
+
+func _prepare_display(item: Catalog.ShopItemData) -> Node3D:
+	if item.item_id == Catalog.ID_LUCKY_MAGNET and GameState.get_upgrade_level(item.item_id) >= 1:
+		var key: String = item.item_id + "_lv2"
+		if not _display_models.has(key):
+			_display_models[key] = _props.build_magnet(_display_store, true, 2)
+		return _display_models[key] as Node3D
+	if not _display_models.has(item.item_id):
+		_props.build_display(_display_store, item.mesh_type)
+		_display_models[item.item_id] = _display_store.get_child(-1)
+	return _display_models[item.item_id] as Node3D
+
+
 func _apply_slots(slots: Array[String], animate: bool) -> void:
+	_reset_previews()
+	# 每次货架刷新内每件商品最多出现一次；先将移出的展品归还缓存仓，再按需挂回，避免切模式销毁重建。
+	for i: int in range(_slots.size()):
+		var old_model: Node3D = _slots[i]["model_root"] as Node3D
+		if i >= slots.size() or str(_slots[i].get("item_id", "")) != slots[i]:
+			for child: Node in old_model.get_children():
+				child.reparent(_display_store, false)
 	for slot_idx: int in range(_slots.size()):
 		var slot: Dictionary = _slots[slot_idx]
 		var new_item_id: String = slots[slot_idx] if slot_idx < slots.size() else ""
@@ -505,6 +551,8 @@ func _apply_slots(slots: Array[String], animate: bool) -> void:
 		if item == null:
 			new_item_id = ""
 		slot["item_id"] = new_item_id
+		slot["hover_blend"] = 0.0
+		slot["anim_phase"] = float(slot["phase"])
 
 		var prev_bounce: Tween = slot.get("bounce_tween") as Tween
 		if prev_bounce != null and prev_bounce.is_valid():
@@ -517,28 +565,28 @@ func _apply_slots(slots: Array[String], animate: bool) -> void:
 
 		var model_root: Node3D = slot["model_root"] as Node3D
 		var base_y: float = float(slot["base_y"])
-		for child: Node in model_root.get_children():
-			_detach_label_bases(child)
-			model_root.remove_child(child)
-			child.free()
 
 		model_root.position = Vector3(0.0, base_y, ITEM_Z)
 		model_root.rotation = Vector3.ZERO
 		model_root.scale = Vector3.ONE
 
 		if item != null:
-			_props.build_display(model_root, item.mesh_type)
+			var desired: Node3D = _prepare_display(item)
+			if desired.get_parent() != model_root:
+				if model_root.get_child_count() > 0:
+					model_root.get_child(0).reparent(_display_store, false)
+				desired.reparent(model_root, false)
 			model_root.visible = true
-			if animate:
+			if desired.has_meta("shelf"):
+				Props.sample_shelf_idle(desired, float(slot["anim_phase"]), _pulse_time, 0.0)
+			if animate and DisplayServer.get_name() != "headless":
 				model_root.scale = Vector3.ONE * 0.01
-				model_root.position.y = base_y - 0.018
 				var delay: float = float(slot_idx) * 0.026
 				var enter_tw: Tween = model_root.create_tween()
 				if delay > 0.0:
 					enter_tw.tween_interval(delay)
-				enter_tw.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+				enter_tw.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 				enter_tw.tween_property(model_root, "scale", Vector3.ONE, 0.22)
-				enter_tw.parallel().tween_property(model_root, "position:y", base_y, 0.22)
 				slot["enter_tween"] = enter_tw
 		else:
 			model_root.visible = false
@@ -597,12 +645,12 @@ func _refresh_slot(slot_index: int) -> void:
 			price_lbl.text = "$%d" % price
 		price_lbl.modulate = Color.WHITE if is_hovered else (COLOR_AMBER if affordable else COLOR_RED)
 	elif maxed:
-		title_lbl.text = item.short_label
+		title_lbl.text = item.short_label.trim_suffix("升级")
 		price_lbl.text = "✓ 已满级" if item.max_level > 1 else "✓ 已拥有"
 		price_lbl.modulate = COLOR_EMERALD
 	elif item.item_type == Catalog.TYPE_TIERED:
-		title_lbl.text = "%s Lv%d" % [item.short_label, level]
-		price_lbl.text = "升级 $%d" % price
+		title_lbl.text = "%s Lv%d→%d" % [item.short_label.trim_suffix("升级"), level, level + 1]
+		price_lbl.text = "$%d" % price
 		price_lbl.modulate = Color.WHITE if is_hovered else (COLOR_AMBER if affordable else COLOR_RED)
 	else:
 		title_lbl.text = item.short_label
@@ -689,21 +737,18 @@ func _build_interior_cabinet() -> void:
 	_upper_light.name = "VaultUpperLight"
 	_upper_light.position = Vector3(-0.092, -0.176, 0.358)
 	_upper_light.light_color = Color("#ffcf82")
-	_upper_light.light_energy = 0.0
 	_upper_light.omni_range = 1.45
 	_upper_light.shadow_enabled = false
-	_upper_light.visible = false
 	_interior_root.add_child(_upper_light)
 
 	_lower_light = OmniLight3D.new()
 	_lower_light.name = "VaultLowerLight"
 	_lower_light.position = Vector3(0.087, -0.512, 0.360)
 	_lower_light.light_color = Color("#acffe9")
-	_lower_light.light_energy = 0.0
 	_lower_light.omni_range = 1.45
 	_lower_light.shadow_enabled = false
-	_lower_light.visible = false
 	_interior_root.add_child(_lower_light)
+	_set_cabinet_brightness(0.0)
 
 
 func _build_scope_sign(
@@ -812,7 +857,6 @@ func _build_item_pedestals() -> void:
 
 		area.mouse_entered.connect(_on_slot_mouse_entered.bind(slot_idx))
 		area.mouse_exited.connect(_on_slot_mouse_exited.bind(slot_idx))
-		area.input_event.connect(_on_slot_input_event.bind(slot_idx))
 
 		_slots.append({
 			"index": slot_idx,
@@ -824,6 +868,8 @@ func _build_item_pedestals() -> void:
 			"price_lbl": price_lbl,
 			"area": area,
 			"phase": float(slot_idx) * 1.1,
+			"anim_phase": float(slot_idx) * 1.1,
+			"hover_blend": 0.0,
 			"item_id": "",
 			"bounce_tween": null,
 			"enter_tween": null,
@@ -847,7 +893,6 @@ func _build_door_interaction() -> void:
 
 	_door_click_area.mouse_entered.connect(_on_door_mouse_entered)
 	_door_click_area.mouse_exited.connect(_on_door_mouse_exited)
-	_door_click_area.input_event.connect(_on_door_input_event)
 
 	_door_hint_label = _make_label3d("黑市保险柜 [点击 / B]", 0.032, COLOR_AMBER)
 	_door_hint_label.name = "VaultDoorHint"
@@ -863,6 +908,7 @@ func _init_resources() -> void:
 	_font = SystemFont.new()
 	_font.font_names = font_names
 	_font.font_weight = 800
+	_font.generate_mipmaps = true
 
 	_steel_mat = _make_mat("3f4358", 0.38, 0.48)
 	_dark_steel_mat = _make_mat("1c1e2a", 0.56, 0.32)
@@ -899,14 +945,15 @@ func _make_lit_mat(col: Color, energy: float) -> StandardMaterial3D:
 func _fit_caption(label: Label3D, height: float, width: float) -> void:
 	var pixels: float = _font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.font_size).x
 	label.pixel_size = minf(height / label.font_size, width / maxf(1.0, pixels))
-	label.outline_size = 3
+	label.outline_size = 6
 
 
 func _make_label3d(caption: String, height: float, tint: Color) -> Label3D:
 	var lbl: Label3D = Label3D.new()
 	lbl.font = _font
-	lbl.font_size = 52
-	lbl.pixel_size = height / 52.0
+	lbl.font_size = 88
+	lbl.pixel_size = height / float(lbl.font_size)
+	lbl.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	lbl.modulate = tint
 	lbl.outline_size = 8
 	lbl.outline_modulate = Color("#09060e")
@@ -927,11 +974,202 @@ func _box(parent: Node3D, pos: Vector3, size: Vector3, mat: StandardMaterial3D, 
 	return _mesh(parent, pos, _geo.box(size, bevel), mat)
 
 
-func _detach_label_bases(node: Node) -> void:
-	if node is Label3D:
-		(node as Label3D).set_base(RID())
-	for child: Node in node.get_children():
-		_detach_label_bases(child)
-
-
 #endregion
+
+func _preview_device(model: Node3D, hover: bool, hb: float, delta: float) -> void:
+	if model.get_child_count() == 0:
+		return
+	var prop: Node3D = model.get_child(0) as Node3D
+	var t: float = _pulse_time
+	var drive: float = 0.5 - 0.5 * cos(t * 3.8)
+	var hb_c: float = clampf(hb, 0.0, 1.0)
+	match prop.name:
+		&"OpticalScanner":
+			var scan_line: Node3D = prop.get_node_or_null("ScanLine") as Node3D
+			if scan_line != null:
+				scan_line.position.y = 102.0 + 27.0 * sin(t * lerpf(2.2, 6.2, hb_c))
+			var bars: Array = prop.get_meta("spec_bars", []) as Array
+			var base_hs: Array = prop.get_meta("spec_base_h", []) as Array
+			for bi: int in range(bars.size()):
+				var bm: MeshInstance3D = bars[bi] as MeshInstance3D
+				if bm == null:
+					continue
+				var bh: float = float(base_hs[bi]) if bi < base_hs.size() else 20.0
+				var w_val: float = 0.5 + 0.5 * sin(t * (lerpf(3.6, 8.2, hb_c) + float(bi) * 0.45) + float(bi) * 0.85)
+				var target_h: float = clampf(lerpf(10.0, 22.0, hb_c) + w_val * lerpf(32.0, 34.0, hb_c), 8.0, 56.0)
+				bm.scale.y = target_h / maxf(1.0, bh)
+				bm.position.y = 74.0 + target_h * 0.5
+				var bmat: StandardMaterial3D = bm.material_override as StandardMaterial3D
+				if bmat != null:
+					var peak_t: float = clampf((target_h - 26.0) / 28.0, 0.0, 1.0)
+					var col_s: Color = Color("38e0b2").lerp(Color("ffd659"), peak_t * lerpf(0.45, 0.95, hb_c))
+					bmat.albedo_color = col_s.darkened(0.45)
+					bmat.emission = col_s
+					bmat.emission_energy_multiplier = lerpf(0.30, 0.54, hb_c) + peak_t * 0.22
+			var hbeam: Node3D = prop.get_node_or_null("HoverLaserBeam") as Node3D
+			var hbeam_m: StandardMaterial3D = prop.get_meta("hover_beam_mat", null) as StandardMaterial3D
+			var hcore_m: StandardMaterial3D = prop.get_meta("hover_core_mat", null) as StandardMaterial3D
+			if hbeam != null and hbeam_m != null:
+				var sweep_x: float = sin(t * 5.6) * 40.0
+				hbeam.position.x = sweep_x
+				var beam_col: Color = Color("4df7ff").lerp(Color("ff3b5c"), 0.5 + 0.5 * sin(t * 2.8))
+				hbeam_m.albedo_color = Color(beam_col.r, beam_col.g, beam_col.b, hb_c * 0.60)
+				if hcore_m != null:
+					hcore_m.albedo_color = beam_col.darkened(0.32)
+					hcore_m.emission = beam_col
+					hcore_m.emission_energy_multiplier = hb_c * 0.88
+				hbeam.visible = hb_c > 0.04
+			var ant_m: StandardMaterial3D = prop.get_meta("antenna_led_mat", null) as StandardMaterial3D
+			if ant_m != null:
+				var blink: float = 0.5 + 0.5 * sin(t * lerpf(4.4, 12.0, hb_c))
+				ant_m.emission_energy_multiplier = 0.35 + blink * lerpf(1.45, 2.85, hb_c)
+			var las_m: StandardMaterial3D = prop.get_meta("laser_bar_mat", null) as StandardMaterial3D
+			if las_m != null:
+				las_m.emission_energy_multiplier = lerpf(0.70, 2.45, hb_c) + (0.5 + 0.5 * sin(t * 9.0)) * 0.55
+		&"CashoutDiceSet":
+			var pair: Node3D = prop.get_node_or_null("DicePair") as Node3D
+			if pair != null:
+				pair.position = Vector3.ZERO
+				pair.rotation = Vector3.ZERO
+				for di: int in range(pair.get_child_count()):
+					var die: Node3D = pair.get_child(di) as Node3D
+					if die == null:
+						continue
+					var rpos: Vector3 = die.get_meta("rest_pos", die.position) as Vector3
+					var rrot: Vector3 = die.get_meta("rest_rot", die.rotation) as Vector3
+					var phase_d: float = float(di) * 2.1
+					var idle_lift: float = (2.4 + sin(t * 2.2 + phase_d) * 1.2) * (1.0 - hb_c)
+					var hover_lift: float = (18.0 + float(di) * 6.0 + sin(t * 4.0 + phase_d) * 4.5) * hb_c
+					die.position = rpos + Vector3(0.0, idle_lift + hover_lift, 0.0)
+					var dir_s: float = 1.0 if di == 0 else -1.0
+					var idle_rock: Vector3 = Vector3(
+						sin(t * 1.7 + phase_d) * 0.055,
+						dir_s * sin(t * 1.3 + phase_d) * 0.075,
+						cos(t * 1.5 + phase_d) * 0.045
+					) * (1.0 - hb_c)
+					die.rotation = rrot + idle_rock + Vector3(
+						sin(t * 2.6 + phase_d) * 0.55 * hb_c,
+						dir_s * t * 2.4 * hb_c,
+						cos(t * 2.2 + phase_d) * 0.42 * hb_c
+					)
+			var w_gold: float = 0.5 + 0.5 * sin(t * lerpf(3.2, 6.8, hb_c))
+			var w_crim: float = 0.5 - 0.5 * sin(t * lerpf(3.2, 6.8, hb_c))
+			var pg_m: StandardMaterial3D = prop.get_meta("pip_gold_mat", null) as StandardMaterial3D
+			var pc_m: StandardMaterial3D = prop.get_meta("pip_crimson_mat", null) as StandardMaterial3D
+			var tg_m: StandardMaterial3D = prop.get_meta("tray_glow_mat", null) as StandardMaterial3D
+			var ta_m: StandardMaterial3D = prop.get_meta("tray_aura_mat", null) as StandardMaterial3D
+			if pg_m != null:
+				pg_m.emission_energy_multiplier = lerpf(0.65, 1.55, hb_c) + w_gold * lerpf(0.65, 1.10, hb_c)
+			if pc_m != null:
+				pc_m.emission_energy_multiplier = lerpf(0.75, 1.65, hb_c) + w_crim * lerpf(0.65, 1.10, hb_c)
+			if tg_m != null:
+				var ring_c: Color = Color("ffbe42").lerp(Color("6bffa8"), hb_c * 0.45)
+				tg_m.albedo_color = ring_c
+				tg_m.emission = ring_c
+				tg_m.emission_energy_multiplier = lerpf(0.55, 2.25, hb_c) + w_gold * 0.55
+			if ta_m != null:
+				var ac: Color = Color("ffbe42").lerp(Color("6bffa8"), hb_c * 0.45)
+				ta_m.albedo_color = Color(ac.r, ac.g, ac.b, lerpf(0.12, 0.56, hb_c) + w_gold * 0.12)
+		&"SlotTurboMotor":
+			var imp: Node3D = prop.get_node_or_null("Impeller") as Node3D
+			if imp != null:
+				imp.rotation.z -= delta * (14.0 if hover else 2.6)
+			var needle: Node3D = prop.get_node_or_null("BoostGauge/GaugeNeedle") as Node3D
+			if needle != null:
+				var target_ang: float = (-1.65 + sin(t * 16.0) * 0.14) if hover else (1.15 - drive * 0.45)
+				needle.rotation.z = lerpf(needle.rotation.z, target_ang, minf(1.0, delta * 9.0))
+			var fin_glow: MeshInstance3D = prop.get_node_or_null("HeatFinGlow") as MeshInstance3D
+			if fin_glow != null and fin_glow.material_override is StandardMaterial3D:
+				(fin_glow.material_override as StandardMaterial3D).emission_energy_multiplier = (1.65 if hover else 0.32) + drive * 0.35
+			var toggle: Node3D = prop.get_node_or_null("TogglePivot") as Node3D
+			if toggle != null:
+				toggle.rotation.z = lerpf(toggle.rotation.z, 0.42 if hover else -0.42, minf(1.0, delta * 10.0))
+		&"SlotWeightedLever":
+			var arm: Node3D = prop.get_node_or_null("WeightedArm") as Node3D
+			var swing: float = drive * (0.58 if hover else 0.18)
+			if arm != null:
+				arm.rotation.z = -0.26 - swing
+			var drum: Node3D = prop.get_node_or_null("DrumRotor") as Node3D
+			if drum != null:
+				drum.rotation.z = -swing * 1.4
+			var ring: MeshInstance3D = prop.get_node_or_null("WeightedArm/GoldRing") as MeshInstance3D
+			if ring != null and ring.material_override is StandardMaterial3D:
+				(ring.material_override as StandardMaterial3D).emission_energy_multiplier = (1.45 if hover else 0.72) + drive * 0.55
+		&"SlotMagneticBrake":
+			for child: Node in prop.get_children():
+				var c3: Node3D = child as Node3D
+				if c3 == null:
+					continue
+				if c3.has_node("Caliper"):
+					var sgn: float = signf(c3.position.x)
+					var jaw: Node3D = c3.get_node("Caliper") as Node3D
+					jaw.position.x = -sgn * (6.0 + drive * (16.0 if hover else 6.0))
+					var flux: MeshInstance3D = c3.get_node_or_null("FluxRod") as MeshInstance3D
+					if flux != null and flux.material_override is StandardMaterial3D:
+						(flux.material_override as StandardMaterial3D).emission_energy_multiplier = (1.65 if hover else 0.75) + drive * 0.65
+				if c3.has_node("ArcNeedle/ArcTip"):
+					var tip: MeshInstance3D = c3.get_node("ArcNeedle/ArcTip") as MeshInstance3D
+					if tip.material_override is StandardMaterial3D:
+						(tip.material_override as StandardMaterial3D).emission_energy_multiplier = (2.1 if hover else 0.95) + drive * 0.85
+		&"SlotHeatSensor":
+			for i: int in range(10):
+				var band: MeshInstance3D = prop.get_node_or_null("Band%d" % i) as MeshInstance3D
+				if band == null:
+					continue
+				var base_h: float = 20.0 + float((i * 37 + 19) % 58)
+				var wave: float = 0.5 + 0.5 * sin(t * (3.6 + float(i) * 0.55) + float(i) * 0.9)
+				var h: float = clampf(16.0 + wave * (64.0 if hover else 42.0), 10.0, 80.0)
+				band.scale.y = h / base_h
+				band.position.y = 114.0 + h * 0.5
+			var scan: MeshInstance3D = prop.get_node_or_null("ScanLine") as MeshInstance3D
+			if scan != null:
+				scan.position.y = 118.0 + (0.5 + 0.5 * sin(t * (5.5 if hover else 2.2))) * 78.0
+				if scan.material_override is StandardMaterial3D:
+					(scan.material_override as StandardMaterial3D).emission_energy_multiplier = 1.45 if hover else 0.32
+		&"SlotLuckyOil":
+			var valve: Node3D = prop.get_node_or_null("Valve") as Node3D
+			if valve != null:
+				valve.rotation.z = drive * (1.57 if hover else 0.28)
+			var fluid: Node3D = prop.get_node_or_null("Fluid") as Node3D
+			if fluid != null:
+				fluid.scale.y = 1.0 - drive * (0.28 if hover else 0.08)
+				fluid.position.y = 97.0 + fluid.scale.y * 49.0
+				var men: Node3D = prop.get_node_or_null("Meniscus") as Node3D
+				if men != null:
+					men.position.y = 97.0 + fluid.scale.y * 98.0
+				var top_y: float = 97.0 + fluid.scale.y * 92.0
+				for bi: int in range(4):
+					var bub: Node3D = prop.get_node_or_null("Bubble%d" % bi) as Node3D
+					if bub != null:
+						var frac: float = fposmod(t * (0.45 if hover else 0.22) + float(bi) * 0.25, 1.0)
+						bub.position.y = lerpf(103.0, maxf(106.0, top_y), frac)
+			for pi: int in range(4):
+				var collar: MeshInstance3D = prop.get_node_or_null("PipePulse%d" % pi) as MeshInstance3D
+				if collar != null and collar.material_override is StandardMaterial3D:
+					var wave_p: float = 0.5 + 0.5 * sin(t * (7.0 if hover else 3.0) - float(pi) * 1.1)
+					(collar.material_override as StandardMaterial3D).emission_energy_multiplier = 0.25 + wave_p * (1.35 if hover else 0.45)
+
+
+
+func _reset_previews() -> void:
+	for slot: Dictionary in _slots:
+		_reset_preview(slot)
+
+
+func _reset_preview(slot: Dictionary) -> void:
+	slot["hover_blend"] = 0.0
+	slot["anim_phase"] = float(slot.get("phase", 0.0))
+	var model: Node3D = slot["model_root"] as Node3D
+	var bounce: Tween = slot.get("bounce_tween") as Tween
+	if bounce != null and bounce.is_valid():
+		bounce.kill()
+	slot["bounce_tween"] = null
+	var enter: Tween = slot.get("enter_tween") as Tween
+	if enter != null and enter.is_valid():
+		enter.kill()
+	slot["enter_tween"] = null
+	model.scale = Vector3.ONE
+	model.rotation = Vector3.ZERO
+	model.position = Vector3(0, float(slot["base_y"]), ITEM_Z)
+	if model.get_child_count() > 0 and model.get_child(0).has_meta("shelf"):
+		Props.sample_motion(model.get_child(0) as Node3D, 0.0)

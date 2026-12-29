@@ -4,13 +4,14 @@ class_name TrashPile
 ## 桌面物理废票堆叠管理器：
 ## 未中奖票在持票位置生成逼真已撕开外观的活跃 RigidBody3D，朝桌中自然抛落堆叠；
 ## 静止后转为按网格/材质分组的 MultiMeshInstance3D 静态合批池与分层碰撞体，
-## 支持无上限“堆成山”并预留批量消耗与吸入动效接口，零常驻 SubViewport。
+## 深埋废票只保留计数，支持批量消耗与吸入动效，零常驻 SubViewport。
 
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
+const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 
-## 废票数量上限；<= 0 表示无上限（允许无限堆成山），> 0 时按最早记录淘汰。
+## 逻辑废票上限，<= 0 表示不限制保底积分。
 @export var max_trash_count: int = 0
 @export var freeze_still_seconds: float = 2.5
 ## 静态合批后保留精确卡片碰撞体的最大张数（深埋废票由底核支撑碰撞承托，防止穿透与塌陷）。
@@ -23,14 +24,16 @@ const BREW_TICKET_HEIGHT: float = 0.140
 const CARD_VISUAL_THICKNESS: float = 0.0020
 const CARD_COLLIDER_THICKNESS: float = 0.0045
 const MIN_CARD_Y: float = 0.0016
-const CLOSEUP_DISTANCE: float = 0.204
-const CLOSEUP_VERTICAL_OFFSET: float = 0.010
+const CLOSEUP_DISTANCE: float = TicketController.CLOSEUP_DISTANCE
 
 const STILL_LINEAR_SPEED_SQ: float = 0.004
 const STILL_ANGULAR_SPEED_SQ: float = 0.06
 const GUARD_COLLISION_LAYER: int = 8
 const GUARD_WALL_HEIGHT: float = 1.45
 const HAND_CLEAR_SECONDS: float = 0.09
+const FELT_CENTER: Vector3 = Vector3(0.0, 0.0, 0.025)
+const TOSS_FLIGHT_SECONDS: float = 0.52
+const TOSS_DAMP: float = 2.5
 const MIN_FREEZE_AGE_SECONDS: float = 0.35
 const MAX_ACTIVE_SETTLE_AGE: float = 7.5
 
@@ -39,6 +42,7 @@ const TABLE_HALF_D: float = 0.46
 const PILE_GRID_COLS: int = 10
 const PILE_GRID_ROWS: int = 6
 const COLLIDER_PRUNE_HYSTERESIS: int = 16
+const MAX_FROZEN_VISUALS: int = 500
 const INITIAL_BATCH_CAPACITY: int = 64
 const MAX_CONSUME_VISUAL_SAMPLES: int = 16
 const CONSUME_ANIM_DURATION: float = 0.42
@@ -117,9 +121,9 @@ var _edge_mesh: BoxMesh
 var _face_mesh: PlaneMesh
 var _brew_edge_mesh: BoxMesh
 var _brew_face_mesh: PlaneMesh
-var _karrots_flap_mesh: BoxMesh
-var _brew_flap_mesh: BoxMesh
-var _one_nation_flap_mesh: BoxMesh
+var _karrots_flap_mesh: ArrayMesh
+var _brew_flap_mesh: ArrayMesh
+var _one_nation_flap_mesh: ArrayMesh
 var _strip_flap_mesh: BoxMesh
 var _edge_mat: StandardMaterial3D
 var _karrots_flap_mat: StandardMaterial3D
@@ -138,8 +142,8 @@ var _core_support_shapes: Dictionary = {}
 var _fx_proxies: Array[Node3D] = []
 var _module_active: bool = true
 
-var _default_spawn_transform: Transform3D = Transform3D.IDENTITY
 var _entries: Array[_TrashRecord] = []
+var _buried_count: int = 0
 var _active_entries: Array[_TrashRecord] = []
 var _cell_max_y: PackedFloat32Array = PackedFloat32Array()
 var _pile_peak_y: float = 0.0
@@ -148,12 +152,12 @@ var _batch_aabb_max_y: float = 2.4
 var _static_collider_count: int = 0
 var _spawn_counter: int = 0
 var _variant_cursor: int = 0
+var _pending_silent_consume: int = 0
 
 
 func _ready() -> void:
 	_init_shared_resources()
 	_init_pile_containers()
-	_compute_default_spawn_transform()
 	_build_table_guards()
 	_bake_realistic_templates()
 
@@ -163,13 +167,24 @@ func _ready() -> void:
 	EventBus.game_reset.connect(_on_game_reset)
 
 	set_physics_process(false)
-	_sync_trash_count()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		Surfaces.cancel_bakes_for_owner(self)
+
+
+func _exit_tree() -> void:
+	if is_queued_for_deletion():
+		Surfaces.cancel_bakes_for_owner(self)
 
 
 func set_module_active(active: bool) -> void:
 	if _module_active == active:
 		return
 	_module_active = active
+	if active:
+		_sync_entries_with_game_state()
 	visible = active
 	if _core_support_body != null:
 		_core_support_body.collision_layer = 1 if active else 0
@@ -177,7 +192,7 @@ func set_module_active(active: bool) -> void:
 		_guard_body.collision_layer = GUARD_COLLISION_LAYER if active else 0
 	if _static_colliders_root != null:
 		for child: Node in _static_colliders_root.get_children():
-			if child is StaticBody3D:
+			if child is StaticBody3D and not child.is_queued_for_deletion():
 				(child as StaticBody3D).collision_layer = 1 if active else 0
 	for rec: _TrashRecord in _active_entries:
 		if rec == null or rec.consumed or not is_instance_valid(rec.body):
@@ -188,7 +203,7 @@ func set_module_active(active: bool) -> void:
 			rec.body.collision_mask = 0
 		else:
 			rec.body.collision_layer = 1 if rec.age >= HAND_CLEAR_SECONDS else 0
-			rec.body.collision_mask = 1 | GUARD_COLLISION_LAYER
+			rec.body.collision_mask = (1 | GUARD_COLLISION_LAYER) if rec.age >= HAND_CLEAR_SECONDS else 1
 	set_physics_process(active and not _active_entries.is_empty())
 
 
@@ -213,6 +228,7 @@ func _physics_process(delta: float) -> void:
 		record.age += delta
 		if body.collision_layer == 0 and record.age >= HAND_CLEAR_SECONDS:
 			body.collision_layer = 1
+			body.collision_mask = 1 | GUARD_COLLISION_LAYER
 
 		# 绿绒桌垫表层防穿模约束：防止薄卡片受物理容差影响下沉进桌垫并施加绒面摩擦阻尼。
 		if body.position.y < MIN_CARD_Y:
@@ -229,7 +245,7 @@ func _physics_process(delta: float) -> void:
 			body.angular_velocity *= 0.72
 
 		# 极端堆积挤压时的水平兜底防溢出约束，确保不会穿过护栏掉出世界。
-		if absf(body.position.x) > max_x or absf(body.position.z) > max_z:
+		if record.age >= HAND_CLEAR_SECONDS and (absf(body.position.x) > max_x or absf(body.position.z) > max_z):
 			body.position = Vector3(
 				clampf(body.position.x, -max_x, max_x),
 				maxf(body.position.y, MIN_CARD_Y),
@@ -265,18 +281,20 @@ func _physics_process(delta: float) -> void:
 
 
 func clear_table() -> void:
-	var cleared_count: int = _entries.size()
-	_clear_all_internal()
+	var cleared_count: int = get_trash_count()
+	_clear_all_internal(true)
 	if cleared_count > 0:
 		EventBus.sfx_requested.emit("trash_clear", 1.0)
 		EventBus.toast_requested.emit("已清理桌面 %d 张废票" % cleared_count, "normal")
 
 
 func _on_game_reset() -> void:
-	_clear_all_internal()
+	_clear_all_internal(false)
 
 
-func _clear_all_internal() -> void:
+func _clear_all_internal(deduct_pity_points: bool = true) -> void:
+	var cleared_count: int = get_trash_count()
+	_buried_count = 0
 	for record: _TrashRecord in _entries:
 		if record == null:
 			continue
@@ -296,6 +314,7 @@ func _clear_all_internal() -> void:
 	_entries.clear()
 	_active_entries.clear()
 	_static_collider_count = 0
+	_pending_silent_consume = 0
 
 	if is_instance_valid(_static_colliders_root):
 		for child: Node in _static_colliders_root.get_children():
@@ -332,27 +351,40 @@ func _clear_all_internal() -> void:
 		_cell_max_y[c] = 0.0
 
 	set_physics_process(false)
-	_sync_trash_count()
+	if deduct_pity_points and cleared_count > 0:
+		GameState.consume_pity_trash_points(cleared_count)
 
 
 ## 批量消耗桌面废票（供后续回收/保底机制调用）。
 ## 优先从票山顶部移除，避免悬空票并同步更新 MultiMesh 与静态碰撞层；
 ## 传入非零 target_local_pos 时，对代表样本播放向目标点吸入的 Tween 动画。
-func consume_trash_tickets(count: int, target_local_pos: Vector3 = Vector3.ZERO) -> int:
-	if count <= 0 or _entries.is_empty():
+func consume_trash_tickets(
+	count: int,
+	target_local_pos: Vector3 = Vector3.ZERO,
+	deduct_pity_points: bool = true
+) -> int:
+	if count <= 0 or get_trash_count() == 0:
 		return 0
 
-	var actual_count: int = mini(count, _entries.size())
+	var actual_count: int = mini(count, get_trash_count())
+	# 先扣除已被遮挡的份额，直到实际余量低于视觉上限才缩小票堆。
+	var hidden: int = mini(actual_count, _buried_count)
+	_buried_count -= hidden
+	var visible_count: int = actual_count - hidden
+	if visible_count == 0:
+		if deduct_pity_points:
+			GameState.consume_pity_trash_points(actual_count)
+		return actual_count
 	var candidates: Array[_TrashRecord] = []
 	candidates.assign(_entries)
-	if actual_count < candidates.size():
+	if visible_count < candidates.size():
 		candidates.sort_custom(_sort_record_for_consume)
 
 	var removed: Array[_TrashRecord] = []
-	removed.resize(actual_count)
+	removed.resize(visible_count)
 	var had_frozen_removed: bool = false
 
-	for i: int in range(actual_count):
+	for i: int in range(visible_count):
 		var rec: _TrashRecord = candidates[i]
 		rec.consumed = true
 		removed[i] = rec
@@ -388,12 +420,31 @@ func consume_trash_tickets(count: int, target_local_pos: Vector3 = Vector3.ZERO)
 	if not target_local_pos.is_zero_approx():
 		_spawn_consume_suction_fx(removed, target_local_pos)
 
-	_sync_trash_count()
+	if deduct_pity_points and actual_count > 0:
+		GameState.consume_pity_trash_points(actual_count)
 	return actual_count
 
 
+func _sync_entries_with_game_state() -> void:
+	var pending: int = _pending_silent_consume
+	_pending_silent_consume = 0
+	var target_count: int = maxi(0, GameState.trash_count)
+	if get_trash_count() == 0:
+		return
+	if target_count <= 0:
+		_clear_all_internal(false)
+		return
+	var excess: int = maxi(pending, get_trash_count() - target_count)
+	if excess <= 0:
+		return
+	if excess >= get_trash_count():
+		_clear_all_internal(false)
+	else:
+		consume_trash_tickets(excess, Vector3.ZERO, false)
+
+
 func get_trash_count() -> int:
-	return _entries.size()
+	return _entries.size() + _buried_count
 
 
 func get_active_physics_count() -> int:
@@ -428,7 +479,10 @@ func get_pile_center_height() -> float:
 func _on_pity_rebate_requested(ticket_count: int, target_local_pos: Vector3) -> void:
 	if ticket_count <= 0:
 		return
-	consume_trash_tickets(ticket_count, target_local_pos)
+	if not _module_active:
+		_pending_silent_consume += ticket_count
+		return
+	consume_trash_tickets(ticket_count, target_local_pos, true)
 
 
 func _on_ticket_finished(ticket: TicketData) -> void:
@@ -438,11 +492,15 @@ func _on_ticket_finished(ticket: TicketData) -> void:
 
 
 func _spawn_trash_ticket(ticket: TicketData) -> void:
+	var evicted_count: int = 0
 	if max_trash_count > 0:
 		var need_refresh: bool = false
+		evicted_count = mini(_buried_count, maxi(0, get_trash_count() - max_trash_count + 1))
+		_buried_count -= evicted_count
 		while _entries.size() >= max_trash_count:
 			var oldest: _TrashRecord = _entries.pop_front()
 			if oldest != null:
+				evicted_count += 1
 				oldest.consumed = true
 				if oldest.frozen:
 					_remove_record_from_batches(oldest)
@@ -486,15 +544,14 @@ func _spawn_trash_ticket(ticket: TicketData) -> void:
 	body.transform = Transform3D(card_basis.orthonormalized(), spawn_origin)
 	add_child(body)
 
-	# 朝正前方（-Z，桌垫中央）自然抛丢，随票山增高适度抬升上抛分量与横向散落防止卡进山体。
+	# 根据离手位置瞄准桌垫中央，补偿飞行中的线性阻尼，保留少量自然散落。
 	var height_ratio: float = clampf(center_height, 0.0, 1.0)
 	var extra_up_v: float = clampf(maxf(0.0, center_height - 0.06) * 1.35, 0.0, 1.15)
-	var spread_x: float = 0.56 + height_ratio * 0.30
-	var local_velocity: Vector3 = Vector3(
-		randf_range(-spread_x, spread_x),
-		randf_range(0.16, 0.38) + extra_up_v,
-		randf_range(-1.82 - height_ratio * 0.18, -1.16 + height_ratio * 0.12)
-	)
+	var spread_x: float = 0.065 + height_ratio * 0.055
+	var target: Vector3 = FELT_CENTER + Vector3(randf_range(-spread_x, spread_x), 0.0, randf_range(-0.045, 0.045))
+	var travel_factor: float = (1.0 - exp(-TOSS_DAMP * TOSS_FLIGHT_SECONDS)) / TOSS_DAMP
+	var local_velocity: Vector3 = (target - spawn_origin) / travel_factor
+	local_velocity.y = randf_range(0.70, 0.95) + extra_up_v
 	body.linear_velocity = global_transform.basis * local_velocity
 
 	var local_spin: Vector3 = Vector3(
@@ -516,12 +573,17 @@ func _spawn_trash_ticket(ticket: TicketData) -> void:
 	_entries.append(record)
 	_active_entries.append(record)
 	set_physics_process(true)
-	_sync_trash_count()
+	if evicted_count > 0:
+		GameState.consume_pity_trash_points(evicted_count)
+	GameState.add_pity_trash_points(1)
 
 
 func _freeze_record(record: _TrashRecord) -> void:
 	if record.frozen or record.consumed or not is_instance_valid(record.body):
 		return
+	# 此时新票仍在 _active_entries 中。先释放旧票的合批槽，避免瞬时扩容。
+	if get_frozen_count() >= MAX_FROZEN_VISUALS:
+		_recycle_buried_visual()
 	record.frozen = true
 	var body: RigidBody3D = record.body
 	record.transform = body.transform
@@ -550,7 +612,26 @@ func _freeze_record(record: _TrashRecord) -> void:
 
 	var budget: int = maxi(16, max_static_colliders)
 	if _static_collider_count > budget + COLLIDER_PRUNE_HYSTERESIS:
-		_refresh_collision_hierarchy()
+		_refresh_collision_hierarchy(true)
+
+
+func _recycle_buried_visual() -> void:
+	# 按生成顺序优先回收已降级为核心支撑的旧票，避开每格表层。
+	var oldest: _TrashRecord = null
+	for candidate: _TrashRecord in _entries:
+		if not candidate.frozen:
+			continue
+		if oldest == null or _sort_record_by_y_desc(oldest, candidate):
+			oldest = candidate
+		if candidate.static_collider == null and candidate.transform.origin.y < _cell_max_y[candidate.grid_cell]:
+			oldest = candidate
+			break
+	if oldest == null:
+		return
+	_remove_record_from_batches(oldest)
+	_detach_static_collider(oldest)
+	_entries.erase(oldest)
+	_buried_count += 1
 
 
 func _add_record_to_batches(record: _TrashRecord) -> void:
@@ -702,13 +783,11 @@ func _detach_static_collider(record: _TrashRecord) -> void:
 	_static_collider_count = maxi(0, _static_collider_count - 1)
 
 
-func _refresh_collision_hierarchy() -> void:
+func _refresh_collision_hierarchy(only_added: bool = false) -> void:
 	var cell_count: int = PILE_GRID_COLS * PILE_GRID_ROWS
-	var cell_records: Array[Array] = []
-	cell_records.resize(cell_count)
-	for c: int in range(cell_count):
-		cell_records[c] = []
-		_cell_max_y[c] = 0.0
+	var cell_tops: Array[_TrashRecord] = []
+	cell_tops.resize(cell_count)
+	_cell_max_y.fill(0.0)
 
 	var frozen_records: Array[_TrashRecord] = []
 	var peak_y: float = 0.0
@@ -721,7 +800,8 @@ func _refresh_collision_hierarchy() -> void:
 		var pos: Vector3 = record.transform.origin
 		var cell: int = _pos_to_grid_cell(pos)
 		record.grid_cell = cell
-		(cell_records[cell] as Array).append(record)
+		if cell_tops[cell] == null or _sort_record_by_y_desc(record, cell_tops[cell]):
+			cell_tops[cell] = record
 		if pos.y > _cell_max_y[cell]:
 			_cell_max_y[cell] = pos.y
 		if pos.y > peak_y:
@@ -743,14 +823,12 @@ func _refresh_collision_hierarchy() -> void:
 		# 第一轮：每个有票的格子优先保留最顶层 1 张精确静态碰撞体，稳固整桌表层斜面轮廓。
 		var top_per_cell: Array[_TrashRecord] = []
 		var leftovers: Array[_TrashRecord] = []
-		for c: int in range(cell_count):
-			var bucket_list: Array = cell_records[c]
-			if bucket_list.is_empty():
-				continue
-			bucket_list.sort_custom(_sort_record_by_y_desc)
-			top_per_cell.append(bucket_list[0] as _TrashRecord)
-			for idx: int in range(1, bucket_list.size()):
-				leftovers.append(bucket_list[idx] as _TrashRecord)
+		for record: _TrashRecord in frozen_records:
+			if record == cell_tops[record.grid_cell]:
+				top_per_cell.append(record)
+			# 新增票不会提升旧埋票的排名，只有消耗后才需重新选拔整堆。
+			elif not only_added or record.static_collider != null:
+				leftovers.append(record)
 
 		if top_per_cell.size() > budget:
 			top_per_cell.sort_custom(_sort_record_by_y_desc)
@@ -949,12 +1027,14 @@ func _build_trash_rigidbody(
 	body.mass = 1.0
 	body.continuous_cd = false
 	body.can_sleep = true
-	body.linear_damp = 2.4
+	body.linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
+	body.linear_damp = TOSS_DAMP
 	body.angular_damp = 3.2
 	body.input_ray_pickable = false
 	body.physics_material_override = _physics_mat
+	# 持票位置与近侧护栏相交，离手后先向桌内飞，越过桌沿再启用护栏。
 	body.collision_layer = 0
-	body.collision_mask = 1 | GUARD_COLLISION_LAYER
+	body.collision_mask = 1
 
 	var collider: CollisionShape3D = CollisionShape3D.new()
 	collider.shape = _brew_card_shape if is_slim else _card_shape
@@ -999,30 +1079,23 @@ func _build_trash_rigidbody(
 
 func _generate_flap_local_transforms(theme_id: String, window_count: int) -> Array[Transform3D]:
 	var flaps: Array[Transform3D] = []
-	if theme_id == "karrots":
-		# Karrots 单窗从右向左撕开，在左侧边缘留下深灰反折纸页
-		var hinge_pos: Vector3 = Vector3(-TICKET_WIDTH * 0.42, CARD_VISUAL_THICKNESS * 0.5 + 0.0004, 0.002)
-		var hinge_rot: Vector3 = Vector3(0.0, randf_range(-0.04, 0.04), randf_range(-0.18, -0.05))
-		var hinge_xform: Transform3D = Transform3D(Basis.from_euler(hinge_rot), hinge_pos)
-		flaps.append(hinge_xform * Transform3D(Basis.IDENTITY, Vector3(-0.025, 0.0, 0.0)))
-	elif theme_id == "one_nation_one_flag":
-		# One Nation, One Flag 单窗从右向左撕开，细长 1:2 卡体左侧留下整页深灰反折拉片。
-		var hinge_pos: Vector3 = Vector3(-BREW_TICKET_WIDTH * 0.42, CARD_VISUAL_THICKNESS * 0.5 + 0.0004, 0.001)
-		var hinge_rot: Vector3 = Vector3(0.0, randf_range(-0.04, 0.04), randf_range(-0.18, -0.05))
-		var hinge_xform: Transform3D = Transform3D(Basis.from_euler(hinge_rot), hinge_pos)
-		flaps.append(hinge_xform * Transform3D(Basis.IDENTITY, Vector3(-0.021, 0.0, 0.0)))
+	if theme_id == "karrots" or theme_id == "one_nation_one_flag":
+		var width: float = TICKET_WIDTH if theme_id == "karrots" else BREW_TICKET_WIDTH
+		var depth: float = 0.002 if theme_id == "karrots" else 0.001
+		var hinge_pos: Vector3 = Vector3(-width * 0.42, CARD_VISUAL_THICKNESS * 0.5 + 0.0004, depth)
+		var hinge_rot: Vector3 = Vector3(0.0, randf_range(-0.04, 0.04), randf_range(-0.30, -0.14))
+		flaps.append(Transform3D(Basis.from_euler(hinge_rot), hinge_pos))
 	elif theme_id == "brew_pub_joe":
-		# Brew Pub Joe 5 窗从右向左撕开，左侧边缘留出 5 条深灰反折拉片（1:2 细长卡体）。
+		# 五条窄拉片独立回弹，折痕始终贴近票面。
 		for idx: int in range(BrewPubJoePrint.WINDOW_COUNT):
 			var z_off: float = (float(idx) - 2.0) * 0.0244
 			var hinge_pos: Vector3 = Vector3(-BREW_TICKET_WIDTH * 0.42, CARD_VISUAL_THICKNESS * 0.5 + 0.0005, z_off)
 			var hinge_rot: Vector3 = Vector3(
-				randf_range(-0.06, 0.06),
+				randf_range(-0.035, 0.035),
 				randf_range(-0.08, 0.08),
-				randf_range(-0.34, -0.10)
+				randf_range(-0.39, -0.15)
 			)
-			var hinge_xform: Transform3D = Transform3D(Basis.from_euler(hinge_rot), hinge_pos)
-			flaps.append(hinge_xform * Transform3D(Basis.IDENTITY, Vector3(-0.019, 0.0, 0.0)))
+			flaps.append(Transform3D(Basis.from_euler(hinge_rot), hinge_pos))
 	else:
 		# 其他多窗票从左向右撕开，在右侧留出多条微翘纸条
 		var count: int = clampi(window_count, 1, 5)
@@ -1088,7 +1161,7 @@ func _estimate_effective_center_height() -> float:
 	for rec: _TrashRecord in _active_entries:
 		if rec == null or rec.consumed or not is_instance_valid(rec.body):
 			continue
-		if rec.age < 0.30:
+		if rec.age < TOSS_FLIGHT_SECONDS:
 			continue
 		var pos: Vector3 = rec.body.position
 		if _is_in_center_zone(pos) and pos.y > h:
@@ -1193,10 +1266,7 @@ func _resolve_spawn_transform(ticket: TicketData) -> Transform3D:
 			var active_node: Node3D = controller.get_node_or_null("ActiveTicket_%d" % ticket.ticket_uid) as Node3D
 			if active_node != null and active_node.is_inside_tree():
 				return global_transform.affine_inverse() * active_node.global_transform
-	return _default_spawn_transform
-
-
-func _compute_default_spawn_transform() -> void:
+	# 桌面可能已移动或重新挂载，按当前变换将镜头标记转换到废票堆局部空间。
 	var marker_local: Transform3D = Transform3D(
 		Basis(
 			Vector3(1.0, 0.0, 0.0),
@@ -1212,12 +1282,8 @@ func _compute_default_spawn_transform() -> void:
 			marker_local = global_transform.affine_inverse() * marker.global_transform
 			break
 		cursor = cursor.get_parent()
-	var origin: Vector3 = (
-		marker_local.origin
-		- marker_local.basis.z * CLOSEUP_DISTANCE
-		+ marker_local.basis.y * CLOSEUP_VERTICAL_OFFSET
-	)
-	_default_spawn_transform = Transform3D(marker_local.basis.orthonormalized(), origin)
+	var view_basis: Basis = marker_local.basis.orthonormalized()
+	return Transform3D(view_basis, marker_local.origin - view_basis.z * CLOSEUP_DISTANCE)
 
 
 func _build_table_guards() -> void:
@@ -1247,6 +1313,27 @@ func _build_table_guards() -> void:
 		_guard_body.add_child(cs)
 
 
+## 折痕为局部原点，沿 -X 拱起后向自由端舒展。飞行、静止合批与吸入共用网格。
+func _curled_flap(length: float, width: float) -> ArrayMesh:
+	const SEGMENTS: int = 6
+	var surface: SurfaceTool = SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i: int in range(SEGMENTS + 1):
+		var t: float = float(i) / SEGMENTS
+		var arch: float = length * 0.075 * sin(PI * t)
+		for side: int in [-1, 1]:
+			var curl: float = length * 0.033 * side * t * t
+			var half_width: float = width * 0.5 - (0.0015 if i == SEGMENTS else 0.0)
+			surface.set_uv(Vector2(t, 0.0 if side < 0 else 1.0))
+			surface.add_vertex(Vector3(-length * t, arch + curl, side * half_width))
+		if i > 0:
+			var start: int = (i - 1) * 2
+			for offset: int in [0, 1, 2, 2, 1, 3]:
+				surface.add_index(start + offset)
+	surface.generate_normals()
+	return surface.commit()
+
+
 func _init_shared_resources() -> void:
 	var font_names: PackedStringArray = PackedStringArray([
 		"Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", "Segoe UI", "Arial"
@@ -1270,29 +1357,23 @@ func _init_shared_resources() -> void:
 	_brew_face_mesh = PlaneMesh.new()
 	_brew_face_mesh.size = Vector2(BREW_TICKET_WIDTH, BREW_TICKET_HEIGHT)
 
-	_karrots_flap_mesh = BoxMesh.new()
-	_karrots_flap_mesh.size = Vector3(0.052, 0.0006, 0.098)
-
-	_brew_flap_mesh = BoxMesh.new()
-	_brew_flap_mesh.size = Vector3(0.038, 0.0006, 0.018)
-
-	_one_nation_flap_mesh = BoxMesh.new()
-	_one_nation_flap_mesh.size = Vector3(0.044, 0.0006, 0.114)
+	_karrots_flap_mesh = _curled_flap(0.052, 0.098)
+	_brew_flap_mesh = _curled_flap(0.038, 0.018)
+	_one_nation_flap_mesh = _curled_flap(0.044, 0.114)
 
 	_strip_flap_mesh = BoxMesh.new()
 	_strip_flap_mesh.size = Vector3(0.018, 0.0006, 0.015)
 
-	_edge_mat = StandardMaterial3D.new()
-	_edge_mat.albedo_color = Color("#e3dac6")
+	_edge_mat = _make_paper_material(null, Color("#e3dac6"))
 	_edge_mat.roughness = 0.94
 
-	_karrots_flap_mat = StandardMaterial3D.new()
-	_karrots_flap_mat.albedo_color = Color("#24232a")
+	_karrots_flap_mat = _make_paper_material(Surfaces.new().card_fibers(), Color(0.68, 0.65, 0.60))
+	_karrots_flap_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_karrots_flap_mat.texture_repeat = false
 	_karrots_flap_mat.roughness = 0.92
 	_karrots_flap_mat.metallic_specular = 0.12
 
-	_strip_flap_mat = StandardMaterial3D.new()
-	_strip_flap_mat.albedo_color = Color("#dfd5be")
+	_strip_flap_mat = _make_paper_material(null, Color("#dfd5be"))
 	_strip_flap_mat.roughness = 0.94
 
 	_card_shape = BoxShape3D.new()
@@ -1323,7 +1404,9 @@ func _init_shared_resources() -> void:
 
 
 func _bake_realistic_templates() -> void:
-	# 仅在初始化时用临时一次性 SubViewport 将各票种真实未中奖卡面烘焙为静态贴图并立即释放 SubViewport。
+	if DisplayServer.get_name() == "headless":
+		return
+	# 启动阶段将所有废票模板烘焙纳入全局低优先级串行队列（每帧最多 1~2 次回读），消除首帧并发停顿。
 	for theme_id: String in _themes_by_id:
 		var theme: TicketThemeData = _themes_by_id[theme_id] as TicketThemeData
 		if theme == null:
@@ -1331,51 +1414,61 @@ func _bake_realistic_templates() -> void:
 		if theme_id == "karrots":
 			var cover_sample: TicketData = _make_sample_loser(theme, 101)
 			_bake_control_once(
-				KarrotsPrint.new(KarrotsPrint.Plate.COVER, cover_sample, theme),
-				_cover_materials[theme_id] as StandardMaterial3D
+				func() -> Control: return KarrotsPrint.new(KarrotsPrint.Plate.COVER, cover_sample, theme),
+				_cover_materials[theme_id] as StandardMaterial3D,
+				BAKE_TEX_SIZE,
+				theme_id
 			)
 			for v: int in range(_karrots_reveal_variants.size()):
 				var sample: TicketData = _make_sample_loser(theme, 311 + v * 79)
 				_bake_control_once(
-					KarrotsPrint.new(KarrotsPrint.Plate.RESULT, sample, theme),
-					_karrots_reveal_variants[v]
+					func() -> Control: return KarrotsPrint.new(KarrotsPrint.Plate.RESULT, sample, theme),
+					_karrots_reveal_variants[v],
+					BAKE_TEX_SIZE,
+					theme_id
 				)
 		elif theme_id == "brew_pub_joe":
 			var cover_sample: TicketData = _make_sample_loser(theme, 202)
 			_bake_control_once(
-				BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, cover_sample, theme),
+				func() -> Control: return BrewPubJoePrint.new(BrewPubJoePrint.Plate.COVER, cover_sample, theme),
 				_cover_materials[theme_id] as StandardMaterial3D,
-				BREW_BAKE_TEX_SIZE
+				BREW_BAKE_TEX_SIZE,
+				theme_id
 			)
 			for v: int in range(_brew_reveal_variants.size()):
 				var sample: TicketData = _make_sample_loser(theme, 419 + v * 83)
 				_bake_control_once(
-					BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, sample, theme),
+					func() -> Control: return BrewPubJoePrint.new(BrewPubJoePrint.Plate.RESULT, sample, theme),
 					_brew_reveal_variants[v],
-					BREW_BAKE_TEX_SIZE
+					BREW_BAKE_TEX_SIZE,
+					theme_id
 				)
 		elif theme_id == "one_nation_one_flag":
 			var cover_sample: TicketData = _make_sample_loser(theme, 303)
 			_bake_control_once(
-				OneNationPrint.new(OneNationPrint.Plate.COVER, cover_sample, theme),
+				func() -> Control: return OneNationPrint.new(OneNationPrint.Plate.COVER, cover_sample, theme),
 				_cover_materials[theme_id] as StandardMaterial3D,
-				BREW_BAKE_TEX_SIZE
+				BREW_BAKE_TEX_SIZE,
+				theme_id
 			)
 			for v: int in range(_one_nation_reveal_variants.size()):
 				var sample: TicketData = _make_sample_loser(theme, 521 + v * 89)
 				_bake_control_once(
-					OneNationPrint.new(OneNationPrint.Plate.RESULT, sample, theme),
+					func() -> Control: return OneNationPrint.new(OneNationPrint.Plate.RESULT, sample, theme),
 					_one_nation_reveal_variants[v],
-					BREW_BAKE_TEX_SIZE
+					BREW_BAKE_TEX_SIZE,
+					theme_id
 				)
 		else:
 			var sample_loser: TicketData = _make_sample_loser(theme, 501 + theme.price * 17)
+			var bold_ref: SystemFont = _bold_font
+			var reg_ref: SystemFont = _reg_font
 			_bake_control_once(
-				_LosingRevealCanvas.new(sample_loser, theme, _bold_font, _reg_font),
+				func() -> Control: return _LosingRevealCanvas.new(sample_loser, theme, bold_ref, reg_ref),
 				_reveal_materials[theme_id] as StandardMaterial3D
 			)
 			_bake_control_once(
-				_MiniCoverCanvas.new(theme, _bold_font),
+				func() -> Control: return _MiniCoverCanvas.new(theme, bold_ref),
 				_cover_materials[theme_id] as StandardMaterial3D
 			)
 
@@ -1393,45 +1486,43 @@ func _make_sample_loser(theme: TicketThemeData, seed_uid: int) -> TicketData:
 	return data
 
 
-func _bake_control_once(canvas: Control, target_mat: StandardMaterial3D, tex_size: Vector2i = BAKE_TEX_SIZE) -> void:
-	if DisplayServer.get_name() == "headless":
-		canvas.queue_free()
+func _bake_control_once(
+	canvas_factory: Callable,
+	target_mat: StandardMaterial3D,
+	tex_size: Vector2i = BAKE_TEX_SIZE,
+	art_theme_id: String = ""
+) -> void:
+	if DisplayServer.get_name() == "headless" or target_mat == null:
 		return
-	var vp: SubViewport = SubViewport.new()
-	vp.size = tex_size
-	vp.transparent_bg = false
-	vp.disable_3d = true
-	vp.gui_disable_input = true
-	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
-	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	canvas.position = Vector2.ZERO
-	canvas.size = Vector2(tex_size)
-	vp.add_child(canvas)
-	add_child(vp)
-	_finalize_template_bake(vp, target_mat)
+	var mat_id: int = target_mat.get_instance_id()
+	var ready_cb: Callable = Callable()
+	if not art_theme_id.is_empty():
+		ready_cb = func() -> bool: return Surfaces.is_ticket_art_ready(art_theme_id)
+	Surfaces.enqueue_viewport_bake(
+		self,
+		tex_size,
+		canvas_factory,
+		func(baked: ImageTexture) -> void:
+			var mat: StandardMaterial3D = instance_from_id(mat_id) as StandardMaterial3D
+			if mat != null:
+				mat.albedo_texture = baked
+				mat.emission_texture = baked,
+		2,
+		true,
+		ready_cb
+	)
 
 
-func _finalize_template_bake(vp: SubViewport, target_mat: StandardMaterial3D) -> void:
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	await RenderingServer.frame_post_draw
-	if not is_instance_valid(self) or not is_instance_valid(vp):
-		return
-	var tex: ViewportTexture = vp.get_texture()
-	if tex != null:
-		var img: Image = tex.get_image()
-		if img != null and not img.is_empty():
-			img.generate_mipmaps()
-			target_mat.albedo_texture = ImageTexture.create_from_image(img)
-	vp.queue_free()
-
-
-func _make_paper_material(tex: Texture2D) -> StandardMaterial3D:
+func _make_paper_material(tex: Texture2D, tint: Color = Color("#f4f3ef")) -> StandardMaterial3D:
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	# 桌面比手持位置更靠近台灯，降低漫反射权重，用同一张印刷图保留暗部细节。
 	mat.albedo_texture = tex
-	mat.albedo_color = Color("#e8e4dc")
+	mat.albedo_color = tint.darkened(0.75)
+	mat.emission_enabled = true
+	mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+	mat.emission = tint
+	mat.emission_texture = tex
+	mat.emission_energy_multiplier = 0.56
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	mat.roughness = 0.90
 	mat.metallic_specular = 0.14
@@ -1507,7 +1598,7 @@ func _get_cover_material(theme_id: String) -> StandardMaterial3D:
 
 
 func _sync_trash_count() -> void:
-	GameState.set_trash_count(_entries.size())
+	GameState.set_trash_count(get_trash_count())
 
 
 class _LosingRevealCanvas extends Control:

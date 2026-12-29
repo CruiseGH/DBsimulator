@@ -108,7 +108,7 @@ void fragment() {
 	}
 	float facing = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
 	float rim = pow(1.0 - facing, 3.0);
-	ALBEDO = paper * 0.23;
-	EMISSION = paper * (0.846 + 0.065 * rim);
+	ALBEDO = paper * 0.48;
+	EMISSION = paper * (0.56 + 0.065 * rim);
 	ROUGHNESS = 0.93;
 }
