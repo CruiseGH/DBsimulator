@@ -13,12 +13,16 @@ const BILL_VALUES_UPGRADED: Array[int] = [10, 20, 50, 100]
 const SELECT_PITCHES: Array[float] = [0.94, 1.0, 1.08]
 const BUTTON_PRESS_TIME: float = 0.045
 const FEED_INTERVAL: float = 0.06
+const MIN_FEED_INTERVAL: float = 0.012
+const MAX_DISPENSE_FEED_DURATION: float = 1.60
+const MAX_VISUAL_EJECT_COUNT: int = 36
 const MAGNET_DURATION: float = 0.65
 const FLIGHT_TIME: float = 0.32
 const STACK_LIMIT: int = 24
 const CHUTE_STACK_BOTTOM_Y: float = 1.025
 const CHUTE_STACK_MAX_H: float = 0.226
 const KARROTS_MAGAZINE_SIZE: int = 200
+const DEFAULT_SELECTED_COLUMN: int = 2
 # 最窄票仓玻璃宽 140 mm，光幕半宽 22 mm，两侧各留 2 mm。
 const SCANNER_TRAVEL: float = 0.046
 const RELOAD_SLIDE_TIME: float = 0.44
@@ -46,10 +50,11 @@ var _wallet: Label3D
 var _chute_prompt: Label3D
 var _chute_pickup: Area3D
 var _chute_pickup_shape: CollisionShape3D
-var _selected: int = 0
+var _selected: int = DEFAULT_SELECTED_COLUMN
 var _at_machine: bool = true
 var _module_active: bool = true
 var _dispensing: bool = false
+var _skip_dispense_requested: bool = false
 var _chute_hovered: bool = false
 var _chute_count: int = 0
 var _hovered: MeshInstance3D
@@ -168,7 +173,7 @@ func _ready() -> void:
 	_batch_static_parts(self)
 	# Dynamic sparks must remain individual meshes after static batching.
 	_build_magnet_waves()
-	_select(0)
+	_select(DEFAULT_SELECTED_COLUMN)
 	_update_cash(GameState.cash, 0)
 	_update_credit(GameState.machine_credit)
 	_sync_machine_upgrades()
@@ -545,12 +550,13 @@ func _build_column_magazine(column: Node3D, index: int, theme: TicketThemeData) 
 	_box(column, Vector3(0, 1.026, 0.079), Vector3(glass_w + 0.008, 0.003, 0.005), _chrome, 0.001)
 
 	# 底部微型金属编号铭牌（CHUTE 01 / 02 / 03）
-	var badge_pos: Vector3 = Vector3(0, 1.016, 0.082)
-	_box(column, badge_pos, Vector3(0.122, 0.017, 0.003), _gold, 0.001)
-	_box(column, badge_pos + Vector3(0, 0, 0.0012), Vector3(0.115, 0.013, 0.002), _ink, 0.0)
-	_label(column, badge_pos + Vector3(0, 0, 0.0028), "CHUTE 0%d" % (index + 1), 0.013, Color("ffe8a6"))
-	for rx: float in [-0.054, 0.054]:
-		var riv: MeshInstance3D = _mesh(column, badge_pos + Vector3(rx, 0, 0.0018), _geo.dome(0.0024, 0.0018, 8, 3), _chrome)
+	# 背面贴合玻璃下压条前沿 z = 0.0815，底边高于价格条上沿 10.5 mm。
+	var badge_pos: Vector3 = Vector3(0, 1.026, 0.083)
+	_box(column, badge_pos, Vector3(0.130, 0.026, 0.003), _gold, 0.001)
+	_box(column, badge_pos + Vector3(0, 0, 0.002), Vector3(0.122, 0.022, 0.001), _ink, 0.0)
+	_label(column, badge_pos + Vector3(0, 0, 0.0035), "CHUTE 0%d" % (index + 1), 0.019, Color("ffe8a6"))
+	for rx: float in [-0.056, 0.056]:
+		var riv: MeshInstance3D = _mesh(column, badge_pos + Vector3(rx, 0, 0.0025), _geo.dome(0.0024, 0.0018, 8, 3), _chrome)
 		riv.rotation.x = PI * 0.5
 
 	# 堆叠彩票本体（锚定底部，随出票收缩高度且纸层纹理由上至下平滑位移）
@@ -603,9 +609,11 @@ func _build_controls() -> void:
 		for sy: float in [0.464, 0.786]:
 			_screw_cross(self, Vector3(sx, sy, 0.057), 0.0048)
 
-	_button(self, "BuyOne", Vector2(-0.483, 0.625), Vector2(0.214, 0.132), "BUY 1", 0.052, _buy.bind(false), false, 0.056)
-	_button(self, "PlayAll", Vector2(-0.115, 0.625), Vector2(0.410, 0.132), "PLAY ALL", 0.070, _buy.bind(true), false, 0.056)
-	_halo(Vector3(-0.115, 0.625, 0.0725), Vector2(0.58, 0.218), Color("ff1a2c"))
+	_button(self, "BuyOne", Vector2(-0.541, 0.625), Vector2(0.108, 0.132), "BUY\n×1", 0.036, _buy_batch.bind(1), false, 0.056)
+	_button(self, "BuyFive", Vector2(-0.401, 0.625), Vector2(0.108, 0.132), "BUY\n×5", 0.036, _buy_batch.bind(5), false, 0.056)
+	_button(self, "BuyTwenty", Vector2(-0.261, 0.625), Vector2(0.108, 0.132), "BUY\n×20", 0.036, _buy_batch.bind(20), false, 0.056)
+	_button(self, "PlayAll", Vector2(-0.038, 0.625), Vector2(0.256, 0.132), "PLAY ALL", 0.048, _buy_batch.bind(0), false, 0.056)
+	_halo(Vector3(-0.038, 0.625, 0.0725), Vector2(0.38, 0.218), Color("ff1a2c"))
 
 	# 票仓扫描仪解锁：花 $5 强制换新盒快捷按钮（平时隐藏）
 	_reload_cover = Node3D.new()
@@ -1021,13 +1029,14 @@ func _stop_magnet() -> void:
 func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption: String,
 		height: float, action: Callable, bill: bool = false, mount_z: float = 0.056) -> void:
 	var is_large: bool = size.y >= 0.11
+	var is_batch_key: bool = id == "BuyOne" or id == "BuyFive" or id == "BuyTwenty"
 	var is_hero: bool = id == "PlayAll"
 	var is_gold_bill: bool = id == "BillUp100"
-	# 严格同心圆角几何参数（小按钮使用克制圆角，避免鼓成“果冻块”）
-	var r_cap: float = 0.018 if is_large else minf(0.0085, size.y * 0.16)
-	var well_gap: float = 0.0038 if is_large else 0.0028
-	var well_wall: float = 0.0018 if is_large else 0.0014
-	var bezel_rim: float = 0.0104 if is_large else 0.0068
+	# 严格同心圆角几何参数（小按钮与窄批量键使用克制圆角与紧凑护圈，避免鼓成“果冻块”或挤碰）
+	var r_cap: float = 0.014 if is_batch_key else (0.018 if is_large else minf(0.0085, size.y * 0.16))
+	var well_gap: float = 0.0030 if is_batch_key else (0.0038 if is_large else 0.0028)
+	var well_wall: float = 0.0014 if is_batch_key else (0.0018 if is_large else 0.0014)
+	var bezel_rim: float = 0.0068 if is_batch_key else (0.0104 if is_large else 0.0068)
 	if id.begins_with("BillUp") or id == "ForceReload":
 		bezel_rim = 0.0058
 	var r_well_in: float = r_cap + well_gap
@@ -1100,9 +1109,13 @@ func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption
 		lbl.position.y = 0.004
 	if id == "ForceReload":
 		_reload_caption = lbl
-	if id.begins_with("BillUp"):
-		var text_width: float = _font.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, lbl.font_size).x
-		lbl.pixel_size = minf(lbl.pixel_size, (size.x - 0.012) / text_width)
+	if id.begins_with("BillUp") or is_batch_key or is_hero:
+		var max_line_width: float = 0.0
+		for line_text: String in caption.split("\n"):
+			max_line_width = maxf(max_line_width, _font.get_string_size(line_text, HORIZONTAL_ALIGNMENT_LEFT, -1, lbl.font_size).x)
+		if max_line_width > 0.0:
+			var pad_x: float = 0.012 if id.begins_with("BillUp") else 0.016
+			lbl.pixel_size = minf(lbl.pixel_size, (size.x - pad_x) / max_line_width)
 	lbl.outline_size = 5 if is_large else 4
 	lbl.outline_modulate = Color(0.02, 0.15, 0.13, 0.78) if bill else Color(0.24, 0.02, 0.06, 0.78)
 	lbl.render_priority = 0
@@ -1114,7 +1127,8 @@ func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption
 	lens.name = "AcrylicLens"
 	lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	_pickable(cap, id, size + Vector2(0.024, 0.024), action)
+	var hit_pad: Vector2 = Vector2(0.008, 0.020) if is_batch_key else Vector2(0.024, 0.024)
+	_pickable(cap, id, size + hit_pad, action)
 
 # 票面与飞出票共用同一套印花。字符只描述图案，价格和库存由票池提供。
 const ART: Array = [
@@ -1488,15 +1502,27 @@ func set_module_active(active: bool) -> void:
 		_refresh_affordable()
 
 
+func _unhandled_input(event: InputEvent) -> void:
+	if not _module_active or not _at_machine or not _dispensing:
+		return
+	var key: InputEventKey = event as InputEventKey
+	if key != null and key.pressed and not key.echo and key.keycode == KEY_SPACE:
+		_request_skip_dispense()
+		get_viewport().set_input_as_handled()
+
+
 func _hover_chute() -> void:
-	if not _module_active or not _at_machine or _dispensing or _stack.is_empty():
+	if not _module_active or not _at_machine:
+		return
+	if not _dispensing and _stack.is_empty():
 		return
 	_leave(_hovered)
 	_chute_hovered = true
-	_paper.emission_energy_multiplier = 1.15
-	for chute_mat: StandardMaterial3D in _chute_print_mats.values():
-		if chute_mat != null:
-			chute_mat.albedo_color = Color(1.12, 1.12, 1.06)
+	if not _dispensing:
+		_paper.emission_energy_multiplier = 1.15
+		for chute_mat: StandardMaterial3D in _chute_print_mats.values():
+			if chute_mat != null:
+				chute_mat.albedo_color = Color(1.12, 1.12, 1.06)
 	_chute_prompt.modulate = MINT
 	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND)
 
@@ -1515,10 +1541,15 @@ func _leave_chute() -> void:
 
 
 func _press_chute(_camera: Node, event: InputEvent, _point: Vector3, _normal: Vector3, _shape: int) -> void:
-	if not _module_active or not _at_machine or _dispensing or _stack.is_empty():
+	if not _module_active or not _at_machine:
 		return
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if mouse == null or not mouse.pressed or mouse.button_index != MOUSE_BUTTON_LEFT:
+		return
+	if _dispensing:
+		_request_skip_dispense()
+		return
+	if _stack.is_empty():
 		return
 	_collect_chute_tickets()
 
@@ -1755,7 +1786,7 @@ func _magazine_ratio(index: int, remaining: int) -> float:
 	return clampf(float(in_mag) / float(cap), 0.0, 1.0)
 
 
-func _play_reload_animation(index: int) -> void:
+func _play_reload_animation(index: int, skippable: bool = false) -> void:
 	var prev: Tween = _stack_tweens[index]
 	if prev != null and prev.is_valid():
 		prev.kill()
@@ -1788,7 +1819,14 @@ func _play_reload_animation(index: int) -> void:
 	tw.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	tw.tween_property(stack_mesh, "position:y", rest_center_y, 0.065)
 	tw.parallel().tween_property(cap, "position:y", CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H, 0.065)
-	await tw.finished
+	if skippable:
+		await _wait_dispense_seconds(RELOAD_SLIDE_TIME + 0.12)
+		if tw != null and tw.is_valid():
+			tw.kill()
+		stack_mesh.position.y = rest_center_y
+		cap.position.y = CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H
+	else:
+		await tw.finished
 
 	_stack_ratios[index] = 1.0
 	_show_stock(index, _mag_capacities[index])
@@ -2021,7 +2059,9 @@ func _on_game_reset() -> void:
 	_chute_count = 0
 	_set_chute_pickable(false)
 	_chute_prompt.visible = false
+	_skip_dispense_requested = true
 	_set_dispensing(false)
+	_skip_dispense_requested = false
 	for i: int in range(_pools.size()):
 		var prev_tw: Tween = _stack_tweens[i]
 		if prev_tw != null and prev_tw.is_valid():
@@ -2031,14 +2071,69 @@ func _on_game_reset() -> void:
 		_show_stock(i)
 		_set_stack_ratio(i, _magazine_ratio(i, _pools[i].get_remaining_count()), false)
 		EventBus.deal_updated.emit(i, _pools[i].get_remaining_count(), _pools[i].get_remaining_jackpot_count())
-	_select(0, false)
+	_select(DEFAULT_SELECTED_COLUMN, false)
 	_update_cash(GameState.cash, 0)
 	_update_credit(GameState.machine_credit)
 	_sync_machine_upgrades()
 	_refresh_affordable()
 
 
+func _request_skip_dispense() -> void:
+	if not _dispensing or _skip_dispense_requested:
+		return
+	_skip_dispense_requested = true
+
+
+func _wait_dispense_seconds(seconds: float) -> void:
+	if seconds <= 0.0 or _skip_dispense_requested or DisplayServer.get_name() == "headless":
+		return
+	var remaining: float = seconds
+	while remaining > 0.0 and not _skip_dispense_requested and is_inside_tree():
+		await get_tree().process_frame
+		if not is_instance_valid(self) or not _dispensing:
+			return
+		remaining -= get_process_delta_time()
+
+
+func _enable_chute_skip_prompt() -> void:
+	_chute_pickup.position = Vector3(0.0, 0.275, 0.19)
+	(_chute_pickup_shape.shape as BoxShape3D).size = Vector3(1.12, 0.18, 0.34)
+	_chute_prompt.text = "点击出票槽或按 [Space] 快进"
+	_chute_prompt.modulate = MINT if _chute_hovered else WARM
+	_chute_prompt.visible = true
+	_set_chute_pickable(true)
+
+
+func _snap_dispense_stack_to_chute(col_index: int, total_drawn: int) -> void:
+	var prev_stack_tw: Tween = _stack_tweens[col_index]
+	if prev_stack_tw != null and prev_stack_tw.is_valid():
+		prev_stack_tw.kill()
+	var target_visual_count: int = mini(_chute_count + total_drawn, STACK_LIMIT)
+	while _stack.size() < target_visual_count:
+		var ticket: Node3D = _make_ejected_ticket(col_index)
+		var landing: Vector2 = Vector2(randf_range(-0.174, 0.174), randf_range(0.184, 0.214))
+		var yaw: float = randf_range(-0.24, 0.24)
+		ticket.set_meta("landing", landing)
+		ticket.set_meta("yaw", yaw)
+		_stack.append(ticket)
+	for i: int in range(_stack.size()):
+		var sheet: Node3D = _stack[i]
+		if not is_instance_valid(sheet):
+			continue
+		var flight_tw: Tween = sheet.get_meta("flight_tween", null) as Tween
+		if flight_tw != null and flight_tw.is_valid():
+			flight_tw.kill()
+		var landing: Vector2 = sheet.get_meta("landing", Vector2(randf_range(-0.174, 0.174), randf_range(0.184, 0.214))) as Vector2
+		var yaw: float = float(sheet.get_meta("yaw", 0.0))
+		sheet.position = Vector3(landing.x, 0.217 + float(i) * 0.0035, landing.y)
+		sheet.rotation = Vector3(0.0, yaw, 0.0)
+
+
 func _buy(all_credit: bool) -> void:
+	_buy_batch(0 if all_credit else 1)
+
+
+func _buy_batch(batch_count: int) -> void:
 	if not _module_active or not _at_machine or _dispensing:
 		return
 	var affordable: int = _affordable_count()
@@ -2046,50 +2141,122 @@ func _buy(all_credit: bool) -> void:
 		_status.text = "余额不足"
 		EventBus.toast_requested.emit("请先投钞或选择较低单价的票", "normal")
 		return
+	var desired: int = affordable if batch_count <= 0 else mini(batch_count, affordable)
+	if desired <= 0:
+		return
+
+	_skip_dispense_requested = false
 	_set_dispensing(true)
 	_leave(_hovered)
 	_leave_chute()
-	_set_chute_pickable(false)
-	_chute_prompt.visible = false
+	if desired > 1:
+		_enable_chute_skip_prompt()
+	else:
+		_set_chute_pickable(false)
+		_chute_prompt.visible = false
+
 	var col_index: int = _selected
 	var pool: DealPool = _pools[col_index]
 	var cap: int = _mag_capacities[col_index]
 	if pool.get_remaining_count() <= 0:
 		pool.reset_box()
 		_box_numbers[col_index] += 1
-		await _play_reload_animation(col_index)
+		await _play_reload_animation(col_index, true)
+		if not is_instance_valid(self) or not _dispensing:
+			return
+
 	var before_remaining: int = pool.get_remaining_count()
 	var remaining_in_mag: int = _in_current_magazine(col_index, before_remaining)
 	var advantage_chance: float = GameState.get_lucky_magnet_advantage_chance()
-	var drawn: Array[TicketData] = pool.draw_tickets(affordable if all_credit else 1, advantage_chance)
+	var drawn: Array[TicketData] = pool.draw_tickets(desired, advantage_chance)
 
-	# 分段驱动视觉出票：每抽空当前一摞（如 200 张），先降到空仓并播放机械装填动画，再继续出票。
-	var ejected: int = 0
-	while ejected < drawn.size():
-		if remaining_in_mag <= 0:
-			await get_tree().create_timer(0.16).timeout
+	var total_reloads_needed: int = 0
+	if cap > 0 and drawn.size() >= remaining_in_mag and remaining_in_mag > 0:
+		var excess: int = drawn.size() - remaining_in_mag
+		total_reloads_needed = 1 + (excess / cap)
+	var reloads_played: int = 0
+
+	# 出票视觉步数与总时长双封顶：无论买 20 张还是 500 张，喂票阶段封顶 <= MAX_DISPENSE_FEED_DURATION，
+	# 期间点击出票槽或按 [Space] 可立刻快进完成出票。
+	var visual_steps: int = mini(drawn.size(), MAX_VISUAL_EJECT_COUNT)
+	var step_interval: float = 0.0
+	if visual_steps > 1:
+		step_interval = clampf(
+			MAX_DISPENSE_FEED_DURATION / float(visual_steps - 1),
+			MIN_FEED_INTERVAL,
+			FEED_INTERVAL
+		)
+
+	var prev_end_i: int = 0
+	for step_idx: int in range(visual_steps):
+		if _skip_dispense_requested:
+			break
+		var end_i: int = drawn.size() if step_idx == visual_steps - 1 else maxi(
+			prev_end_i + 1,
+			roundi(float(step_idx + 1) * float(drawn.size()) / float(visual_steps))
+		)
+		end_i = mini(end_i, drawn.size())
+		var slice_count: int = end_i - prev_end_i
+		var any_compared: bool = false
+		for ti: int in range(prev_end_i, end_i):
+			if drawn[ti].magnet_compared:
+				any_compared = true
+				break
+
+		if remaining_in_mag <= 0 and cap > 0:
+			reloads_played += 1
 			_box_numbers[col_index] += 1
-			await _play_reload_animation(col_index)
+			if reloads_played <= 1 and not _skip_dispense_requested:
+				await _wait_dispense_seconds(0.12)
+				if not is_instance_valid(self) or not _dispensing:
+					return
+				if not _skip_dispense_requested:
+					await _play_reload_animation(col_index, true)
+					if not is_instance_valid(self) or not _dispensing:
+						return
 			remaining_in_mag = cap
-		var chunk: int = mini(drawn.size() - ejected, remaining_in_mag)
-		var feed: Tween = create_tween()
-		for k: int in range(chunk):
-			if k > 0:
-				feed.tween_interval(FEED_INTERVAL)
-			var visual_remaining: int = remaining_in_mag - (k + 1)
-			feed.tween_callback(_eject.bind(ejected + k, drawn.size(), col_index, visual_remaining, drawn[ejected + k].magnet_compared))
-		await feed.finished
-		ejected += chunk
-		remaining_in_mag -= chunk
 
-	if remaining_in_mag == 0:
-		await get_tree().create_timer(0.18).timeout
+		remaining_in_mag -= slice_count
+		while remaining_in_mag < 0 and cap > 0:
+			reloads_played += 1
+			_box_numbers[col_index] += 1
+			remaining_in_mag += cap
+
+		if _skip_dispense_requested:
+			break
+		_eject(end_i - 1, drawn.size(), col_index, remaining_in_mag, any_compared)
+		prev_end_i = end_i
+		if step_idx < visual_steps - 1 and not _skip_dispense_requested:
+			await _wait_dispense_seconds(step_interval)
+			if not is_instance_valid(self) or not _dispensing:
+				return
+
+	if _skip_dispense_requested:
+		if reloads_played < total_reloads_needed:
+			_box_numbers[col_index] += (total_reloads_needed - reloads_played)
 		if pool.get_remaining_count() == 0:
 			pool.reset_box()
-		_box_numbers[col_index] += 1
-		await _play_reload_animation(col_index)
+		_snap_dispense_stack_to_chute(col_index, drawn.size())
+		EventBus.sfx_requested.emit("dispense_clack", 1.06)
+	else:
+		if reloads_played < total_reloads_needed:
+			await _wait_dispense_seconds(0.14)
+			if not is_instance_valid(self) or not _dispensing:
+				return
+			if pool.get_remaining_count() == 0:
+				pool.reset_box()
+			_box_numbers[col_index] += (total_reloads_needed - reloads_played)
+			if not _skip_dispense_requested:
+				await _play_reload_animation(col_index, true)
+				if not is_instance_valid(self) or not _dispensing:
+					return
+		await _wait_dispense_seconds(FLIGHT_TIME + 0.08)
+		if not is_instance_valid(self) or not _dispensing:
+			return
+		if _skip_dispense_requested:
+			_snap_dispense_stack_to_chute(col_index, drawn.size())
 
-	await get_tree().create_timer(FLIGHT_TIME + 0.12).timeout
+	_skip_dispense_requested = false
 	var added: bool = GameState.add_dispensed_tickets(drawn)
 	_set_dispensing(false)
 	if added:
@@ -2216,9 +2383,13 @@ func _eject(index: int, count: int, col_index: int, visual_remaining: int, compa
 	var yaw: float = randf_range(-0.24, 0.24)
 	ticket.position = Vector3(0, 0.340, -0.02)
 	ticket.rotation = Vector3.ZERO
+	ticket.set_meta("landing", landing)
+	ticket.set_meta("yaw", yaw)
 	# 用当前纸堆中的次序决定落点，连发超过堆高时，空中的几张也能逐层叠放。
 	_stack.append(ticket)
-	ticket.create_tween().tween_method(_flight.bind(ticket, landing, yaw), 0.0, 1.0, FLIGHT_TIME)
+	var flight_tw: Tween = ticket.create_tween()
+	flight_tw.tween_method(_flight.bind(ticket, landing, yaw), 0.0, 1.0, FLIGHT_TIME)
+	ticket.set_meta("flight_tween", flight_tw)
 
 
 func _make_ejected_ticket(col_index: int) -> Node3D:

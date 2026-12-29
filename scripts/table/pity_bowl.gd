@@ -11,14 +11,14 @@ const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
 
 const DEFAULT_BOWL_POS: Vector3 = Vector3(0.643, -0.004, -0.196)
-const LABEL_BASE_POS: Vector3 = Vector3(0.0, 0.094, 0.026)
+const LABEL_BASE_POS: Vector3 = Vector3(-0.022, 0.094, 0.026)
 const SUCTION_MOUTH_OFFSET: Vector3 = Vector3(0.0, 0.026, 0.0)
 
 const COLOR_DIM_GOLD: Color = Color("#8f6f36")
 const COLOR_WARM_GOLD: Color = Color("#ffb83f")
 const COLOR_READY_GOLD: Color = Color("#ffe066")
 const COLOR_READY_EMERALD: Color = Color("#5dff9e")
-const COLOR_LABEL_IDLE: Color = Color(0.84, 0.75, 0.58, 0.65)
+const COLOR_LABEL_IDLE: Color = Color("#fff0ce")
 const COLOR_LABEL_PROGRESS: Color = Color("#ffd57a")
 const COLOR_LABEL_READY: Color = Color("#8affad")
 
@@ -150,6 +150,7 @@ func _update_glow(ready: bool) -> void:
 			_ready_halo.visible = _flash_boost > 0.05
 		if _status_label != null:
 			_status_label.position = LABEL_BASE_POS
+	_bowl_light.visible = _bowl_light.light_energy > 0.005
 
 
 func is_ready_to_claim() -> bool:
@@ -189,7 +190,12 @@ func try_claim_rebate() -> int:
 	var consume_count: int = batches * threshold
 	var prev_trash: int = current_trash
 
-	EventBus.pity_rebate_requested.emit(consume_count, get_suction_target_local_pos())
+	var suction_target: Vector3 = (
+		get_suction_target_local_pos()
+		if GameState.active_game_mode == GameModeRegistry.MODE_PULL_TAB
+		else Vector3.ZERO
+	)
+	EventBus.pity_rebate_requested.emit(consume_count, suction_target)
 	var consumed_so_far: int = prev_trash - GameState.trash_count
 	if consumed_so_far < consume_count:
 		GameState.consume_pity_trash_points(consume_count - consumed_so_far)
@@ -233,6 +239,8 @@ func _on_station_changed(station_name: String) -> void:
 		_on_area_mouse_exited()
 	if not _at_table and _claim_remaining > 0:
 		_stop_claim()
+	else:
+		_refresh_visuals()
 
 
 func _on_upgrade_state_changed(item_id: String, value: int) -> void:
@@ -281,12 +289,16 @@ func _refresh_visuals() -> void:
 	var per_batch_cash: int = maxi(1, rebate_amount)
 	var ready: bool = _trash_count >= threshold
 
+	# 将桌面提示移到碗沿上方，避开满额时的发光区域。
+	_status_label.offset.y = 0.105 / _status_label.pixel_size if _at_table else 0.0
 	var is_slot_mode: bool = GameState.active_game_mode == GameModeRegistry.MODE_SLOT_MACHINE
 	if ready:
 		var batches: int = _trash_count / threshold
 		var consume_count: int = batches * threshold
 		var payout: int = batches * per_batch_cash
-		if batches == 1:
+		if not _at_table:
+			_status_label.text = "可回收 $%d" % payout
+		elif batches == 1:
 			_status_label.text = "点击换 $%d" % payout
 		else:
 			_status_label.text = (
@@ -297,20 +309,16 @@ func _refresh_visuals() -> void:
 		_status_label.modulate = Color.WHITE if _hovered else COLOR_LABEL_READY
 		_status_label.outline_modulate = Color("#071a10")
 	elif _trash_count > 0:
-		_status_label.text = (
-			"保底积分 %d/%d\n$5=1 $10=2 $25=4" % [_trash_count, threshold]
-			if is_slot_mode
-			else "废票 %d/%d" % [_trash_count, threshold]
-		)
+		_status_label.text = "%s %d/%d" % ["保底积分" if is_slot_mode else "废票", _trash_count, threshold]
+		if is_slot_mode and _at_table:
+			_status_label.text += "\n$5=1  $10=2  $25=4"
 		_status_label.modulate = Color.WHITE if _hovered else COLOR_LABEL_PROGRESS
 		_status_label.outline_modulate = Color("#160e05")
 		_status_label.position = LABEL_BASE_POS
 	else:
-		_status_label.text = (
-			"保底积分 0/%d\n未中奖转数累计" % threshold
-			if is_slot_mode
-			else "回收碗 0/%d" % threshold
-		)
+		_status_label.text = "%s 0/%d" % ["保底积分" if is_slot_mode else "回收碗", threshold]
+		if is_slot_mode and _at_table:
+			_status_label.text += "\n未中奖时累积积分"
 		_status_label.modulate = COLOR_LABEL_PROGRESS if _hovered else COLOR_LABEL_IDLE
 		_status_label.outline_modulate = Color("#120c06")
 		_status_label.position = LABEL_BASE_POS
@@ -346,6 +354,7 @@ func _refresh_visuals() -> void:
 		_bowl_light.light_energy = (0.0 if _trash_count <= 0 else (0.12 + progress * 0.18)) + hover_boost * 0.22 + _flash_boost * 0.5
 		if _ready_halo != null:
 			_ready_halo.visible = false
+	_bowl_light.visible = _bowl_light.light_energy > 0.005
 
 
 func _build_bowl_visuals() -> void:
@@ -464,6 +473,7 @@ func _build_bowl_visuals() -> void:
 	_bowl_light.position = Vector3(0.0, 0.095, 0.0)
 	_bowl_light.light_color = COLOR_DIM_GOLD
 	_bowl_light.light_energy = 0.0
+	_bowl_light.visible = false
 	_bowl_light.omni_range = 0.44
 	_bowl_light.shadow_enabled = false
 	add_child(_bowl_light)
@@ -472,12 +482,13 @@ func _build_bowl_visuals() -> void:
 	_status_label = Label3D.new()
 	_status_label.name = "StatusLabel"
 	_status_label.font = _font
-	_status_label.font_size = 44
-	_status_label.pixel_size = 0.00054
+	_status_label.font_size = 88
+	_status_label.pixel_size = 0.026 / float(_status_label.font_size)
+	_status_label.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_status_label.position = LABEL_BASE_POS
-	_status_label.rotation = Vector3(-0.92, -0.22, 0.0)
+	_status_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_status_label.modulate = COLOR_LABEL_IDLE
-	_status_label.outline_size = 12
+	_status_label.outline_size = 11
 	_status_label.outline_modulate = Color("#120c06")
 	_status_label.text = "回收碗 0/%d" % maxi(1, tickets_per_rebate)
 	add_child(_status_label)
@@ -557,44 +568,25 @@ func _play_nudge_feedback() -> void:
 	_scale_tween.tween_property(_visual_root, "scale", rest_scale, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
-func _play_claim_fx(payout: int, batches: int) -> void:
+func _play_claim_fx(_payout: int, batches: int) -> void:
 	_stop_claim()
 	_claim_pairs = clampi(1 + batches + _upgrade_level, 2, _fountain.get_child_count() >> 1)
-	var award: Label3D = _claim_rig.get_node(^"Feedback/Award") as Label3D
-	award.text = "+$%d" % payout
-	var width: float = award.font.get_string_size(award.text, HORIZONTAL_ALIGNMENT_LEFT, -1, award.font_size).x
-	award.pixel_size = minf(0.45, 120.0 / (width + 2 * award.outline_size))
 	_claim_remaining = 0.75
 	_sample_claim(0)
 
 
 func _sample_fountain(p: float) -> void:
-	_fountain.visible = _claim_pairs > 0 and p > 0.40 and p < 0.97
-	_claim_rings.visible = _claim_pairs > 0 and p > 0.38 and p < 0.89
+	# Keep flying note/coin fountain hidden; retain restrained soft expanding claim rings + real bowl coins flipping.
+	_fountain.visible = false
 	for i: int in range(_fountain.get_child_count()):
 		var particle: Node3D = _fountain.get_child(i) as Node3D
-		var pair: int = i >> 1
-		var note: bool = i % 2 == 0
-		var u: float = clampf((p - 0.40 - 0.014 * pair) / 0.5, 0, 1)
-		particle.visible = pair < _claim_pairs and u > 0 and u < 1
-		if not particle.visible:
-			particle.transform = Transform3D.IDENTITY
-			continue
-		var a: float = (pair * 5 + 0.5) * TAU / 6
-		var spread: float = 1 - (1 - u) * (1 - u)
-		# Use the six angular gaps, with notes on the higher, slower arc.
-		var radius: float = 10 + 56 * spread
-		if note:
-			radius = 5 + 10 * spread + 44 * smoothstep(0.09, 0.60, u)
-		var height: float = (84 if note else 63) + 8 * (pair % 3)
-		var y: float = 25 + 36 * u + height * 4 * u * (1 - u)
-		particle.position = Vector3(radius * cos(a), y, radius * sin(a))
-		particle.rotation = Vector3(-0.93 + 0.38 * sin(a + TAU * u), 0.42 * cos(a), a + 2 * u) if note else Vector3(a + TAU * u, a, u)
-		var grow: float = smoothstep(0, 0.34 if note else 0.13, u)
-		particle.scale = Vector3.ONE * maxf(0.005, grow - smoothstep(0.68, 1, u))
+		if particle.visible:
+			particle.visible = false
+		particle.transform = Transform3D.IDENTITY
+	_claim_rings.visible = _claim_pairs > 0 and p > 0.34 and p < 0.90
 	for i: int in range(2):
 		var ring: MeshInstance3D = _claim_rings.get_child(i) as MeshInstance3D
-		var u: float = clampf((p - 0.38 - i * 0.09) / 0.42, 0, 1)
+		var u: float = clampf((p - 0.34 - i * 0.09) / 0.44, 0, 1)
 		ring.visible = _claim_pairs > 0 and u > 0 and u < 1
 		var mat: StandardMaterial3D = ring.material_override as StandardMaterial3D
 		if not ring.visible:
@@ -604,7 +596,7 @@ func _sample_fountain(p: float) -> void:
 		ring.rotation.x = -PI / 2
 		ring.position.y = 55 + 12 * u + i * 5
 		ring.scale = Vector3.ONE * (0.2 + 0.8 * (1 - pow(1 - u, 2)))
-		mat.albedo_color.a = smoothstep(0, 0.1, u) - smoothstep(0.36, 1, u)
+		mat.albedo_color.a = (smoothstep(0, 0.1, u) - smoothstep(0.36, 1, u)) * 0.78
 
 
 func _sample_claim(p: float) -> void:
@@ -649,6 +641,7 @@ func _init_resources() -> void:
 	_font = SystemFont.new()
 	_font.font_names = font_names
 	_font.font_weight = 800
+	_font.generate_mipmaps = true
 
 	if _steel_mat == null or _brass_mat == null:
 		var surfaces: Surfaces = Surfaces.new()

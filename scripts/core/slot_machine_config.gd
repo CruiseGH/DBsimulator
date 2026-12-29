@@ -18,7 +18,7 @@ const VISIBLE_ROWS: int = 3
 const REEL_STOP_COUNT: int = 16
 const PAYLINE_COUNT: int = 5
 
-const BET_TIERS: Array[int] = [5, 10, 25]
+const BET_TIERS: Array[int] = [5, 10, 25, 50, 100]
 const DEFAULT_BET: int = 5
 const HEAT_ANNEAL_COST: int = 10
 
@@ -122,6 +122,10 @@ static func get_line_bet(total_bet: int) -> int:
 
 
 static func get_pity_points_for_bet(total_bet: int) -> int:
+	if total_bet >= 100:
+		return 15
+	if total_bet >= 50:
+		return 8
 	if total_bet >= 25:
 		return 4
 	if total_bet >= 10:

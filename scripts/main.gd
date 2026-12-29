@@ -20,6 +20,8 @@ const MODE_SWITCH_DURATION: float = 0.45
 const NEON_LEFT_BASE_ENERGY: float = 1.30
 const NEON_RIGHT_BASE_ENERGY: float = 1.22
 const NEON_LIGHT_BASE_ENERGY: float = 2.00
+const NAV_PICK_COLLISION_LAYER: int = 1 << 15
+const NAV_PICK_RAY_LENGTH: float = 12.0
 
 enum _PrewarmStage {
 	IDLE,
@@ -97,6 +99,8 @@ var _nav_hover_target: String = ""
 var _last_purchase_target: String = ""
 var _last_purchase_msec: int = 0
 var _last_hover_pick_msec: int = 0
+var _license_rack_ref: Node3D = null
+var _synced_plaque_root_id: int = 0
 
 ## 三槽模块化容器与缓存（中槽 MachineBay + 左槽 TableBay）
 var _machine_static_base: Node3D
@@ -166,6 +170,7 @@ func _ready() -> void:
 	var pull_tab_machine: PullTabMachineModule = _machine_modules_by_mode.get(GameModeRegistry.MODE_PULL_TAB) as PullTabMachineModule
 	if pull_tab_machine != null and pull_tab_machine.cabinet_shell != null:
 		_batch_repeats(pull_tab_machine.cabinet_shell)
+	_build_nav_pick_proxies()
 
 	GameState.set_mode_switch_guard(_can_switch_active_modules)
 	var world_env: WorldEnvironment = get_node_or_null("WorldEnvironment") as WorldEnvironment
@@ -285,6 +290,10 @@ func apply_room_atmosphere(left_color: Color, right_color: Color, duration: floa
 
 	var left_tube: Color = left_color.lightened(0.12)
 	var right_tube: Color = right_color.lightened(0.14)
+	var env: Environment = $WorldEnvironment.environment if has_node("WorldEnvironment") else null
+	if env != null and env.sky != null and env.sky.sky_material is ProceduralSkyMaterial:
+		var sky_mat: ProceduralSkyMaterial = env.sky.sky_material as ProceduralSkyMaterial
+		sky_mat.sky_cover = _surfaces.neon_reflections(left_tube, right_tube)
 
 	if duration <= 0.0 or not is_inside_tree():
 		if _neon_left_mat != null:
@@ -540,6 +549,7 @@ func _on_game_mode_switch_requested(mode_id: String) -> void:
 func _set_power(level: float) -> void:
 	var p: float = clampf(level, 0.0, 1.0)
 	_room_power_level = p
+	EventBus.room_power_changed.emit(p)
 	var world_env: WorldEnvironment = get_node_or_null("WorldEnvironment") as WorldEnvironment
 	if world_env != null and world_env.environment != null:
 		var env: Environment = world_env.environment
@@ -825,21 +835,57 @@ func _build_room() -> void:
 	for tone: int in range(3):
 		_surfaces.apply(bricks[tone], &"brick", 0.5)
 		var transforms: Array[Transform3D] = []
-		for row: int in range(16):
-			for col: int in range(-7, 8):
+		for row: int in range(19):
+			for col: int in range(-8, 9 - row % 2):
 				if (row * 7 + col * col + col) % 3 != tone:
 					continue
 				var x: float = (col + 0.5 * (row % 2)) * 0.48
+				# 偶数行用半砖收边，避免墙角伸出整砖。
+				var brick_basis: Basis = Basis.IDENTITY
+				if row % 2 == 0 and absi(col) == 8:
+					x -= signf(x) * 0.12
+					brick_basis.x *= 0.5
 				var pos: Vector3 = Vector3(x, 0.29 + row * 0.165, -0.47 + rng.randf_range(-0.003, 0.003))
-				transforms.append(Transform3D(Basis.IDENTITY, pos))
+				transforms.append(Transform3D(brick_basis, pos))
 		_batch(_room, "Brickwork%d" % tone, brick, bricks[tone], transforms)
-	var bottles: Array[StandardMaterial3D] = [_finish("37706a", 0.14), _finish("984b29", 0.16), _finish("5d4559", 0.12)]
+	_build_room_shell()
 	for side: int in [-1, 1]:
-		_box(_room, Vector3(side * 3.9, 1.7, 1.5), Vector3(0.1, 3.4, 4), _ink, 0)
 		_pipe(side * 0.997, side)
 		_pipe(side * 2.49, side)
-		_shelf(side, bottles)
+		_shelf(side)
 	_neon()
+
+
+func _build_room_shell() -> void:
+	var walnut: StandardMaterial3D = _finish("654053", 0.68)
+	_surfaces.apply(walnut, &"walnut", 0.28)
+	walnut.uv1_scale = Vector3(2.0, 3.0, 1.0)
+	var panel: StandardMaterial3D = _finish("353348", 0.62, 0.28)
+	_surfaces.apply(panel, &"brushed", 0.16)
+	# 侧墙与相机身后的封板相接，钢立柱压住木板接缝。
+	_box(_room, Vector3(0, 1.7, 3.54), Vector3(7.8, 3.4, 0.1), walnut, 0)
+	for side: int in [-1, 1]:
+		var wall: Node3D = _mount(_room, "PanelWall%d" % side, Vector3(side * 3.9, 0, 1.5))
+		_box(wall, Vector3(0, 1.7, 0), Vector3(0.10, 3.4, 4.0), walnut, 0)
+		_box(wall, Vector3(-side * 0.08, 0.105, 0), Vector3(0.08, 0.21, 4.0), _steel)
+		for bay: int in range(5):
+			_box(wall, Vector3(-side * 0.06, 1.76, bay - 2.0), Vector3(0.055, 3.12, 0.058), _steel)
+		for y: float in [0.24, 1.14, 3.18]:
+			_box(wall, Vector3(-side * 0.09, y, 0), Vector3(0.04, 0.054, 4.0), _steel)
+			_box(wall, Vector3(-side * 0.111, y, 0), Vector3(0.008, 0.009, 4.0), _brass, 0.001)
+
+	# 连续底板遮住拼缝，压筋和横向工字导轨由 _batch_repeats 合批。
+	var ceiling: Node3D = _mount(_room, "Ceiling", Vector3(0, 3.35, 1.5))
+	_box(ceiling, Vector3.ZERO, Vector3(7.8, 0.10, 4.0), panel, 0)
+	for rib: int in range(-6, 7):
+		_box(ceiling, Vector3(rib * 0.60, -0.063, 0), Vector3(0.045, 0.026, 4.0), _steel)
+	for rail_z: float in [-1.70, -0.60, 0.60, 1.70]:
+		_box(ceiling, Vector3(0, -0.10, rail_z), Vector3(7.7, 0.10, 0.046), _steel)
+		_box(ceiling, Vector3(0, -0.15, rail_z), Vector3(7.7, 0.018, 0.126), _steel)
+	for x: float in [-1.86, 1.86]:
+		_rod(_room, Vector3(x, 2.30, -0.20), Vector3(x, 3.20, -0.20), 0.014, _steel)
+		for y: float in [2.32, 3.17]:
+			_box(_room, Vector3(x, y, -0.20), Vector3(0.086, 0.048, 0.08), _brass)
 
 
 func _pipe(x: float, side: int) -> void:
@@ -892,7 +938,62 @@ func _neon() -> void:
 	_room_fill_light = _create_light(_room, Vector3(0.1, 1.9, 1.8), Color("b9c9ff"), 1.25, 3.6)
 
 
-func _shelf(side: int, bottles: Array[StandardMaterial3D]) -> void:
+func _build_bottles(shelf: Node3D) -> void:
+	# 由瓶底到瓶口的半径/高度剖面：高肩威士忌、圆肩朗姆、长颈啤酒。
+	var profiles: Array[PackedVector2Array] = [
+		PackedVector2Array([
+			Vector2.ZERO, Vector2(0.039, 0), Vector2(0.045, 0.006), Vector2(0.045, 0.015),
+			Vector2(0.043, 0.020), Vector2(0.043, 0.198), Vector2(0.045, 0.204),
+			Vector2(0.044, 0.217), Vector2(0.038, 0.224), Vector2(0.022, 0.231),
+			Vector2(0.017, 0.240), Vector2(0.017, 0.308)
+		]),
+		PackedVector2Array([
+			Vector2.ZERO, Vector2(0.052, 0), Vector2(0.060, 0.007), Vector2(0.064, 0.021),
+			Vector2(0.064, 0.120), Vector2(0.062, 0.132), Vector2(0.055, 0.144),
+			Vector2(0.044, 0.153), Vector2(0.026, 0.160), Vector2(0.020, 0.168),
+			Vector2(0.020, 0.192), Vector2(0.024, 0.196), Vector2(0.024, 0.201)
+		]),
+		PackedVector2Array([
+			Vector2.ZERO, Vector2(0.032, 0), Vector2(0.038, 0.005), Vector2(0.039, 0.011),
+			Vector2(0.039, 0.130), Vector2(0.037, 0.146), Vector2(0.031, 0.159),
+			Vector2(0.024, 0.169), Vector2(0.019, 0.181), Vector2(0.014, 0.237),
+			Vector2(0.017, 0.241), Vector2(0.017, 0.246)
+		]),
+	]
+	var glass: Array[StandardMaterial3D] = [
+		_finish("8d4415", 0.13), _finish("502412", 0.16), _finish("106441", 0.11)
+	]
+	var labels: Array[StandardMaterial3D] = []
+	var stocks: Array[Color] = [Color("f2dfac"), Color("e5ad63"), Color("e6edc9")]
+	var inks: Array[Color] = [Color("702432"), Color("382031"), Color("114736")]
+	for kind: int in range(profiles.size()):
+		glass[kind].metallic_specular = 0.85
+		var label: StandardMaterial3D = _finish("ffffff", 0.72)
+		label.albedo_texture = _surfaces.bottle_label(stocks[kind], inks[kind])
+		labels.append(label)
+
+	var order: Array[int] = [2, 0, 1, 2, 0, 2, 1]
+	var label_bottom: Array[float] = [0.073, 0.038, 0.049]
+	var label_top: Array[float] = [0.169, 0.112, 0.118]
+	var cap_height: Array[float] = [0.028, 0.016, 0.009]
+	var caps: Array[StandardMaterial3D] = [_brass, _chrome, _brass]
+	for i: int in range(order.size()):
+		var kind: int = order[i]
+		var profile: PackedVector2Array = profiles[kind]
+		var lip: Vector2 = profile[-1]
+		var foot: Vector3 = Vector3((i - 3) * 0.167, 0.032, 0.012 - 0.032 * (i % 2))
+		_turn(shelf, foot, profile, glass[kind], 32)
+		var radius: float = profile[4].x + 0.0008
+		var label_band: MeshInstance3D = _turn(shelf, foot, [
+			Vector2(radius, label_bottom[kind]), Vector2(radius, label_top[kind])
+		], labels[kind], 32)
+		label_band.rotation.y = (i - 3) * 0.065
+		var mouth: Vector3 = foot + Vector3.UP * lip.y
+		_rod(shelf, mouth - Vector3.UP * 0.001, mouth + Vector3.UP * cap_height[kind], lip.x + 0.002, caps[kind])
+		_rod(shelf, mouth - Vector3.UP * 0.003, mouth + Vector3.UP * 0.002, lip.x + 0.003, _brass)
+
+
+func _shelf(side: int) -> void:
 	var shelf: Node3D = _mount(_room, "LeftShelf" if side < 0 else "RightShelf", Vector3(side * 1.74, 1.55, -0.24))
 
 	if side < 0:
@@ -903,20 +1004,7 @@ func _shelf(side: int, bottles: Array[StandardMaterial3D]) -> void:
 		for x: float in [-0.585, 0.0, 0.585]:
 			_rod(shelf, Vector3(x, 0.032, 0.159), Vector3(x, 0.099, 0.159), 0.008, _brass)
 		_rod(shelf, Vector3(-0.638, 0.097, 0.159), Vector3(0.638, 0.097, 0.159), 0.007, _brass)
-		for i: int in range(7):
-			var kind: int = (i + side + 1) % 3
-			var neck: float = [0.295, 0.251, 0.22][kind]
-			var shoulder: float = [0.184, 0.17, 0.137][kind]
-			var radius: float = [0.041, 0.052, 0.058][kind]
-			var foot: Vector3 = Vector3((i - 3) * 0.167, 0.032, 0.01)
-			_turn(shelf, foot, [Vector2.ZERO, Vector2(radius - 0.006, 0), Vector2(radius, 0.009),
-				Vector2(radius, shoulder - 0.02), Vector2(radius - 0.003, shoulder - 0.006),
-				Vector2(0.025, shoulder + 0.016), Vector2(0.018, shoulder + 0.032),
-				Vector2(0.017, neck), Vector2(0, neck)], bottles[(i + 1) % 3], 32)
-			_rod(shelf, foot + Vector3.UP * (neck - 0.036), foot + Vector3.UP * neck, 0.02, _steel)
-			_rod(shelf, foot + Vector3.UP * (neck - 0.006), foot + Vector3.UP * (neck + 0.011), 0.023, _brass)
-			_rod(shelf, foot + Vector3.UP * 0.046, foot + Vector3.UP * 0.112, radius + 0.0025, _brass)
-			_rod(shelf, foot + Vector3.UP * 0.071, foot + Vector3.UP * 0.085, radius + 0.005, _shell)
+		_build_bottles(shelf)
 	else:
 		# 右架升级为「胡桃木 + 拉丝黄铜典藏荣誉陈列台」：严格保持架面顶高 y = 0.032 与背墙贴合深度
 		var walnut_rack: StandardMaterial3D = _finish("442416", 0.60, 0.04)
@@ -2425,20 +2513,127 @@ class _CashoutSpecPlate extends Control:
 		draw_string(_bold, Vector2(w - 102, 163), "UL SEC", HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color("f0d290"))
 
 
-# Only consider rendered surfaces. A collision proxy may extend past a bevel or a gap.
-func _surface_distance(mesh: Mesh, pose: Transform3D, eye: Vector3, end: Vector3) -> float:
-	var inv: Transform3D = pose.affine_inverse()
-	var a: Vector3 = inv * eye
-	var b: Vector3 = inv * end
-	if not mesh.get_aabb().intersects_segment(a, b):
-		return INF
-	var faces: PackedVector3Array = mesh.get_faces()
-	var best: float = INF
-	for i: int in range(0, faces.size(), 3):
-		var hit: Variant = Geometry3D.segment_intersects_triangle(a, b, faces[i], faces[i+1], faces[i+2])
-		if hit != null:
-			best = minf(best, eye.distance_to(pose * Vector3(hit)))
-	return best
+func _create_nav_proxy(parent: Node3D, proxy_name: String, nav_target: String, shapes: Array[Dictionary]) -> StaticBody3D:
+	var body: StaticBody3D = StaticBody3D.new()
+	body.name = proxy_name
+	body.collision_layer = NAV_PICK_COLLISION_LAYER
+	body.collision_mask = 0
+	body.input_ray_pickable = false
+	body.set_meta("nav_target", nav_target)
+	for spec: Dictionary in shapes:
+		var box_shape: BoxShape3D = BoxShape3D.new()
+		box_shape.size = spec["size"] as Vector3
+		var cs: CollisionShape3D = CollisionShape3D.new()
+		cs.position = spec["pos"] as Vector3
+		cs.shape = box_shape
+		body.add_child(cs)
+	parent.add_child(body)
+	return body
+
+
+func _build_nav_pick_proxies() -> void:
+	if _machine != null:
+		_create_nav_proxy(_machine, "NavProxy_machine", "machine", [
+			{"pos": Vector3(0.0, 1.00, 0.12), "size": Vector3(1.50, 2.02, 1.00)},
+		])
+
+	if _table != null:
+		_create_nav_proxy(_table, "NavProxy_table", "table", [
+			{"pos": Vector3(0.0, -0.40, 0.0), "size": Vector3(1.56, 0.92, 0.98)},
+			{"pos": Vector3(0.0, 0.09, 0.025), "size": Vector3(1.06, 0.12, 0.70)},
+			{"pos": Vector3(-0.48, 0.36, -0.31), "size": Vector3(0.58, 0.72, 0.34)},
+		])
+
+	if _tray != null:
+		_create_nav_proxy(_tray, "NavProxy_cashout", "cashout", [
+			{"pos": Vector3(0.0, 0.04, 0.0), "size": Vector3(1.30, 0.20, 0.94)},
+			{"pos": Vector3(0.0, 0.23, -0.25), "size": Vector3(1.02, 0.46, 0.36)},
+			{"pos": Vector3(-0.586, -0.444, -0.016), "size": Vector3(0.052, 0.78, 0.84)},
+			{"pos": Vector3(0.586, -0.444, -0.016), "size": Vector3(0.052, 0.78, 0.84)},
+			{"pos": Vector3(0.0, -0.86, 0.0), "size": Vector3(1.20, 0.09, 0.82)},
+		])
+
+		var left_door: Node3D = _tray.get_node_or_null("VaultDoorLeftPivot") as Node3D
+		if left_door != null:
+			_create_nav_proxy(left_door, "NavProxy_vault_door_left", "vault_shop", [
+				{"pos": Vector3(0.298, 0.0, 0.006), "size": Vector3(0.596, 0.72, 0.075)},
+			])
+		var right_door: Node3D = _tray.get_node_or_null("VaultDoorRightPivot") as Node3D
+		if right_door != null:
+			_create_nav_proxy(right_door, "NavProxy_vault_door_right", "vault_shop", [
+				{"pos": Vector3(-0.298, 0.0, 0.006), "size": Vector3(0.596, 0.72, 0.075)},
+			])
+
+		var vault_interior: Node3D = _tray.get_node_or_null("VaultShop/VaultInterior") as Node3D
+		if vault_interior != null:
+			for child: Node in vault_interior.get_children():
+				var slot_node: Node3D = child as Node3D
+				if slot_node == null or not slot_node.name.begins_with("ShopSlot_"):
+					continue
+				var slot_index: int = str(slot_node.name).get_slice("_", 1).to_int()
+				var slot_area: Area3D = slot_node.get_node_or_null("SlotArea_%d" % slot_index) as Area3D
+				var slot_pos: Vector3 = Vector3(0.0, 0.126, 0.165)
+				var slot_size: Vector3 = Vector3(0.314, 0.294, 0.35)
+				if slot_area != null:
+					slot_pos = slot_area.position
+					for area_child: Node in slot_area.get_children():
+						var cs: CollisionShape3D = area_child as CollisionShape3D
+						if cs != null and cs.shape is BoxShape3D:
+							slot_size = (cs.shape as BoxShape3D).size
+							break
+				var proxy: StaticBody3D = _create_nav_proxy(
+					slot_node,
+					"NavProxy_%s" % slot_node.name,
+					str(slot_node.name),
+					[{"pos": slot_pos, "size": slot_size}]
+				)
+				proxy.set_meta("slot_index", slot_index)
+
+	if _room != null:
+		var right_shelf: Node3D = _room.get_node_or_null("RightShelf") as Node3D
+		if right_shelf != null:
+			_create_nav_proxy(right_shelf, "NavProxy_license_rack", "license_rack", [
+				{"pos": Vector3(0.0, -0.11, 0.005), "size": Vector3(1.40, 0.30, 0.41)},
+				{"pos": Vector3(0.0, 0.45, -0.12), "size": Vector3(0.98, 0.12, 0.16)},
+			])
+			_license_rack_ref = right_shelf.get_node_or_null("LicenseRack") as Node3D
+			_sync_license_plaque_nav_proxies()
+
+
+func _sync_license_plaque_nav_proxies() -> void:
+	if not is_instance_valid(_license_rack_ref):
+		return
+	var plaques_root: Node3D = _license_rack_ref.get_node_or_null("PlaquesRoot") as Node3D
+	if plaques_root == null:
+		return
+	var root_id: int = plaques_root.get_instance_id()
+	if root_id == _synced_plaque_root_id:
+		return
+	_synced_plaque_root_id = root_id
+	for child: Node in plaques_root.get_children():
+		var plaque_node: Node3D = child as Node3D
+		if plaque_node == null or not plaque_node.name.begins_with("LicensePlaque_"):
+			continue
+		var proxy_name: String = "NavProxy_%s" % plaque_node.name
+		if plaque_node.get_node_or_null(proxy_name) != null:
+			continue
+		var plaque_index: int = str(plaque_node.name).get_slice("_", 1).to_int()
+		var plaque_area: Area3D = plaque_node.get_node_or_null("PlaqueArea_%d" % plaque_index) as Area3D
+		var area_pos: Vector3 = Vector3(0.0, 0.169, 0.002)
+		var area_size: Vector3 = Vector3(0.258, 0.326, 0.085)
+		if plaque_area != null:
+			area_pos = plaque_area.position
+			for area_child: Node in plaque_area.get_children():
+				var cs: CollisionShape3D = area_child as CollisionShape3D
+				if cs != null and cs.shape is BoxShape3D:
+					area_size = (cs.shape as BoxShape3D).size
+					break
+		_create_nav_proxy(
+			plaque_node,
+			proxy_name,
+			str(plaque_node.name),
+			[{"pos": area_pos, "size": area_size}]
+		)
 
 
 func _station_surface(point: Vector2) -> String:
@@ -2447,53 +2642,42 @@ func _station_surface(point: Vector2) -> String:
 	var camera: Camera3D = get_viewport().get_camera_3d()
 	if camera == null:
 		return ""
+	var world: World3D = get_world_3d()
+	if world == null or world.direct_space_state == null:
+		return ""
+	_sync_license_plaque_nav_proxies()
 	var eye: Vector3 = camera.project_ray_origin(point)
 	var direction: Vector3 = camera.project_ray_normal(point)
-	var distance: float = 12.0
-	var nearest: Node = null
-	var end_pt: Vector3 = eye + direction * distance
-	for id: int in RenderingServer.instances_cull_ray(eye, end_pt, get_world_3d().scenario):
-		var visual: VisualInstance3D = instance_from_id(id) as VisualInstance3D
-		if visual == null or not visual.is_visible_in_tree():
-			continue
-		if visual is Label3D or visual is CPUParticles3D:
-			continue
-		var hit: float = INF
-		if visual is MeshInstance3D and visual.mesh != null:
-			hit = _surface_distance(visual.mesh, visual.global_transform, eye, eye + direction * distance)
-		elif visual is MultiMeshInstance3D:
-			if visual.name.begins_with("Brickwork") and GameState.current_station != "license_rack":
-				continue
-			var batch: MultiMesh = visual.multimesh
-			if batch == null or batch.mesh == null:
-				continue
-			var cur_end: Vector3 = eye + direction * distance
-			for i: int in batch.instance_count:
-				hit = minf(hit, _surface_distance(batch.mesh, visual.global_transform * batch.get_instance_transform(i), eye, cur_end))
-		if hit < distance:
-			distance = hit
-			nearest = visual
-	while nearest != null:
-		if nearest.name.begins_with("LicensePlaque_"):
-			return str(nearest.name) if GameState.current_station == "license_rack" else "license_rack"
-		if nearest.name == &"LicenseRack" or nearest.name == &"RightShelf":
-			return "" if GameState.current_station == "license_rack" else "license_rack"
-		if nearest.name.begins_with("ShopSlot_") and GameState.current_station == "vault_shop":
-			var index: int = str(nearest.name).get_slice("_", 1).to_int()
-			if index < GameState.vault_shop_slots.size():
-				return "%s_%s" % [nearest.name, GameState.vault_shop_slots[index]]
-		if nearest.name.begins_with("VaultDoor"):
-			return "vault_shop" if GameState.current_station != "vault_shop" else ""
-		if nearest == _machine:
-			return "machine"
-		if nearest == _table:
-			return "table"
-		if nearest == _tray:
-			return "cashout"
-		if nearest == _room and GameState.current_station == "license_rack":
-			return "_exit_license_rack"
-		nearest = nearest.get_parent()
-	return ""
+	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+		eye,
+		eye + direction * NAV_PICK_RAY_LENGTH,
+		NAV_PICK_COLLISION_LAYER
+	)
+	query.collide_with_bodies = true
+	query.collide_with_areas = false
+	var hit: Dictionary = world.direct_space_state.intersect_ray(query)
+	if hit.is_empty():
+		return "_exit_license_rack" if GameState.current_station == "license_rack" else ""
+	var hit_node: Node = hit.get("collider") as Node
+	if hit_node == null:
+		return ""
+	var nav_target: String = str(hit_node.get_meta("nav_target", ""))
+	if nav_target.is_empty():
+		return ""
+	if nav_target.begins_with("LicensePlaque_"):
+		return nav_target if GameState.current_station == "license_rack" else "license_rack"
+	if nav_target == "license_rack":
+		return "" if GameState.current_station == "license_rack" else "license_rack"
+	if nav_target.begins_with("ShopSlot_"):
+		if GameState.current_station == "vault_shop":
+			var index: int = int(hit_node.get_meta("slot_index", -1))
+			if index >= 0 and index < GameState.vault_shop_slots.size():
+				return "%s_%s" % [nav_target, GameState.vault_shop_slots[index]]
+			return ""
+		return "cashout"
+	if nav_target == "vault_shop":
+		return "vault_shop" if GameState.current_station != "vault_shop" else ""
+	return nav_target
 
 
 func _is_navigable_entity_target(target: String) -> bool:

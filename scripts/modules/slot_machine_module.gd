@@ -35,6 +35,7 @@ const CRIMSON_NEON: Color = Color("#ff2e63")
 const AMBER_NEON: Color = Color("#ff9f1c")
 const WARM_BULB: Color = Color("#ffe5ad")
 const MINT_VFD: Color = Color("#54e8b8")
+const VFD_STATUS_HEIGHT: float = 0.0235
 const GOLD_BRIGHT: Color = Color("#f2cc55")
 const GREEN_LED: Color = Color("#3dff9c")
 const TEXT_WHITE: Color = Color("#f2efe6")
@@ -126,6 +127,10 @@ var _cabinet_fx_time: float = 0.0
 var _marquee_phase_mats: Array[StandardMaterial3D] = []
 var _marquee_chase_time: float = 0.0
 var _tito_flash_time: float = 0.0
+var _tito_slot_rim: MeshInstance3D
+var _tito_cashout_label: Label3D
+var _pending_auto_credit_amount: int = 0
+var _credit_pulse_tween: Tween
 
 ## VFD 数码仪表、动态微型 VFD 副屏与交互控件引用
 var _vfd_credit_label: Label3D
@@ -141,6 +146,7 @@ var _bet_cycle_sub_label: Label3D
 var _bet_tier_pip_mats: Array[StandardMaterial3D] = []
 var _bet_cycle_btn_cap: MeshInstance3D
 var _bet_max_btn_cap: MeshInstance3D
+var _bet_max_main_label: Label3D
 var _auto_btn_cap: MeshInstance3D
 var _auto_btn_sub_label: Label3D
 var _spin_btn_cap: MeshInstance3D
@@ -362,8 +368,10 @@ func advance_build_step() -> bool:
 				_signals_connected = true
 				EventBus.money_changed.connect(_on_money_changed)
 				EventBus.machine_credit_changed.connect(_on_machine_credit_changed)
+				EventBus.slot_tito_auto_credited.connect(_on_slot_tito_auto_credited)
 				EventBus.station_changed.connect(_on_station_changed)
 				EventBus.upgrade_state_changed.connect(_on_upgrade_state_changed)
+				EventBus.stage_progressed.connect(_on_stage_progressed)
 				EventBus.game_reset.connect(_on_game_reset)
 			_at_machine = GameState.current_station == "machine"
 			_build_complete = true
@@ -388,6 +396,7 @@ func _exit_tree() -> void:
 	_free_bakers()
 	_clear_tito_slips()
 	_kill_countup_tween()
+	_kill_credit_pulse_tween()
 	_reset_camera_fov(0.0)
 	if _hovered_cap != null or _lever_hovered:
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
@@ -402,6 +411,7 @@ func _on_mode_activated() -> void:
 		finish_build_now()
 	_at_machine = GameState.current_station == "machine"
 	_sync_upgrades()
+	_refresh_bet_unlock_visuals()
 	_refresh_displays()
 	_sync_slot_state()
 
@@ -433,6 +443,14 @@ func get_engine() -> SlotMachineEngine:
 
 func get_selected_bet() -> int:
 	return _selected_bet
+
+
+func get_max_unlocked_bet() -> int:
+	return _get_max_unlocked_bet()
+
+
+func get_max_bet_button_text() -> String:
+	return _bet_max_main_label.text if _bet_max_main_label != null else ""
 
 
 func is_spinning() -> bool:
@@ -550,6 +568,33 @@ func arm_heat_anneal() -> bool:
 	return _activate_heat_anneal()
 
 
+## 主动 TITO CASHOUT（退票结算）：将机台全部可用额度退回现金，并播放实体 TITO 打印与吐票动画。
+func cash_out_tito_credit() -> int:
+	if _is_spinning or GameState.is_slot_spinning or GameState.is_dispensing:
+		return 0
+	if _auto_spin:
+		_auto_spin = false
+		_refresh_auto_button_visual()
+	var amount: int = GameState.cash_out_slot_credit()
+	if amount <= 0:
+		EventBus.sfx_requested.emit("button_click", 0.84)
+		_set_status("NO CREDIT TO CASHOUT")
+		EventBus.toast_requested.emit("当前机台无可用额度可退票", "normal")
+		_refresh_displays()
+		_sync_slot_state()
+		return 0
+	_big_win_pause = false
+	_tito_flash_time = 1.4
+	_spawn_tito_eject_animation(amount, amount >= 100)
+	EventBus.sfx_requested.emit("tito_print", randf_range(0.97, 1.04))
+	EventBus.sfx_requested.emit("cash_register", randf_range(0.98, 1.04))
+	_set_status("TITO CASHOUT +$%d" % amount)
+	EventBus.toast_requested.emit("TITO 退票结算 $%d，已退回现金" % amount, "win")
+	_refresh_displays()
+	_sync_slot_state()
+	return amount
+
+
 ## 无头单元测试与同步调用入口：立即扣注、抽样、结算黑市与 TITO 凭条并锁定三轴角度。
 func _begin_spin() -> SlotSpinResult:
 	if _is_spinning or GameState.is_slot_spinning:
@@ -563,8 +608,8 @@ func _begin_spin() -> SlotSpinResult:
 		_auto_spin = false
 		_refresh_auto_button_visual()
 		var low_credit: bool = GameState.machine_credit < _selected_bet
-		_set_status("LOW CREDIT" if low_credit else "LOW CASH • ANNEAL")
-		EventBus.toast_requested.emit("机台额度不足" if low_credit else "三选一加抽（退火）现金不足 $10，可再按取消", "normal")
+		_set_status("LOW CREDIT" if low_credit else "退火现金不足")
+		EventBus.toast_requested.emit("机台额度不足" if low_credit else "退火需要 $%d 现金，再按可取消" % Catalog.SLOT_HEAT_ANNEAL_COST, "normal")
 		return null
 	_heat_anneal_armed = false
 	_fast_spin = _fast and GameState.has_upgrade(Catalog.ID_SLOT_TURBO_MOTOR)
@@ -586,6 +631,7 @@ func spin_immediate() -> SlotSpinResult:
 
 	_apply_reel_angles_immediate(result.stop_indices)
 	_active_result = result
+	_pending_auto_credit_amount = 0
 	_countup_active = false
 	_countup_target = result.total_payout
 	_countup_displayed = result.total_payout
@@ -595,16 +641,29 @@ func spin_immediate() -> SlotSpinResult:
 	_device_result(result)
 	_highlight_winning_lines(result)
 	if result.total_payout > 0:
-		_tito_flash_time = 1.4
-		_spawn_tito_eject_animation(result.total_payout, result.is_big_win())
-		if result.is_jackpot or result.total_payout >= 250:
-			EventBus.room_celebration_requested.emit("jackpot")
-			_trigger_hopper_big_win_fx()
-		elif result.is_big_win():
-			EventBus.room_celebration_requested.emit("big_win")
-			_trigger_hopper_big_win_fx()
-		else:
+		if _has_multiplier_boost(result):
+			EventBus.sfx_requested.emit("multiplier_pop", randf_range(0.98, 1.08))
+		if result.total_payout < GameState.SLOT_TITO_PHYSICAL_THRESHOLD:
+			_big_win_pause = false
+			_set_status("CREDITED +$%d" % result.total_payout)
+			EventBus.sfx_requested.emit("tray_win_small", randf_range(1.06, 1.14))
 			EventBus.room_celebration_requested.emit("win")
+		else:
+			_tito_flash_time = 1.4
+			_spawn_tito_eject_animation(result.total_payout, result.is_big_win())
+			EventBus.sfx_requested.emit("tito_print", randf_range(0.97, 1.04))
+			if result.is_jackpot or result.total_payout >= 250:
+				EventBus.room_celebration_requested.emit("jackpot")
+				_trigger_hopper_big_win_fx()
+			elif result.is_big_win():
+				EventBus.room_celebration_requested.emit("big_win")
+				_trigger_hopper_big_win_fx()
+			else:
+				EventBus.room_celebration_requested.emit("win")
+			if result.is_big_win():
+				_set_status("★ BIG WIN +$%d • TITO" % result.total_payout)
+			else:
+				_set_status("WIN +$%d (%dL) • TITO" % [result.total_payout, result.winning_lines.size()])
 	_refresh_displays()
 	_sync_slot_state()
 	return result
@@ -892,6 +951,7 @@ func _start_spin() -> void:
 		return
 	if _countup_active:
 		_finish_win_countup()
+	_pending_auto_credit_amount = 0
 	_countup_target = 0
 	_countup_displayed = 0
 	if DisplayServer.get_name() == "headless":
@@ -1207,6 +1267,12 @@ func _spin_has_wild_win(result: SlotSpinResult) -> bool:
 	return false
 
 
+func _has_multiplier_boost(result: SlotSpinResult) -> bool:
+	if result == null or result.total_payout <= 0:
+		return false
+	return _spin_has_wild_win(result) or result.is_turbo_overclock or result.payout_multiplier > 1
+
+
 func _device_result(result: SlotSpinResult) -> void:
 	var tags: PackedStringArray = []
 	if result.used_magnetic_brake:
@@ -1247,28 +1313,39 @@ func _finalize_spin() -> void:
 		_device_result(result)
 		_highlight_winning_lines(result)
 		if result.total_payout > 0:
-			_tito_flash_time = 1.4
-			_spawn_tito_eject_animation(result.total_payout, result.is_big_win())
-			EventBus.sfx_requested.emit("tito_print", randf_range(0.97, 1.04))
-			if result.is_jackpot or result.total_payout >= 250:
-				EventBus.room_celebration_requested.emit("jackpot")
-				_trigger_hopper_big_win_fx()
-			elif result.is_big_win():
-				EventBus.room_celebration_requested.emit("big_win")
-				_trigger_hopper_big_win_fx()
-			else:
+			if _has_multiplier_boost(result):
+				EventBus.sfx_requested.emit("multiplier_pop", randf_range(0.98, 1.08))
+			if result.total_payout < GameState.SLOT_TITO_PHYSICAL_THRESHOLD:
+				_big_win_pause = false
+				_pending_auto_credit_amount = result.total_payout
 				EventBus.room_celebration_requested.emit("win")
-			if result.is_big_win():
-				_big_win_pause = _auto_spin
-				_set_status("★ BIG WIN +$%d • TITO" % result.total_payout)
-				EventBus.toast_requested.emit(
-					"★ %s +$%d！TITO 条码凭条已送往 [3] 右侧兑奖台" % [result.get_display_title(), result.total_payout],
-					"jackpot"
-				)
+				_set_status("WIN +$%d (%dL) • AUTO-CREDIT" % [result.total_payout, result.winning_lines.size()])
+				start_win_countup(result.total_payout, false, false)
 			else:
-				_set_status("WIN +$%d (%dL) • TITO" % [result.total_payout, result.winning_lines.size()])
-			start_win_countup(result.total_payout, result.is_big_win(), result.is_jackpot)
+				_pending_auto_credit_amount = 0
+				_tito_flash_time = 1.4
+				_spawn_tito_eject_animation(result.total_payout, result.is_big_win())
+				EventBus.sfx_requested.emit("tito_print", randf_range(0.97, 1.04))
+				if result.is_jackpot or result.total_payout >= 250:
+					EventBus.room_celebration_requested.emit("jackpot")
+					_trigger_hopper_big_win_fx()
+				elif result.is_big_win():
+					EventBus.room_celebration_requested.emit("big_win")
+					_trigger_hopper_big_win_fx()
+				else:
+					EventBus.room_celebration_requested.emit("win")
+				if result.is_big_win():
+					_big_win_pause = _auto_spin
+					_set_status("★ BIG WIN +$%d • TITO" % result.total_payout)
+					EventBus.toast_requested.emit(
+						"★ %s +$%d！TITO 条码凭条已送往 [3] 右侧兑奖台" % [result.get_display_title(), result.total_payout],
+						"jackpot"
+					)
+				else:
+					_set_status("WIN +$%d (%dL) • TITO" % [result.total_payout, result.winning_lines.size()])
+				start_win_countup(result.total_payout, result.is_big_win(), result.is_jackpot)
 		else:
+			_pending_auto_credit_amount = 0
 			var pts: int = SlotMachineConfig.get_pity_points_for_bet(result.bet_amount)
 			_set_status("NO WIN • PITY +%d" % pts)
 
@@ -1439,10 +1516,11 @@ func _init_materials() -> void:
 	_font = SystemFont.new()
 	_font.font_names = PackedStringArray(["Bahnschrift", "Segoe UI", "Arial", "DejaVu Sans", "Microsoft YaHei"])
 	_font.font_weight = 800
+	_font.generate_mipmaps = true
 	_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
 
 	_btn_font = SystemFont.new()
-	_btn_font.font_names = PackedStringArray(["Segoe UI", "Arial", "DejaVu Sans", "Microsoft YaHei"])
+	_btn_font.font_names = PackedStringArray(["Segoe UI", "Arial", "DejaVu Sans", "Microsoft YaHei", "Noto Sans CJK SC"])
 	_btn_font.font_weight = 900
 	_btn_font.multichannel_signed_distance_field = true
 	_btn_font.msdf_pixel_range = 24
@@ -1451,8 +1529,9 @@ func _init_materials() -> void:
 	_btn_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
 
 	_mono_font = SystemFont.new()
-	_mono_font.font_names = PackedStringArray(["Consolas", "Bahnschrift", "Segoe UI", "Arial"])
-	_mono_font.font_weight = 800
+	_mono_font.font_names = PackedStringArray(["Consolas", "Bahnschrift", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI"])
+	_mono_font.font_weight = 900
+	_mono_font.generate_mipmaps = true
 	_mono_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
 
 	# 深蓝 + 拉丝金色复古赌场 6 级材质分层：
@@ -1995,15 +2074,35 @@ func _build_reel_window_overlays() -> void:
 
 
 func _build_mid_waist_instrument_belt() -> void:
-	# --- A) 左侧 TITO 凭条打印机（x = -0.445） ---
+	# --- A) 左侧 TITO 凭条打印机（x = -0.445，点击可主动退票结算全部机台额度） ---
 	var tx: float = -0.445
 	_label(self, Vector3(tx - 0.014, BELT_CENTER_Y + 0.054, 0.464), "TITO", 0.024, GOLD_BRIGHT)
 	var tito_led: MeshInstance3D = _mesh(self, Vector3(tx + 0.076, BELT_CENTER_Y + 0.054, 0.464), _geo.dome(0.0040, 0.0038, 10, 4), _tito_led_mat)
 	tito_led.rotation.x = PI * 0.5
-	_mesh(_static_decor_root, Vector3(tx, BELT_CENTER_Y + 0.002, 0.463),
-			_geo.rounded_bezel_frame(Vector2(0.162, 0.020), Vector2(0.148, 0.009), 0.007, 0.005, 0.0025, 0.0012, 5),
-			_amber_lit)
-	_label(self, Vector3(tx, BELT_CENTER_Y - 0.058, 0.462), ">> CASHOUT", 0.0195, GOLD_BRIGHT)
+	var tito_rim_mat: StandardMaterial3D = _make_lit(AMBER_NEON, 1.15)
+	tito_rim_mat.roughness = 0.16
+	_tito_slot_rim = _mesh(
+		self,
+		Vector3(tx, BELT_CENTER_Y + 0.002, 0.463),
+		_geo.rounded_bezel_frame(Vector2(0.162, 0.020), Vector2(0.148, 0.009), 0.007, 0.005, 0.0025, 0.0012, 5),
+		tito_rim_mat
+	)
+	_tito_slot_rim.name = "TitoSlotRim"
+	_cap_base_albedo[_tito_slot_rim] = AMBER_NEON
+	_cap_base_emission[_tito_slot_rim] = AMBER_NEON
+	_cap_base_glow[_tito_slot_rim] = 1.15
+	_cap_hover_glow[_tito_slot_rim] = 1.85
+	_tito_cashout_label = _label(self, Vector3(tx, BELT_CENTER_Y - 0.058, 0.462), ">> CASHOUT", 0.0195, GOLD_BRIGHT)
+	_cap_caption_labels[_tito_slot_rim] = [[_tito_cashout_label, GOLD_BRIGHT]]
+	_attach_pickable_area(
+		self,
+		"TitoSlotArea",
+		Vector3(tx, BELT_CENTER_Y - 0.004, 0.468),
+		Vector3(0.185, 0.145, 0.026),
+		_tito_slot_rim,
+		_on_tito_slot_clicked,
+		false
+	)
 
 	# --- B) 中央独立镀铬+黄铜框 VFD 数码仪表窗（x = -0.088，对齐兑奖台扫描线荧光底纹 + 玻璃斜反光 + WIN 栏高亮） ---
 	var vx: float = -0.088
@@ -2022,13 +2121,13 @@ func _build_mid_waist_instrument_belt() -> void:
 	vfd_win_bg.name = "VfdWinHighlightBg"
 	vfd_win_bg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	_mono_label(self, Vector3(vx - 0.140, BELT_CENTER_Y + 0.049, 0.4518), "CREDIT", 0.0185, MINT_VFD)
+	_mono_label(self, Vector3(vx - 0.140, BELT_CENTER_Y + 0.049, 0.4518), "CREDIT", 0.024, MINT_VFD)
 	_vfd_credit_label = _mono_label(self, Vector3(vx - 0.140, BELT_CENTER_Y + 0.012, 0.4518), "$0", 0.039, MINT_VFD)
-	_mono_label(self, Vector3(vx + 0.002, BELT_CENTER_Y + 0.049, 0.4518), "BET", 0.0185, GOLD_BRIGHT)
+	_mono_label(self, Vector3(vx + 0.002, BELT_CENTER_Y + 0.049, 0.4518), "BET", 0.024, GOLD_BRIGHT)
 	_vfd_bet_label = _mono_label(self, Vector3(vx + 0.002, BELT_CENTER_Y + 0.012, 0.4518), "$5", 0.039, GOLD_BRIGHT)
-	_mono_label(self, Vector3(vx + 0.142, BELT_CENTER_Y + 0.049, 0.4518), "WIN", 0.0185, TEXT_WIN)
+	_mono_label(self, Vector3(vx + 0.142, BELT_CENTER_Y + 0.049, 0.4518), "WIN", 0.024, TEXT_WIN)
 	_vfd_win_label = _mono_label(self, Vector3(vx + 0.142, BELT_CENTER_Y + 0.012, 0.4518), "$0", 0.039, TEXT_WIN)
-	_status_label = _label(self, Vector3(vx, BELT_CENTER_Y - 0.048, 0.4518), "READY • PULL OR [SPACE]", 0.0205, TEXT_WHITE)
+	_status_label = _label(self, Vector3(vx, BELT_CENTER_Y - 0.048, 0.4518), "READY • PULL OR [SPACE]", VFD_STATUS_HEIGHT, TEXT_WHITE)
 
 	var vfd_glass: MeshInstance3D = _mesh(self, Vector3(vx, BELT_CENTER_Y, 0.4545), _geo.quad(Vector2(0.416, 0.142)), _vfd_glass_sheen)
 	vfd_glass.name = "VfdGlassReflection"
@@ -2117,7 +2216,7 @@ func _build_mid_waist_instrument_belt() -> void:
 	)
 	trail_chev.rotation.x = 0.25
 
-	# 舒展 2×2 投钞面额键（$10 / $20 / $50 / $100+15，行距 0.039m 保证上下金属护圈零重叠且边缘清晰）
+	# 舒展 2×2 投钞面额键（$10 / $20 / $50 / $100，行距 0.039m）
 	_add_front_button(
 		self, "Bill_10", Vector3(bx - 0.087, BELT_CENTER_Y - 0.024, 0.459),
 		Vector2(0.150, 0.028), "$10", 0.024, _insert_bill.bind(10),
@@ -2134,7 +2233,7 @@ func _build_mid_waist_instrument_belt() -> void:
 		Color("#0c574b"), Color("#1ca38d"), false
 	)
 
-	# $100 槽位：未解锁大面额模块时显示工业盲板，解锁后切为金色 $100+15 按钮
+	# 大面额模块解锁后显示百元投钞键及实际赠送额度。
 	_high_bill_blank_plate = Node3D.new()
 	_high_bill_blank_plate.name = "HighBillBlankPlate"
 	add_child(_high_bill_blank_plate)
@@ -2148,7 +2247,7 @@ func _build_mid_waist_instrument_belt() -> void:
 	add_child(_high_bill_btn_group)
 	_add_front_button(
 		_high_bill_btn_group, "Bill_100", Vector3(bx + 0.087, BELT_CENTER_Y - 0.063, 0.459),
-		Vector2(0.150, 0.028), "$100+15", 0.0205, _insert_bill.bind(100),
+		Vector2(0.150, 0.028), "$100+%d" % Catalog.HIGH_BILL_BONUS_CREDIT, 0.023, _insert_bill.bind(100),
 		Color("#854c08"), Color("#e89f20"), true
 	)
 
@@ -2169,8 +2268,8 @@ func _build_control_deck_buttons() -> void:
 	mini_bg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_mini_vfd_accent_mat = _make_lit(MINT_VFD, 1.15)
 	_box(_deck_root, Vector3(-0.072, 0.031, 0.0076), Vector3(0.066, 0.0024, 0.002), _mini_vfd_accent_mat, 0.0004)
-	_mini_vfd_top_label = _mono_label(_deck_root, Vector3(-0.072, 0.013, 0.0086), "5 LINES", 0.0168, MINT_VFD)
-	_mini_vfd_bot_label = _mono_label(_deck_root, Vector3(-0.072, -0.012, 0.0086), "2X WILD", 0.0145, GOLD_BRIGHT)
+	_mini_vfd_top_label = _mono_label(_deck_root, Vector3(-0.072, 0.014, 0.0086), "5 线", 0.026, MINT_VFD)
+	_mini_vfd_bot_label = _mono_label(_deck_root, Vector3(-0.072, -0.014, 0.0086), "W×2", 0.026, GOLD_BRIGHT)
 	var mini_glass: MeshInstance3D = _mesh(_deck_root, Vector3(-0.072, 0.002, 0.0108), _geo.quad(Vector2(0.076, 0.066)), _vfd_glass_sheen)
 	mini_glass.name = "MiniVfdGlass"
 	mini_glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -2195,20 +2294,24 @@ func _build_control_deck_buttons() -> void:
 	_bet_cycle_sub_label = _bet_cycle_btn_cap.get_node_or_null("SubCaption") as Label3D
 
 	_bet_tier_pip_mats.clear()
-	var pip_xs: Array[float] = [-0.474, -0.432, -0.390]
-	for ti: int in range(SlotMachineConfig.BET_TIERS.size()):
-		_box(_deck_root, Vector3(pip_xs[ti], 0.050, 0.0085), Vector3(0.032, 0.011, 0.007), _chrome_mat, 0.0018)
+	var tier_count: int = SlotMachineConfig.BET_TIERS.size()
+	var pip_span: float = 0.136
+	var pip_step: float = pip_span / float(maxi(1, tier_count - 1)) if tier_count > 1 else 0.0
+	var pip_start_x: float = -0.432 - pip_span * 0.5
+	for ti: int in range(tier_count):
+		var px: float = pip_start_x + pip_step * float(ti)
+		_box(_deck_root, Vector3(px, 0.050, 0.0085), Vector3(0.026, 0.011, 0.007), _chrome_mat, 0.0018)
 		var pmat: StandardMaterial3D = _make_lit(GOLD_BRIGHT, 0.25)
 		_bet_tier_pip_mats.append(pmat)
-		_box(_deck_root, Vector3(pip_xs[ti], 0.050, 0.0125), Vector3(0.024, 0.0065, 0.003), pmat, 0.0008)
+		_box(_deck_root, Vector3(px, 0.050, 0.0125), Vector3(0.020, 0.0065, 0.003), pmat, 0.0008)
 
-	# 左下注区 2) MAX $25 顶注一键转（配 5 LINES 副标）
+	# 左下注区 2) MAX 顶注一键转（上限随阶段解锁动态显示 MAX $25 / MAX $50 / MAX $100）
 	_bet_max_btn_cap = _add_deck_button(
 		_deck_root,
 		"BetMaxBtn",
 		Vector2(-0.228, -0.002),
 		Vector2(0.164, 0.080),
-		"MAX $25",
+		"MAX $%d" % _get_max_unlocked_bet(),
 		"5 LINES",
 		0.0305,
 		_on_bet_max_pressed,
@@ -2217,6 +2320,7 @@ func _build_control_deck_buttons() -> void:
 		true,
 		false
 	)
+	_bet_max_main_label = _bet_max_btn_cap.get_node_or_null("MainCaption") as Label3D
 
 	# 右运行区 3) AUTO 自动连转（激活时切换翡翠绿发光 + ● ON 指示）
 	_auto_btn_cap = _add_deck_button(
@@ -2274,6 +2378,7 @@ func _build_belly_glass_and_hopper_fx() -> void:
 	_hopper_light.position = Vector3(0.0, 0.305, 0.515)
 	_hopper_light.light_color = Color("#ffcf56")
 	_hopper_light.light_energy = 0.0
+	_hopper_light.visible = false
 	_hopper_light.omni_range = 0.85
 	_hopper_light.shadow_enabled = false
 	add_child(_hopper_light)
@@ -2432,7 +2537,8 @@ func _build_upgrade_attachments_part1() -> void:
 	_box(_heat_sensor_root, Vector3(0.145, 0.132, -0.016), Vector3(0.056, 0.155, 0.074), _steel_mat, 0.005)
 	_box(_heat_sensor_root, Vector3(0.168, 0.132, -0.016), Vector3(0.014, 0.185, 0.092), _brass_mat, 0.003)
 	_heat_sensor_label = _mono_label(_heat_sensor_root, Vector3(0.0, 0.212, 0.079), "COLD 0", 0.027, TEXT_WHITE)
-	_heat_caption = _attachment_button(_heat_sensor_root, "HeatAnnealBtn", Vector3(0.0, 0.067, 0.072), "ANNEAL $10", _activate_heat_anneal, 0.182)
+	_heat_caption = _attachment_button(_heat_sensor_root, "HeatAnnealBtn", Vector3(0.0, 0.067, 0.072), _anneal_caption(), _activate_heat_anneal, 0.194)
+	_fit_heat_caption()
 	_heat_anneal_btn_cap = _heat_caption.get_parent() as MeshInstance3D
 
 
@@ -2607,16 +2713,29 @@ func _toggle_oil() -> void:
 	EventBus.toast_requested.emit("已开阀，符合条件时自动用 1 次油，免费补转第三轴" if _oil_auto else "已关阀，保留润滑油", "normal")
 
 
+func _anneal_caption() -> String:
+	return "取消退火" if _heat_anneal_armed else "退火 $%d" % Catalog.SLOT_HEAT_ANNEAL_COST
+
+
+func _fit_heat_caption() -> void:
+	if _heat_caption == null or _btn_font == null:
+		return
+	var size_px: int = _heat_caption.font_size
+	var width_px: float = _btn_font.get_string_size(_heat_caption.text, HORIZONTAL_ALIGNMENT_LEFT, -1, size_px).x
+	_heat_caption.pixel_size = minf(0.034 / float(size_px), 0.172 / maxf(width_px, 1.0))
+
+
 func _refresh_devices() -> void:
 	if _speed_caption == null:
 		return
 	_speed_caption.text = "FAST" if _fast else "1:1"
 	if _turbo_toggle_pivot != null and DisplayServer.get_name() == "headless":
 		_turbo_toggle_pivot.rotation.z = -0.45 if _fast else 0.45
-	_heat_caption.text = "CANCEL" if _heat_anneal_armed else "ANNEAL $10"
+	_heat_caption.text = _anneal_caption()
+	_fit_heat_caption()
 	var streak: int = GameState.loss_streak
 	if _heat_anneal_armed:
-		_heat_sensor_label.text = "BEST OF 3"
+		_heat_sensor_label.text = "三选一加抽"
 		_heat_sensor_label.modulate = Color("#ff8ea1")
 	elif streak >= 5:
 		_heat_sensor_label.text = "HOT %d" % streak
@@ -2686,6 +2805,12 @@ func _feed_note(amount: int) -> void:
 	slide.tween_callback(_clear_note)
 
 
+func _on_tito_slot_clicked() -> void:
+	if not is_mode_active or not _at_machine or _is_spinning:
+		return
+	cash_out_tito_credit()
+
+
 func _insert_bill(amount: int) -> void:
 	if not is_mode_active or not _at_machine or _is_spinning or _feeding_note != null:
 		return
@@ -2704,34 +2829,72 @@ func _insert_bill(amount: int) -> void:
 		EventBus.toast_requested.emit("手头现金不足 $%d" % amount, "normal")
 
 
-func _cycle_bet() -> void:
-	if _is_spinning:
-		return
-	var idx: int = SlotMachineConfig.BET_TIERS.find(_selected_bet)
-	var next_idx: int = (idx + 1) % SlotMachineConfig.BET_TIERS.size()
-	_select_bet(SlotMachineConfig.BET_TIERS[next_idx], true)
+func _get_unlocked_bet_tiers() -> Array[int]:
+	return GameState.get_unlocked_slot_bet_tiers()
 
 
-func _select_bet(bet_amount: int, play_sfx: bool) -> void:
-	if _is_spinning or not SlotMachineConfig.is_valid_bet(bet_amount):
-		return
-	_selected_bet = bet_amount
-	var tier_idx: int = SlotMachineConfig.BET_TIERS.find(bet_amount)
-	if play_sfx:
-		EventBus.sfx_requested.emit("slot_button_heavy", 0.96 + float(tier_idx) * 0.08)
+func _get_max_unlocked_bet() -> int:
+	var tiers: Array[int] = _get_unlocked_bet_tiers()
+	return tiers[tiers.size() - 1]
 
+
+func _refresh_bet_unlock_visuals() -> void:
+	var max_unlocked: int = _get_max_unlocked_bet()
+	if _selected_bet > max_unlocked or not GameState.is_slot_bet_unlocked(_selected_bet):
+		_selected_bet = mini(_selected_bet, max_unlocked)
+		if not GameState.is_slot_bet_unlocked(_selected_bet):
+			_selected_bet = SlotMachineConfig.DEFAULT_BET
 	if _bet_cycle_main_label != null:
 		_bet_cycle_main_label.text = "BET $%d" % _selected_bet
 	if _bet_cycle_sub_label != null:
 		_bet_cycle_sub_label.text = "$%d / LINE" % SlotMachineConfig.get_line_bet(_selected_bet)
+	if _bet_max_main_label != null:
+		_bet_max_main_label.text = "MAX $%d" % max_unlocked
 
+	var selected_idx: int = SlotMachineConfig.BET_TIERS.find(_selected_bet)
 	for i: int in range(_bet_tier_pip_mats.size()):
-		var active: bool = i == tier_idx
+		var tier_bet: int = SlotMachineConfig.BET_TIERS[i]
 		var pm: StandardMaterial3D = _bet_tier_pip_mats[i]
-		pm.albedo_color = GOLD_BRIGHT if active else Color("#34284a")
-		pm.emission = AMBER_NEON if active else Color("#5e468a")
-		pm.emission_energy_multiplier = 1.65 if active else 0.22
+		if i == selected_idx:
+			pm.albedo_color = GOLD_BRIGHT
+			pm.emission = AMBER_NEON
+			pm.emission_energy_multiplier = 1.65
+		elif tier_bet <= max_unlocked:
+			pm.albedo_color = Color("#34284a")
+			pm.emission = Color("#5e468a")
+			pm.emission_energy_multiplier = 0.22
+		else:
+			pm.albedo_color = Color("#161221")
+			pm.emission = Color("#1c1528")
+			pm.emission_energy_multiplier = 0.04
 
+
+func _on_stage_progressed(_new_stage: int, _unlock_summary: String) -> void:
+	if not _build_complete:
+		return
+	_refresh_bet_unlock_visuals()
+	_refresh_displays()
+	_sync_slot_state()
+
+
+func _cycle_bet() -> void:
+	if _is_spinning:
+		return
+	var tiers: Array[int] = _get_unlocked_bet_tiers()
+	var idx: int = tiers.find(_selected_bet)
+	var next_idx: int = (idx + 1) % tiers.size() if idx >= 0 else 0
+	_select_bet(tiers[next_idx], true)
+
+
+func _select_bet(bet_amount: int, play_sfx: bool) -> void:
+	if _is_spinning or not GameState.is_slot_bet_unlocked(bet_amount):
+		return
+	_selected_bet = bet_amount
+	var tier_idx: int = SlotMachineConfig.BET_TIERS.find(bet_amount)
+	if play_sfx:
+		EventBus.sfx_requested.emit("slot_button_heavy", 0.96 + float(tier_idx) * 0.06)
+
+	_refresh_bet_unlock_visuals()
 	_refresh_displays()
 	_sync_slot_state()
 
@@ -2739,7 +2902,7 @@ func _select_bet(bet_amount: int, play_sfx: bool) -> void:
 func _on_bet_max_pressed() -> void:
 	if _is_spinning:
 		return
-	_select_bet(SlotMachineConfig.BET_TIERS[SlotMachineConfig.BET_TIERS.size() - 1], true)
+	_select_bet(_get_max_unlocked_bet(), true)
 	if GameState.machine_credit >= _selected_bet:
 		_trigger_spin_from_button()
 
@@ -2759,11 +2922,14 @@ func _activate_heat_anneal() -> bool:
 	if _is_spinning or not GameState.has_upgrade(Catalog.ID_SLOT_HEAT_SENSOR):
 		return false
 	if not _heat_anneal_armed and GameState.cash < Catalog.SLOT_HEAT_ANNEAL_COST:
-		EventBus.toast_requested.emit("三选一加抽（退火）需要 $10 现金，机台额度不可代付", "normal")
+		EventBus.toast_requested.emit("三选一加抽（退火）需要 $%d 现金，机台额度不可代付" % Catalog.SLOT_HEAT_ANNEAL_COST, "normal")
 		return false
 	_heat_anneal_armed = not _heat_anneal_armed
-	_set_status("ANNEAL ARMED" if _heat_anneal_armed else "READY")
-	EventBus.toast_requested.emit("已开启三选一加抽（退火）：下转另付 $10 现金 3 组取最高，不保证中奖，再按取消" if _heat_anneal_armed else "已取消三选一加抽（退火），未扣费", "normal")
+	_set_status("退火已开启 • 下转三选一" if _heat_anneal_armed else "READY")
+	var hint: String = "已取消退火，未扣费"
+	if _heat_anneal_armed:
+		hint = "退火已开启，下转另付 $%d 现金，三组选最高奖，不保证中奖。再按可取消" % Catalog.SLOT_HEAT_ANNEAL_COST
+	EventBus.toast_requested.emit(hint, "normal")
 	_refresh_displays()
 	_sync_slot_state()
 	return true
@@ -2941,9 +3107,12 @@ func _refresh_displays() -> void:
 
 func _refresh_button_states() -> void:
 	var credit: int = GameState.machine_credit
-	var max_tier: int = SlotMachineConfig.BET_TIERS[SlotMachineConfig.BET_TIERS.size() - 1]
+	var max_tier: int = _get_max_unlocked_bet()
+	if _bet_max_main_label != null:
+		_bet_max_main_label.text = "MAX $%d" % max_tier
 	_apply_cap_visual_state(_bet_cycle_btn_cap, _is_spinning, _is_spinning)
 	_apply_cap_visual_state(_bet_max_btn_cap, _is_spinning, _is_spinning or credit < max_tier)
+	_apply_cap_visual_state(_tito_slot_rim, _is_spinning, _is_spinning or credit <= 0)
 
 	var can_slam_stop: bool = _is_spinning and _slam_stop_armed and not _slam_stop_triggered
 	if _spin_btn_main_label != null:
@@ -3026,6 +3195,9 @@ func _update_spin_ready_breath(delta: float) -> void:
 func _set_status(msg: String) -> void:
 	if _status_label != null:
 		_status_label.text = msg
+		var size_px: int = _status_label.font_size
+		var width_px: float = _font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, size_px).x
+		_status_label.pixel_size = minf(VFD_STATUS_HEIGHT / float(size_px), 0.396 / maxf(width_px, 1.0))
 
 
 func _sync_slot_state() -> void:
@@ -3252,7 +3424,10 @@ func _update_win_highlights(delta: float) -> void:
 				if _win_cycle_index < 0:
 					_apply_win_line_presentation(_winning_line_indices, false)
 					if _active_result != null:
-						_set_status("WIN +$%d (%dL) • TITO" % [_active_result.total_payout, _win_lines_data.size()])
+						if _active_result.total_payout < GameState.SLOT_TITO_PHYSICAL_THRESHOLD:
+							_set_status("CREDITED +$%d (%dL)" % [_active_result.total_payout, _win_lines_data.size()])
+						else:
+							_set_status("WIN +$%d (%dL) • TITO" % [_active_result.total_payout, _win_lines_data.size()])
 				else:
 					var wl: Dictionary = _win_lines_data[_win_cycle_index]
 					var l_idx: int = int(wl.get("line_index", 0))
@@ -3347,7 +3522,38 @@ func _finish_win_countup() -> void:
 		if final_val > 0:
 			_vfd_win_label.text = "$%d" % final_val
 		_vfd_win_label.scale = Vector3.ONE
+	if _pending_auto_credit_amount > 0:
+		var credited: int = _pending_auto_credit_amount
+		_pending_auto_credit_amount = 0
+		_set_status("CREDITED +$%d" % credited)
+		EventBus.sfx_requested.emit("tray_win_small", randf_range(1.06, 1.14))
+		_pulse_vfd_credit_label()
 	_refresh_button_states()
+
+
+func _kill_credit_pulse_tween() -> void:
+	if _credit_pulse_tween != null and _credit_pulse_tween.is_valid():
+		_credit_pulse_tween.kill()
+	_credit_pulse_tween = null
+
+
+func _pulse_vfd_credit_label() -> void:
+	if DisplayServer.get_name() == "headless" or _vfd_credit_label == null:
+		return
+	_kill_credit_pulse_tween()
+	_vfd_credit_label.scale = Vector3(1.18, 1.18, 1.0)
+	_vfd_credit_label.modulate = Color("#b8ffea")
+	_credit_pulse_tween = create_tween()
+	_credit_pulse_tween.tween_property(_vfd_credit_label, "scale", Vector3.ONE, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_credit_pulse_tween.parallel().tween_property(_vfd_credit_label, "modulate", MINT_VFD, 0.24).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+
+func _on_slot_tito_auto_credited(_amount: int, _new_credit: int) -> void:
+	if not _build_complete:
+		return
+	if mode_config != null and not is_mode_active:
+		return
+	_pulse_vfd_credit_label()
 
 
 func _kill_countup_tween() -> void:
@@ -3452,6 +3658,7 @@ func _on_game_reset() -> void:
 		if _reel_tweens[i] != null and _reel_tweens[i].is_valid():
 			_reel_tweens[i].kill()
 	_kill_countup_tween()
+	_kill_credit_pulse_tween()
 	_is_spinning = false
 	_auto_spin = false
 	_heat_anneal_armed = false
@@ -3462,6 +3669,7 @@ func _on_game_reset() -> void:
 	_countup_active = false
 	_countup_target = 0
 	_countup_displayed = 0
+	_pending_auto_credit_amount = 0
 	_reel_stopped_flags = [true, true, true]
 	_active_result = null
 	_selected_bet = SlotMachineConfig.DEFAULT_BET
@@ -3471,11 +3679,15 @@ func _on_game_reset() -> void:
 	_reset_camera_fov(0.0)
 	if _vfd_win_label != null:
 		_vfd_win_label.scale = Vector3.ONE
+	if _vfd_credit_label != null:
+		_vfd_credit_label.scale = Vector3.ONE
+		_vfd_credit_label.modulate = MINT_VFD
 	if _hopper_coin_particles != null:
 		_hopper_coin_particles.emitting = false
 		_hopper_coin_particles.visible = false
 	if _hopper_light != null:
 		_hopper_light.light_energy = 0.0
+		_hopper_light.visible = false
 	_apply_reel_angles_immediate([10, 9, 7])
 	_select_bet(_selected_bet, false)
 	_refresh_auto_button_visual()
@@ -3489,29 +3701,29 @@ func _refresh_mini_vfd() -> void:
 		return
 	var accent_col: Color = MINT_VFD
 	if _near_miss_active:
-		_mini_vfd_top_label.text = "HOLD!"
+		_mini_vfd_top_label.text = "HOLD"
 		_mini_vfd_top_label.modulate = GOLD_BRIGHT
-		_mini_vfd_bot_label.text = "REEL 3"
+		_mini_vfd_bot_label.text = "轴 3"
 		_mini_vfd_bot_label.modulate = CRIMSON_NEON
 		accent_col = GOLD_BRIGHT
 	elif _is_spinning:
 		_mini_vfd_top_label.text = "SPIN"
 		_mini_vfd_top_label.modulate = AMBER_NEON
-		_mini_vfd_bot_label.text = "5 LINES"
+		_mini_vfd_bot_label.text = "5 线"
 		_mini_vfd_bot_label.modulate = MINT_VFD
 		accent_col = AMBER_NEON
 	elif _active_result != null and _active_result.total_payout > 0:
 		var big_w: bool = _active_result.is_big_win()
-		_mini_vfd_top_label.text = "JACKPOT" if _active_result.is_jackpot else "WIN!"
+		_mini_vfd_top_label.text = "JP!" if _active_result.is_jackpot else "WIN!"
 		_mini_vfd_top_label.modulate = Color("#ffe378") if big_w else TEXT_WIN
-		_mini_vfd_bot_label.text = "%dL HIT" % maxi(1, _active_result.winning_lines.size())
+		_mini_vfd_bot_label.text = "中%d线" % maxi(1, _active_result.winning_lines.size())
 		_mini_vfd_bot_label.modulate = GOLD_BRIGHT if big_w else MINT_VFD
 		accent_col = GOLD_BRIGHT if big_w else TEXT_WIN
 	else:
 		var has_weighted: bool = GameState.has_upgrade(Catalog.ID_SLOT_WEIGHTED_LEVER)
-		_mini_vfd_top_label.text = "5 LINES"
+		_mini_vfd_top_label.text = "5 线"
 		_mini_vfd_top_label.modulate = MINT_VFD
-		_mini_vfd_bot_label.text = "3X WILD" if has_weighted else "2X WILD"
+		_mini_vfd_bot_label.text = "W×3" if has_weighted else "W×2"
 		_mini_vfd_bot_label.modulate = Color("#ffe56b") if has_weighted else GOLD_BRIGHT
 		accent_col = GOLD_BRIGHT if has_weighted else MINT_VFD
 	if _mini_vfd_accent_mat != null:
@@ -3532,7 +3744,8 @@ func _update_cabinet_lighting_matrix(delta: float) -> void:
 	var left_rail_e: float = 1.55
 	var right_rail_e: float = 1.48
 	var wash_e: float = 0.85
-	var hopper_light_e: float = 0.14
+	# 待机只亮灯带，中奖时才让点光源占用 Compatibility 的光源槽位。
+	var hopper_light_e: float = 0.0
 	var hopper_strip_e: float = 1.12
 
 	if _near_miss_active:
@@ -3595,6 +3808,7 @@ func _update_cabinet_lighting_matrix(delta: float) -> void:
 		_marquee_wash_mat.emission_energy_multiplier = wash_e
 	if _hopper_light != null:
 		_hopper_light.light_energy = hopper_light_e
+		_hopper_light.visible = _hopper_light.light_energy > 0.005
 	if _hopper_strip_mat != null:
 		_hopper_strip_mat.emission_energy_multiplier = hopper_strip_e
 
@@ -4273,8 +4487,8 @@ func _mono_label(parent: Node3D, pos: Vector3, caption: String, height: float, t
 	var lbl: Label3D = Label3D.new()
 	lbl.position = pos
 	lbl.font = _mono_font
-	lbl.font_size = 128
-	lbl.pixel_size = height / 128.0
+	lbl.font_size = 160
+	lbl.pixel_size = height / float(lbl.font_size)
 	lbl.modulate = tint
 	lbl.outline_size = 0
 	lbl.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC

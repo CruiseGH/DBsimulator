@@ -13,8 +13,9 @@ static func create_karrots() -> TicketThemeData:
 	theme.theme_id = "karrots"
 	theme.display_name = "蔬菜兄弟"
 	theme.price = 1
-	# 保持 $500/$500/$100/$25 奖金档位不变，增加 $25 中奖张数以提升中奖率（32/2000 = 1.60%，理论 RTP 95.00%）。
-	theme.total_tickets = 2000
+	# 保持 $500/$500/$100/$25 原版奖金档位与符号不变，按 3000 张（15 摞 × 200 张）母池优化 $25 中奖张数，
+	# 使理论 RTP 严格等于 95.00%（$2,850/$3,000），中奖率提升至 2.43%（73/3000）。
+	theme.total_tickets = 3000
 	theme.window_count = 1
 	theme.primary_color = Color("#f47b20")
 	theme.accent_color = Color("#6eae3e")
@@ -22,8 +23,8 @@ static func create_karrots() -> TicketThemeData:
 	theme.prize_tiers = [
 		_tier(500, 1, "pickle", true, "$500 酸黄瓜"),
 		_tier(500, 1, "onion", true, "$500 洋葱"),
-		_tier(100, 2, "tomato"),
-		_tier(25, 28, "garlic"),
+		_tier(100, 1, "tomato"),
+		_tier(25, 70, "garlic"),
 	]
 	return theme
 
@@ -33,7 +34,8 @@ static func create_brew_pub_joe() -> TicketThemeData:
 	theme.display_name = "啤酒屋乔"
 	theme.price = 1
 	# 保留原版 Brew Pub Joe（Form 071JL）$550/$450/$350/$250/$150/$100/$50/$25 全部 8 档奖金，
-	# 按 4000 张（20 摞 × 200 张）母池等比缩放并微调 $25 张数（43/4000 = 1.08%，理论 RTP 95.00%）。
+	# 按 4000 张（20 摞 × 200 张）母池优化低档 $25 张数，理论 RTP 严格等于 95.00%（$3,800/$4,000），
+	# 中奖率提升至 2.08%（83/4000）。
 	theme.total_tickets = 4000
 	theme.window_count = 5
 	theme.primary_color = Color("#e8a822")
@@ -53,10 +55,10 @@ static func create_brew_pub_joe() -> TicketThemeData:
 		_tier(450, 1, "multi_450", true, "$450 豪饮大奖"),
 		_tier(350, 1, "multi_350", true, "$350 畅饮大奖"),
 		_tier(250, 1, "multi_250", true, "$250 双倍畅饮"),
-		_tier(150, 4, "beer_mug", false, "$150 啤酒大杯"),
-		_tier(100, 8, "beer_barrel", false, "$100 橡木酒桶"),
-		_tier(50, 5, "bottle_cap", false, "$50 啤酒瓶盖"),
-		_tier(25, 22, "red_star", false, "$25 红星三连号"),
+		_tier(150, 1, "beer_mug", false, "$150 啤酒大杯"),
+		_tier(100, 1, "beer_barrel", false, "$100 橡木酒桶"),
+		_tier(50, 1, "bottle_cap", false, "$50 啤酒瓶盖"),
+		_tier(25, 76, "red_star", false, "$25 红星三连号"),
 	]
 	return theme
 
@@ -65,10 +67,10 @@ static func create_one_nation_one_flag() -> TicketThemeData:
 	theme.theme_id = "one_nation_one_flag"
 	theme.display_name = "一国一旗"
 	theme.price = 1
-	# 还原原版 One Nation, One Flag（Lancaster Bingo / Capital Game Mfg. Form 1T04，6600 CT LS）
-	# 6600 张（33 摞 × 200 张）单窗拉片规格与 $500/$200/$100/$20/$10 + Last Sale + Progressive 档位，
-	# 提高 $20/$10 中奖张数使理论 RTP 精准对齐 95.00%（306/6600 = 4.64%）。
-	theme.total_tickets = 6600
+	# 还原原版 One Nation, One Flag（Lancaster Bingo / Capital Game Mfg. Form 1T04）全部 7 档奖金与符号，
+	# 精简至 6000 张（30 摞 × 200 张）单窗拉片并最大化低档 $10/$20 命中率，
+	# 理论 RTP 严格等于 95.00%（$5,700/$6,000），中奖率提升至 7.00%（420/6000）。
+	theme.total_tickets = 6000
 	theme.window_count = 1
 	theme.primary_color = Color("#cc1a21")
 	theme.accent_color = Color("#163578")
@@ -82,13 +84,13 @@ static func create_one_nation_one_flag() -> TicketThemeData:
 		"stripe_10",
 	]
 	theme.prize_tiers = [
-		_tier(500, 3, "flag_500", true, "$500 星条头奖"),
+		_tier(500, 1, "flag_500", true, "$500 星条头奖"),
 		_tier(500, 1, "last_sale_500", true, "$500 压轴大奖"),
-		_tier(200, 2, "eagle_200", true, "$200 白头鹰奖"),
-		_tier(100, 2, "liberty_100", false, "$100 自由钟奖"),
+		_tier(200, 1, "eagle_200", true, "$200 白头鹰奖"),
+		_tier(100, 1, "liberty_100", false, "$100 自由钟奖"),
 		_tier(100, 1, "progressive_100", false, "$100 累积奖池"),
-		_tier(20, 60, "star_20", false, "$20 星徽奖"),
-		_tier(10, 237, "stripe_10", false, "$10 幸运奖"),
+		_tier(20, 15, "star_20", false, "$20 星徽奖"),
+		_tier(10, 400, "stripe_10", false, "$10 幸运奖"),
 	]
 	return theme
 

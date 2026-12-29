@@ -12,6 +12,7 @@ const Props = preload("res://scripts/scene/shop_prop_builder.gd")
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
 
 const STAMP_FX_DURATION: float = 0.62
+const PLAQUE_TEXT_WIDTH: float = 0.20
 
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
@@ -88,20 +89,34 @@ func _build_table_props() -> void:
 	# 2) 中央略倾斜精装黄铜框 3×3 五线赔率表立牌（迎向 TableMarker 俯角 -60° 清晰易读）
 	var stand: Node3D = Node3D.new()
 	stand.name = "PaytableStand"
-	stand.position = Vector3(0.04, 0.002, -0.02)
+	stand.position = Vector3(0.04, 0.002, 0.090)
 	add_child(stand)
 
-	_box(stand, Vector3(0.0, 0.006, 0.0), Vector3(0.36, 0.012, 0.36), _steel_mat, 0.004)
-	_box(stand, Vector3(0.0, 0.013, 0.0), Vector3(0.35, 0.004, 0.35), _brass_mat, 0.001)
+	_box(stand, Vector3(0.0, 0.006, 0.0), Vector3(0.36, 0.012, 0.300), _steel_mat, 0.004)
+	_box(stand, Vector3(0.0, 0.0135, 0.0), Vector3(0.35, 0.003, 0.290), _brass_mat, 0.001)
 
+	# 转轴在板面上，最低点还要计入整块背板厚度在 Y 轴上的投影。
+	var base_top: float = 0.015
+	var board_size: Vector3 = Vector3(0.325, 0.425, 0.010)
+	var tilt: float = deg_to_rad(72.0)
+	var drop: float = board_size.y * 0.5 * cos(tilt) + board_size.z * sin(tilt)
 	var board_pivot: Node3D = Node3D.new()
 	board_pivot.name = "PaytableBoard"
-	board_pivot.position = Vector3(0.0, 0.016, 0.0)
-	board_pivot.rotation.x = -deg_to_rad(72.0)
+	board_pivot.position.y = base_top + 0.005 + drop
+	board_pivot.rotation.x = -tilt
 	stand.add_child(board_pivot)
 
-	_box(board_pivot, Vector3(0.0, 0.0, -0.005), Vector3(0.325, 0.425, 0.010), _brass_mat, 0.004)
-	_box(board_pivot, Vector3(0.0, 0.0, 0.0005), Vector3(0.312, 0.412, 0.004), _ink_mat, 0.002)
+	# 水平支轴与底座、斜板背面相切。
+	var radius: float = ((board_pivot.position.y - base_top) * sin(tilt) - board_size.z) / (1.0 + sin(tilt))
+	var support: MeshInstance3D = MeshInstance3D.new()
+	support.mesh = _geo.cylinder(radius, 0.28)
+	support.material_override = _steel_mat
+	support.rotation.z = PI * 0.5
+	support.position.y = base_top + radius
+	stand.add_child(support)
+
+	_box(board_pivot, Vector3(0.0, 0.0, -board_size.z * 0.5), board_size, _brass_mat, 0.004)
+	_box(board_pivot, Vector3(0.0, 0.0, 0.00125), Vector3(0.312, 0.412, 0.0025), _ink_mat, 0.001)
 
 	var pay_mat: StandardMaterial3D = StandardMaterial3D.new()
 	pay_mat.albedo_texture = ReelPrint.create_paytable_fallback_texture()
@@ -129,14 +144,20 @@ func _build_table_props() -> void:
 
 	var header: Label3D = _make_label(stats_plaque, Vector3(0.0, 0.023, -0.088), "NEON 777 · 机台战绩", 0.022, Color("#f2d98c"))
 	header.rotation.x = -PI * 0.5
+	_fit_plaque_text(header, 0.022)
 	_stats_label = _make_label(stats_plaque, Vector3(0.0, 0.023, -0.010), "", 0.018, Color("#ede4f5"))
 	_stats_label.rotation.x = -PI * 0.5
-	_upgrade_summary_label = _make_label(stats_plaque, Vector3(0.0, 0.023, 0.075), "", 0.0155, Color("#6be8b8"))
+	_upgrade_summary_label = _make_label(stats_plaque, Vector3(0.0, 0.023, 0.075), "", 0.014, Color("#6be8b8"))
 	_upgrade_summary_label.rotation.x = -PI * 0.5
+	_upgrade_summary_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_upgrade_summary_label.width = PLAQUE_TEXT_WIDTH / _upgrade_summary_label.pixel_size
 
 	# 4) 顶部轻提示牌（引导按 [2] 回机台 / [3] 去兑奖台）
-	var guide: Label3D = _make_label(self, Vector3(0.02, 0.022, -0.225), "按 [2] 回到老虎机游玩 · 按 [3] 前往兑奖台兑换 TITO 凭条", 0.019, Color("#f2c882"))
+	var guide: Label3D = _make_label(self, Vector3(0.02, 0.022, -0.290), "按 [2] 回到老虎机游玩 · 按 [3] 前往兑奖台兑换 TITO 凭条", 0.020, Color("#f2c882"))
 	guide.rotation.x = -PI * 0.5
+	# 遮住桌垫边缘的金色缝线，避免与提示字重叠。
+	_box(self, Vector3(0.02, 0.008, -0.290), Vector3(0.58, 0.016, 0.042), _brass_mat, 0.003)
+	_box(self, Vector3(0.02, 0.018, -0.290), Vector3(0.57, 0.004, 0.036), _ink_mat, 0.001)
 
 	# 5) 狂热双倍印章实体摆件（持有充能时亮出，含红金充能呼吸与三拍重锤盖章高光）
 	var props: Props = Props.new()
@@ -190,6 +211,13 @@ func _finalize_paytable_bake(vp: SubViewport, material_id: int) -> void:
 	vp.queue_free()
 
 
+func _fit_plaque_text(label: Label3D, max_height: float) -> void:
+	var widest: float = 1.0
+	for line: String in label.text.split("\n"):
+		widest = maxf(widest, _font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, label.font_size).x)
+	label.pixel_size = minf(max_height / label.font_size, PLAQUE_TEXT_WIDTH / widest)
+
+
 func _refresh_stats() -> void:
 	var multiplier: int = 3 if GameState.has_upgrade(Catalog.ID_SLOT_WEIGHTED_LEVER) else 2
 	if multiplier != _wild_print:
@@ -207,6 +235,7 @@ func _refresh_stats() -> void:
 			GameState.slot_best_win,
 			GameState.slot_total_tito_issued,
 		]
+		_fit_plaque_text(_stats_label, 0.018)
 	if _upgrade_summary_label != null:
 		var active_mods: Array[String] = []
 		if GameState.has_upgrade(Catalog.ID_SLOT_TURBO_MOTOR):
@@ -220,11 +249,15 @@ func _refresh_stats() -> void:
 			active_mods.append("热机仪")
 		if GameState.slot_lucky_oil_charges > 0:
 			active_mods.append("油×%d" % GameState.slot_lucky_oil_charges)
-		_upgrade_summary_label.text = (
-			"已装改件: " + " · ".join(active_mods)
-			if not active_mods.is_empty()
-			else "右台保险柜 [B] 可购老虎机黑市改件"
-		)
+		if active_mods.is_empty():
+			_upgrade_summary_label.text = "右台保险柜 [B]\n可购老虎机黑市改件"
+		elif active_mods.size() > 2:
+			# 优先在改件之间换行，避免把磁刹和等级拆开。
+			_upgrade_summary_label.text = "已装改件: %s\n%s" % [
+				" · ".join(active_mods.slice(0, 2)), " · ".join(active_mods.slice(2))
+			]
+		else:
+			_upgrade_summary_label.text = "已装改件: " + " · ".join(active_mods)
 
 
 func _process(delta: float) -> void:

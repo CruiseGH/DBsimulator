@@ -129,6 +129,68 @@ func apply(material: StandardMaterial3D, kind: StringName, strength: float) -> v
 		material.albedo_color = Color.WHITE
 
 
+## 天空上半球的横向灯带只供金属和玻璃反射，随房间主题换色。
+func neon_reflections(left: Color, right: Color) -> ImageTexture:
+	var key: Array = [&"neon_reflections", left, right]
+	if _overlays.has(key):
+		return _overlays[key] as ImageTexture
+	var image: Image = Image.create(256, 128, false, Image.FORMAT_RGBA8)
+	image.fill(Color.TRANSPARENT)
+	for i: int in range(4):
+		var tint: Color = left if i % 2 == 0 else right
+		for dy: int in range(-6, 7):
+			var strength: float = 0.75 * exp(-0.44 * dy * dy) + 0.15 * exp(-0.09 * dy * dy)
+			image.fill_rect(Rect2i(64 * i + 4, 46 + dy, 56, 1), Color(tint, strength))
+	var tex: ImageTexture = _texture(image)
+	_overlays[key] = tex
+	return tex
+
+
+func card_fibers() -> ImageTexture:
+	const KEY: StringName = &"card_fibers"
+	if _overlays.has(KEY):
+		return _overlays[KEY] as ImageTexture
+	var image: Image = Image.create(96, 128, false, Image.FORMAT_RGB8)
+	var noise: FastNoiseLite = FastNoiseLite.new()
+	noise.frequency = 0.38
+	for x: int in range(image.get_width()):
+		var crease: float = 0.25 * exp(-0.16 * x)
+		for y: int in range(image.get_height()):
+			var pulp: float = noise.get_noise_2d(x * 0.4, y) * 0.09 + noise.get_noise_2d(x, y * 2.5) * 0.08
+			var value: float = 0.92 + pulp - crease
+			image.set_pixel(x, y, Color(value, value, value))
+	var tex: ImageTexture = _texture(image)
+	_overlays[KEY] = tex
+	return tex
+
+
+## 旋转体朝 +Z 的位置在 U=0.25。用双金线、菱形印章与星芒组成环绕酒标。
+func bottle_label(stock: Color, ink: Color) -> ImageTexture:
+	var key: Array = [&"bottle_label", stock, ink]
+	if _overlays.has(key):
+		return _overlays[key] as ImageTexture
+	var image: Image = Image.create(256, 64, false, Image.FORMAT_RGB8)
+	var gold: Color = Color("e7b55e")
+	image.fill(stock)
+	for y: int in range(64):
+		var dy: int = absi(y - 32)
+		if dy >= 25:
+			image.fill_rect(Rect2i(0, y, 256, 1), gold if dy in [26, 30, 31] else ink)
+		else:
+			if dy <= 5 or dy == 9:
+				image.fill_rect(Rect2i(0, y, 256, 1), ink)
+			var span: int = 32 - dy
+			image.fill_rect(Rect2i(64 - span, y, span * 2, 1), gold)
+			if dy < 22:
+				image.fill_rect(Rect2i(68 - span, y, (span - 4) * 2, 1), ink)
+			if dy < 16:
+				var star: int = maxi(1, roundi(16.0 * pow(1.0 - dy / 16.0, 3.0)))
+				image.fill_rect(Rect2i(64 - star, y, 2 * star, 1), stock)
+	var tex: ImageTexture = _texture(image)
+	_overlays[key] = tex
+	return tex
+
+
 func acrylic_sheen(size: Vector2i = Vector2i(128, 256), diagonal_strength: float = 0.17, edge_bevel: float = 0.14) -> ImageTexture:
 	var key: Array = [&"acrylic_sheen", size, diagonal_strength, edge_bevel]
 	if _overlays.has(key):

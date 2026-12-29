@@ -35,8 +35,13 @@ signal cashout_dice_requested()
 signal loss_streak_changed(streak: int)
 signal game_reset()
 
-## 音频静音状态同步
+## 以下信号由 GameState 和主场景发出，在音频管理器与 HUD 中监听。
+@warning_ignore("unused_signal")
 signal audio_mute_changed(muted: bool)
+@warning_ignore("unused_signal")
+signal bgm_mute_changed(muted: bool)
+@warning_ignore("unused_signal")
+signal room_power_changed(level: float)
 
 ## 黑市保险柜商店与升级系统
 signal active_game_changed(game_id: String)
@@ -65,12 +70,16 @@ signal license_rack_item_hovered(mode_id: String)
 signal slot_spin_started(bet_amount: int)
 signal slot_reel_stopped(reel_index: int, is_near_miss_active: bool)
 signal slot_spin_finished(result: SlotSpinResult)
+signal slot_tito_auto_credited(amount: int, new_credit: int)
 signal slot_state_changed(state: Dictionary)
 ## normal, big_win, jackpot, near_miss
 signal room_celebration_requested(tier: String)
 
 ## 隐藏测试模式状态同步
 signal test_mode_changed(enabled: bool)
+
+## 阶段场租目标与分阶段成长进度
+signal stage_progressed(new_stage: int, unlock_summary: String)
 
 signal plaque_clicked(index: int)
 signal display_item_clicked(index: int)

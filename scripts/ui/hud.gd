@@ -2,6 +2,7 @@ extends CanvasLayer
 
 const FeedbackToastScript = preload("res://scripts/ui/feedback_toast.gd")
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
+const Stages = preload("res://scripts/core/stage_progression.gd")
 
 const UI_FONT_NAMES: Array[String] = [
 	"Noto Sans SC", "Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", "Segoe UI", "Arial"
@@ -25,22 +26,37 @@ var _bold_font: SystemFont
 var _reg_font: SystemFont
 var _num_font: SystemFont
 
-# Top-left compact card (Cash + Profit/Loss + Status badges)
+# Top-left compact card (Cash + Profit/Loss + Stage Goal + Status badges)
 var _cash_value_label: Label
 var _net_profit_value_label: Label
+var _asset_status_row: HFlowContainer
+var _pending_win_label: Label
+var _unopened_label: Label
+var _pity_ready_badge: Label
+var _stage_goal_card: PanelContainer
+var _stage_title_label: Label
+var _stage_progress_value_label: Label
+var _stage_progress_bar: ProgressBar
+var _stage_progress_fill_style: StyleBoxFlat
+var _stage_preview_label: Label
+var _stage_pay_btn: Button
+var _stage_pay_pulse_style: StyleBoxFlat
 var _double_stamp_badge: PanelContainer
 var _double_stamp_label: Label
 var _near_miss_tape_badge: PanelContainer
 var _near_miss_tape_label: Label
+var _slot_lucky_oil_badge: PanelContainer
+var _slot_lucky_oil_label: Label
 var _cold_streak_badge: PanelContainer
 var _policy_meter: ProgressBar
 var _cold_streak_label: Label
 var _displayed_cash: int = 100
 var _cash_tween: Tween
 
-# Top-right compact audio mute button & hidden test mode panel
+# Top-right audio buttons & hidden test mode panel
 var _top_right_margin: MarginContainer
 var _mute_btn: Button
+var _bgm_btn: Button
 var _corner_actions: VBoxContainer
 var _test_mode_panel: PanelContainer
 var _test_unlock_btn: Button
@@ -110,7 +126,7 @@ func _ready() -> void:
 	_current_station = GameState.current_station
 
 	_build_top_left_card()
-	_build_top_right_audio_button()
+	_build_top_right_audio_buttons()
 	_build_bottom_action_area()
 	_build_test_mode_panel()
 	_build_bankruptcy_modal()
@@ -151,19 +167,29 @@ func _ready() -> void:
 	EventBus.license_rack_toggled.connect(_on_license_rack_toggled)
 	EventBus.license_rack_item_hovered.connect(_on_license_rack_item_hovered)
 	EventBus.game_reset.connect(_on_game_reset)
-	EventBus.audio_mute_changed.connect(_on_audio_mute_changed)
+	EventBus.stage_progressed.connect(_on_stage_progressed)
+	EventBus.audio_mute_changed.connect(_refresh_mute_buttons)
+	EventBus.bgm_mute_changed.connect(_refresh_mute_buttons)
 	EventBus.test_mode_changed.connect(_on_test_mode_changed)
 
 	_refresh_all()
+	_schedule_bankruptcy_check()
 
 
 func _process(delta: float) -> void:
-	if _cashout_action_pulse_style == null or not _cashout_bar.visible:
+	var pulse_cashout: bool = _cashout_action_pulse_style != null and _cashout_bar != null and _cashout_bar.visible
+	var pulse_stage: bool = _stage_pay_pulse_style != null and _stage_pay_btn != null and _stage_pay_btn.visible
+	if not pulse_cashout and not pulse_stage:
 		return
 	_pulse_time += delta
 	var wave: float = 0.5 + 0.5 * sin(_pulse_time * 4.8)
-	_cashout_action_pulse_style.border_color = COLOR_AMBER.lerp(Color.WHITE, wave * 0.48)
-	_cashout_action_pulse_style.shadow_color = Color(1.0, 0.745, 0.23, 0.32 + wave * 0.42)
+	if pulse_cashout:
+		_cashout_action_pulse_style.border_color = COLOR_AMBER.lerp(Color.WHITE, wave * 0.48)
+		_cashout_action_pulse_style.shadow_color = Color(1.0, 0.745, 0.23, 0.32 + wave * 0.42)
+	if pulse_stage:
+		_stage_pay_pulse_style.border_color = COLOR_AMBER.lerp(Color.WHITE, wave * 0.56)
+		_stage_pay_pulse_style.bg_color = Color(0.32, 0.13, 0.03, 0.98).lerp(Color(0.46, 0.21, 0.04, 0.98), wave * 0.65)
+		_stage_pay_pulse_style.shadow_color = Color(1.0, 0.745, 0.23, 0.34 + wave * 0.46)
 
 
 func _input(event: InputEvent) -> void:
@@ -186,8 +212,11 @@ func _input(event: InputEvent) -> void:
 		_toggle_test_mode()
 		get_viewport().set_input_as_handled()
 		return
-	if key.keycode == KEY_M and not key.echo and key.get_modifiers_mask() == 0:
-		_toggle_mute()
+	if key.keycode in [KEY_M, KEY_N] and not key.echo and key.get_modifiers_mask() == 0:
+		if key.keycode == KEY_M:
+			_toggle_mute()
+		else:
+			_toggle_bgm()
 		get_viewport().set_input_as_handled()
 		return
 	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and key.keycode in [KEY_1, KEY_KP_1, KEY_2, KEY_KP_2, KEY_3, KEY_KP_3, KEY_B, KEY_L, KEY_TAB, KEY_ESCAPE]:
@@ -272,6 +301,120 @@ func _build_top_left_card() -> void:
 	_net_profit_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	pnl_row.add_child(_net_profit_value_label)
 
+	_asset_status_row = HFlowContainer.new()
+	_asset_status_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_asset_status_row.add_theme_constant_override("h_separation", 9)
+	_asset_status_row.add_theme_constant_override("v_separation", 3)
+	vbox.add_child(_asset_status_row)
+
+	_pending_win_label = _make_label("", 13, COLOR_TEXT, true)
+	_pending_win_label.name = "PendingWinLabel"
+	_asset_status_row.add_child(_pending_win_label)
+	_unopened_label = _make_label("", 13, COLOR_LABEL, true)
+	_unopened_label.name = "UnopenedTicketsLabel"
+	_asset_status_row.add_child(_unopened_label)
+	_pity_ready_badge = _make_label("保底满!", 12, COLOR_CARD_BG, true)
+	_pity_ready_badge.name = "PityReadyBadge"
+	_pity_ready_badge.add_theme_stylebox_override("normal", _make_panel_style(
+		COLOR_LIME, Color.TRANSPARENT, 0, 5, 5.0, 1.0
+	))
+	_asset_status_row.add_child(_pity_ready_badge)
+
+	# 阶段场租目标紧凑小卡（融入左上角资产卡下方）
+	_stage_goal_card = PanelContainer.new()
+	_stage_goal_card.name = "StageGoalCard"
+	_stage_goal_card.custom_minimum_size = Vector2(204.0, 0.0)
+	_stage_goal_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_stage_goal_card.add_theme_stylebox_override("panel", _make_panel_style(
+		COLOR_CARD_BG,
+		Color(0.85, 0.357, 1.0, 0.75),
+		1,
+		10,
+		12.0,
+		8.0,
+		Color(0.85, 0.357, 1.0, 0.22),
+		10
+	))
+	top_left_stack.add_child(_stage_goal_card)
+
+	var stage_vb: VBoxContainer = VBoxContainer.new()
+	stage_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stage_vb.add_theme_constant_override("separation", 5)
+	_stage_goal_card.add_child(stage_vb)
+
+	var stage_header: HBoxContainer = HBoxContainer.new()
+	stage_header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stage_header.add_theme_constant_override("separation", 6)
+	stage_vb.add_child(stage_header)
+
+	_stage_title_label = _make_label("阶段 1 · 街角试水", 12, COLOR_AMBER_BRIGHT, true)
+	_stage_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	stage_header.add_child(_stage_title_label)
+
+	_stage_progress_value_label = _make_label("$100/$150", 11, COLOR_LABEL, true)
+	_stage_progress_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	stage_header.add_child(_stage_progress_value_label)
+
+	_stage_progress_bar = ProgressBar.new()
+	_stage_progress_bar.name = "StageRentProgressBar"
+	_stage_progress_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_stage_progress_bar.show_percentage = false
+	_stage_progress_bar.min_value = 0.0
+	_stage_progress_bar.max_value = 150.0
+	_stage_progress_bar.value = 100.0
+	_stage_progress_bar.custom_minimum_size = Vector2(0.0, 6.0)
+	_stage_progress_bar.add_theme_stylebox_override("background", _make_panel_style(
+		Color(0.20, 0.10, 0.28, 0.90), Color.TRANSPARENT, 0, 3, 0.0, 0.0
+	))
+	_stage_progress_fill_style = _make_panel_style(COLOR_AMBER, Color.TRANSPARENT, 0, 3, 0.0, 0.0)
+	_stage_progress_bar.add_theme_stylebox_override("fill", _stage_progress_fill_style)
+	stage_vb.add_child(_stage_progress_bar)
+
+	_stage_preview_label = _make_label("", 11, COLOR_MUTED, false)
+	_stage_preview_label.name = "StageUnlockPreviewLabel"
+	_stage_preview_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	stage_vb.add_child(_stage_preview_label)
+
+	_stage_pay_btn = _make_action_button("上缴 $150 晋级", Vector2(180.0, 32.0), 13)
+	_stage_pay_btn.name = "StagePayRentButton"
+	_stage_pay_btn.visible = false
+	_stage_pay_pulse_style = _make_panel_style(
+		Color(0.32, 0.13, 0.03, 0.98),
+		COLOR_AMBER,
+		2,
+		8,
+		10.0,
+		5.0,
+		Color(1.0, 0.745, 0.23, 0.52),
+		12
+	)
+	var stage_btn_hover: StyleBoxFlat = _make_panel_style(
+		Color(0.46, 0.21, 0.04, 0.98),
+		COLOR_AMBER_BRIGHT,
+		2,
+		8,
+		10.0,
+		5.0,
+		Color(1.0, 0.745, 0.23, 0.72),
+		14
+	)
+	var stage_btn_pressed: StyleBoxFlat = _make_panel_style(
+		Color(0.24, 0.09, 0.02, 0.98),
+		COLOR_AMBER,
+		2,
+		8,
+		10.0,
+		5.0
+	)
+	_stage_pay_btn.add_theme_stylebox_override("normal", _stage_pay_pulse_style)
+	_stage_pay_btn.add_theme_stylebox_override("hover", stage_btn_hover)
+	_stage_pay_btn.add_theme_stylebox_override("pressed", stage_btn_pressed)
+	_stage_pay_btn.add_theme_color_override("font_color", COLOR_AMBER_BRIGHT)
+	_stage_pay_btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	_stage_pay_btn.add_theme_color_override("font_pressed_color", COLOR_AMBER_BRIGHT)
+	_stage_pay_btn.pressed.connect(_on_stage_pay_rent_pressed)
+	stage_vb.add_child(_stage_pay_btn)
+
 	# 狂热双倍印章充能提示徽章（仅在拥有充能时显示）
 	_double_stamp_badge = PanelContainer.new()
 	_double_stamp_badge.name = "DoubleStampBadge"
@@ -300,33 +443,12 @@ func _build_top_left_card() -> void:
 	_double_stamp_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	badge_row.add_child(_double_stamp_label)
 
-	# 老千补丁胶带充能徽章（与双倍印章同宽对齐，充能 > 0 时显示）
-	_near_miss_tape_badge = PanelContainer.new()
-	_near_miss_tape_badge.name = "NearMissTapeBadge"
-	_near_miss_tape_badge.custom_minimum_size.x = 204.0
-	_near_miss_tape_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_near_miss_tape_badge.visible = false
-	_near_miss_tape_badge.add_theme_stylebox_override("panel", _make_panel_style(
-		Color(0.22, 0.14, 0.02, 0.94),
-		COLOR_AMBER,
-		2,
-		10,
-		12.0,
-		6.0,
-		Color(1.0, 0.745, 0.23, 0.30),
-		10
-	))
-	top_left_stack.add_child(_near_miss_tape_badge)
-
-	var tape_row: HBoxContainer = HBoxContainer.new()
-	tape_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_near_miss_tape_badge.add_child(tape_row)
-	var tape_title: Label = _make_label("补丁胶带", 14, COLOR_AMBER_BRIGHT, true)
-	tape_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tape_row.add_child(tape_title)
 	_near_miss_tape_label = _make_label("", 14, Color.WHITE, true)
-	_near_miss_tape_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	tape_row.add_child(_near_miss_tape_label)
+	_near_miss_tape_badge = _make_charge_badge("NearMissTapeBadge", "补丁胶带", _near_miss_tape_label, COLOR_AMBER)
+	top_left_stack.add_child(_near_miss_tape_badge)
+	_slot_lucky_oil_label = _make_label("", 14, Color.WHITE, true)
+	_slot_lucky_oil_badge = _make_charge_badge("SlotLuckyOilBadge", "幸运润滑油", _slot_lucky_oil_label, COLOR_LIME)
+	top_left_stack.add_child(_slot_lucky_oil_badge)
 
 	# 连输加奖保险单显示当前加成和距下一档的进度
 	_cold_streak_badge = PanelContainer.new()
@@ -362,7 +484,26 @@ func _build_top_left_card() -> void:
 	policy_stack.add_child(_policy_meter)
 
 
-func _build_top_right_audio_button() -> void:
+func _make_charge_badge(node_name: String, title: String, count: Label, accent: Color) -> PanelContainer:
+	var badge: PanelContainer = PanelContainer.new()
+	badge.name = node_name
+	badge.custom_minimum_size.x = 204.0
+	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge.visible = false
+	badge.add_theme_stylebox_override("panel", _make_panel_style(
+		Color(accent.darkened(0.85), 0.94), accent, 2, 10, 12.0, 6.0, Color(accent, 0.30), 10
+	))
+	var row: HBoxContainer = HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge.add_child(row)
+	var caption: Label = _make_label(title, 14, accent, true)
+	caption.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(caption)
+	row.add_child(count)
+	return badge
+
+
+func _build_top_right_audio_buttons() -> void:
 	_top_right_margin = MarginContainer.new()
 	_top_right_margin.name = "TopRightMargin"
 	_top_right_margin.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
@@ -372,16 +513,26 @@ func _build_top_right_audio_button() -> void:
 	_top_right_margin.add_theme_constant_override("margin_top", 14)
 	add_child(_top_right_margin)
 
-	_mute_btn = _make_action_button("音效: 开 [M]", Vector2(118.0, 34.0), 13)
-	_mute_btn.name = "AudioMuteButton"
-	_mute_btn.focus_mode = Control.FOCUS_NONE
-	_mute_btn.pressed.connect(_toggle_mute)
 	_corner_actions = VBoxContainer.new()
 	_corner_actions.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_corner_actions.add_theme_constant_override("separation", 8)
 	_top_right_margin.add_child(_corner_actions)
-	_mute_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
-	_corner_actions.add_child(_mute_btn)
+	var row: HBoxContainer = HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.size_flags_horizontal = Control.SIZE_SHRINK_END
+	row.add_theme_constant_override("separation", 8)
+	_corner_actions.add_child(row)
+
+	_mute_btn = _make_action_button("音效: 开 [M]", Vector2(118.0, 34.0), 13)
+	_mute_btn.name = "AudioMuteButton"
+	_mute_btn.focus_mode = Control.FOCUS_NONE
+	_mute_btn.pressed.connect(_toggle_mute)
+	row.add_child(_mute_btn)
+	_bgm_btn = _make_action_button("音乐: 开 [N]", Vector2(118.0, 34.0), 13)
+	_bgm_btn.name = "BgmMuteButton"
+	_bgm_btn.focus_mode = Control.FOCUS_NONE
+	_bgm_btn.pressed.connect(_toggle_bgm)
+	row.add_child(_bgm_btn)
 
 
 func _build_test_mode_panel() -> void:
@@ -604,7 +755,8 @@ func _build_cashout_bottom_bar(parent: CenterContainer) -> void:
 	)
 	hbox.add_child(_cashout_action_btn)
 
-	_cashout_dice_btn = _make_action_button("掷骰博弈 (×2 / ×0.5) [G]", Vector2(228.0, 44.0), 15)
+	var dice_text: String = "掷骰博弈 (×%.2f / ×%.2f) [G]" % [Catalog.CASHOUT_DICE_WIN_MULTIPLIER, Catalog.CASHOUT_DICE_LOSE_MULTIPLIER]
+	_cashout_dice_btn = _make_action_button(dice_text, Vector2(228.0, 44.0), 15)
 	_cashout_dice_btn.name = "CashoutDiceButton"
 	_cashout_dice_btn.visible = false
 	_cashout_dice_btn.pressed.connect(func() -> void:
@@ -783,9 +935,13 @@ func _build_bankruptcy_modal() -> void:
 	vb.add_theme_constant_override("separation", 14)
 	_bankrupt_card.add_child(vb)
 
-	var title: Label = _make_label("本金归零！还好这是模拟器", 22, COLOR_RED, true)
+	var title: Label = _make_label("本金不足！还好这是模拟器", 22, COLOR_RED, true)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vb.add_child(title)
+
+	var subtitle: Label = _make_label("现金不足最低 $10 投钞门槛，可洗盘子领取 $20 启动金", 14, COLOR_TEXT, false)
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(subtitle)
 
 	var stats_box: PanelContainer = PanelContainer.new()
 	stats_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -827,6 +983,7 @@ func _build_bankruptcy_modal() -> void:
 func _on_money_changed(new_amount: int, delta: int) -> void:
 	_animate_cash(new_amount, delta)
 	_refresh_stats()
+	_refresh_stage_goal_card()
 	_refresh_vault_bar()
 	_refresh_license_bar()
 	_schedule_bankruptcy_check()
@@ -873,6 +1030,7 @@ func _on_winning_tickets_cashed(_total_amount: int, _ticket_count: int) -> void:
 
 func _on_station_changed(station_name: String) -> void:
 	_current_station = station_name
+	_refresh_asset_status()
 	if station_name != "vault_shop":
 		_hovered_shop_item_id = ""
 	if station_name != "license_rack":
@@ -885,7 +1043,8 @@ func _on_station_changed(station_name: String) -> void:
 
 func _on_upgrade_state_changed(_item_id: String, _value: int) -> void:
 	_refresh_double_stamp_badge()
-	_refresh_near_miss_tape_badge()
+	_refresh_mode_badges()
+	_refresh_asset_status()
 	_refresh_cold_streak_badge()
 	_refresh_table_bar(GameState.table_state)
 	_refresh_cashout_bar()
@@ -903,7 +1062,10 @@ func _on_shop_item_hovered(item_id: String) -> void:
 
 
 func _on_active_game_changed(_game_id: String) -> void:
+	_refresh_mode_badges()
+	_refresh_asset_status()
 	_refresh_vault_bar()
+	_schedule_bankruptcy_check()
 
 
 func _on_game_mode_changed(_mode_id: String) -> void:
@@ -944,6 +1106,7 @@ func _on_machine_dispensing_changed(_is_dispensing: bool) -> void:
 
 
 func _on_active_ticket_changed(_has_active: bool) -> void:
+	_refresh_asset_status()
 	_refresh_table_bar(GameState.table_state)
 	_schedule_bankruptcy_check()
 
@@ -953,16 +1116,13 @@ func _on_table_state_changed(state: Dictionary) -> void:
 
 
 func _on_trash_count_changed(_count: int) -> void:
+	_refresh_asset_status()
 	_schedule_bankruptcy_check()
 
 
 func _on_pity_rebate_claimed(_consumed_tickets: int, _cash_amount: int) -> void:
 	_refresh_stats()
 	_schedule_bankruptcy_check()
-
-
-func _on_audio_mute_changed(_muted: bool) -> void:
-	_refresh_mute_button()
 
 
 func _on_test_mode_changed(_enabled: bool) -> void:
@@ -1030,6 +1190,11 @@ func _toggle_mute() -> void:
 		_play_button_click()
 
 
+func _toggle_bgm() -> void:
+	GameState.set_bgm_muted(not GameState.is_bgm_muted)
+	_play_button_click()
+
+
 func _play_button_click() -> void:
 	EventBus.sfx_requested.emit("button_click", randf_range(0.97, 1.04))
 
@@ -1047,13 +1212,36 @@ func _on_game_reset() -> void:
 	_refresh_all()
 
 
+func _on_stage_progressed(_new_stage: int, _unlock_summary: String) -> void:
+	_refresh_stats()
+	_refresh_stage_goal_card()
+	_refresh_double_stamp_badge()
+	_schedule_bankruptcy_check()
+
+
+func _on_stage_pay_rent_pressed() -> void:
+	if not GameState.can_pay_stage_rent():
+		return
+	var cleared_cfg: Stages.StageTierConfig = GameState.get_current_stage_config()
+	if not GameState.pay_stage_rent():
+		return
+	var next_cfg: Stages.StageTierConfig = GameState.get_current_stage_config()
+	EventBus.sfx_requested.emit("cash_register", 1.06)
+	EventBus.sfx_requested.emit("win_big", 1.04)
+	EventBus.toast_requested.emit(
+		"✦ 晋级%s！%s" % [next_cfg.get_header_text(), cleared_cfg.unlock_summary],
+		"jackpot"
+	)
+
+
 func _refresh_all() -> void:
 	_set_displayed_cash(GameState.cash)
 	_refresh_stats()
+	_refresh_stage_goal_card()
 	_refresh_double_stamp_badge()
-	_refresh_near_miss_tape_badge()
+	_refresh_mode_badges()
 	_refresh_cold_streak_badge()
-	_refresh_mute_button()
+	_refresh_mute_buttons()
 	_refresh_test_mode_panel()
 	_refresh_table_bar(GameState.table_state)
 	_refresh_cashout_bar()
@@ -1093,6 +1281,40 @@ func _refresh_test_mode_panel() -> void:
 			_test_max_upgrades_btn.text = "满级黑市道具 & 充能"
 
 
+func _refresh_stage_goal_card() -> void:
+	if _stage_goal_card == null:
+		return
+	var cfg: Stages.StageTierConfig = GameState.get_current_stage_config()
+	if cfg == null:
+		_stage_goal_card.visible = false
+		return
+	_stage_goal_card.visible = true
+	var can_pay: bool = GameState.can_pay_stage_rent()
+	_stage_title_label.text = cfg.get_header_text()
+	_stage_title_label.add_theme_color_override("font_color", COLOR_LIME if can_pay else COLOR_AMBER_BRIGHT)
+	_stage_progress_value_label.text = "$%d/$%d" % [GameState.cash, cfg.rent_cost]
+	_stage_progress_value_label.add_theme_color_override("font_color", COLOR_LIME if can_pay else COLOR_LABEL)
+	_stage_progress_bar.max_value = float(maxi(1, cfg.rent_cost))
+	_stage_progress_bar.value = float(clampi(GameState.cash, 0, cfg.rent_cost))
+	if _stage_progress_fill_style != null:
+		_stage_progress_fill_style.bg_color = COLOR_LIME if can_pay else COLOR_AMBER
+	_stage_preview_label.text = "晋级: %s" % cfg.unlock_summary
+	_stage_preview_label.add_theme_color_override("font_color", COLOR_TEXT if can_pay else COLOR_MUTED)
+	_stage_goal_card.add_theme_stylebox_override("panel", _make_panel_style(
+		COLOR_CARD_BG,
+		COLOR_AMBER if can_pay else Color(0.85, 0.357, 1.0, 0.75),
+		2 if can_pay else 1,
+		10,
+		12.0,
+		8.0,
+		Color(1.0, 0.745, 0.23, 0.32) if can_pay else Color(0.85, 0.357, 1.0, 0.22),
+		12 if can_pay else 10
+	))
+	_stage_pay_btn.visible = can_pay
+	if can_pay:
+		_stage_pay_btn.text = "上缴 $%d 晋级" % cfg.rent_cost
+
+
 func _refresh_double_stamp_badge() -> void:
 	if _double_stamp_badge == null or _double_stamp_label == null:
 		return
@@ -1102,13 +1324,14 @@ func _refresh_double_stamp_badge() -> void:
 		_double_stamp_label.text = "余 %d 次" % charges
 
 
-func _refresh_near_miss_tape_badge() -> void:
-	if _near_miss_tape_badge == null or _near_miss_tape_label == null:
-		return
-	var charges: int = GameState.near_miss_tape_charges
-	_near_miss_tape_badge.visible = charges > 0
-	if charges > 0:
-		_near_miss_tape_label.text = "×%d" % charges
+func _refresh_mode_badges() -> void:
+	var mode: String = GameState.active_game_mode
+	var tape: int = GameState.near_miss_tape_charges
+	var oil: int = GameState.slot_lucky_oil_charges
+	_near_miss_tape_badge.visible = mode == GameModeRegistry.MODE_PULL_TAB and tape > 0
+	_slot_lucky_oil_badge.visible = mode == GameModeRegistry.MODE_SLOT_MACHINE and oil > 0
+	_near_miss_tape_label.text = "×%d" % tape
+	_slot_lucky_oil_label.text = "×%d" % oil
 
 
 func _refresh_cold_streak_badge() -> void:
@@ -1134,11 +1357,13 @@ func _refresh_cold_streak_badge() -> void:
 		)
 
 
-func _refresh_mute_button() -> void:
-	if _mute_btn == null:
-		return
-	var muted: bool = GameState.is_muted
-	_mute_btn.text = "已静音 [M]" if muted else "音效: 开 [M]"
+func _refresh_mute_buttons(_muted: bool = false) -> void:
+	_style_audio_button(_mute_btn, GameState.is_muted, "音效", "M")
+	_style_audio_button(_bgm_btn, GameState.is_bgm_muted, "音乐", "N")
+
+
+func _style_audio_button(button: Button, muted: bool, caption: String, shortcut: String) -> void:
+	button.text = "%s: %s [%s]" % [caption, "关" if muted else "开", shortcut]
 	var bg: Color = Color(0.24, 0.05, 0.12, 0.94) if muted else COLOR_CARD_BG
 	var border: Color = COLOR_RED if muted else COLOR_MAGENTA
 	var font_col: Color = Color("#ff9cb0") if muted else COLOR_AMBER_BRIGHT
@@ -1146,12 +1371,12 @@ func _refresh_mute_button() -> void:
 	var normal: StyleBoxFlat = _make_panel_style(bg, border, 2 if muted else 1, 16, 14.0, 5.0, shadow_col, 8)
 	var hover: StyleBoxFlat = _make_panel_style(bg.lightened(0.14), border.lightened(0.16), 2, 16, 14.0, 5.0, shadow_col, 10)
 	var pressed: StyleBoxFlat = _make_panel_style(bg.darkened(0.12), border, 2, 16, 14.0, 5.0, shadow_col, 6)
-	_mute_btn.add_theme_stylebox_override("normal", normal)
-	_mute_btn.add_theme_stylebox_override("hover", hover)
-	_mute_btn.add_theme_stylebox_override("pressed", pressed)
-	_mute_btn.add_theme_color_override("font_color", font_col)
-	_mute_btn.add_theme_color_override("font_hover_color", Color.WHITE)
-	_mute_btn.add_theme_color_override("font_pressed_color", font_col)
+	button.add_theme_stylebox_override("normal", normal)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", pressed)
+	button.add_theme_color_override("font_color", font_col)
+	button.add_theme_color_override("font_hover_color", Color.WHITE)
+	button.add_theme_color_override("font_pressed_color", font_col)
 
 
 func _animate_cash(target: int, delta: int) -> void:
@@ -1183,7 +1408,22 @@ func _set_displayed_cash(value: int) -> void:
 		_cash_value_label.text = "$%d" % value
 
 
+func _refresh_asset_status() -> void:
+	var pending: int = GameState.get_pending_win_total()
+	var unopened: int = GameState.unopened_tickets.size()
+	_pending_win_label.visible = pending > 0
+	if pending > 0:
+		_pending_win_label.text = "待兑 $%d" % pending
+		_pending_win_label.add_theme_color_override("font_color", COLOR_AMBER_BRIGHT if pending >= Catalog.VIP_CASHOUT_THRESHOLD else COLOR_TEXT)
+	_unopened_label.visible = unopened > 0 and _current_station != "table" and GameState.active_game_mode == GameModeRegistry.MODE_PULL_TAB
+	if _unopened_label.visible:
+		_unopened_label.text = "待撕 %d 张" % unopened
+	_pity_ready_badge.visible = GameState.trash_count >= GameState.pity_tickets_required
+	_asset_status_row.visible = _pending_win_label.visible or _unopened_label.visible or _pity_ready_badge.visible
+
+
 func _refresh_stats() -> void:
+	_refresh_asset_status()
 	if _net_profit_value_label == null:
 		return
 	var net: int = GameState.get_net_profit()
@@ -1275,17 +1515,14 @@ func _refresh_cashout_bar() -> void:
 	if _cashout_bar == null:
 		return
 	var at_cashout: bool = _current_station == "cashout"
-	_cashout_bar.visible = at_cashout
-	if not at_cashout:
-		_cashout_action_pulse_style = null
-		return
-
-	var pending: int = GameState.get_pending_win_total()
-	var has_dice: bool = GameState.has_upgrade(Catalog.ID_CASHOUT_DICE)
-	_cashout_action_btn.visible = pending > 0
+	var pending: int = GameState.get_pending_win_total() if at_cashout else 0
+	var show_cashout_btn: bool = pending > 0
+	var show_dice_btn: bool = pending > 0 and _cashout_dice_btn != null and GameState.has_upgrade(Catalog.ID_CASHOUT_DICE)
+	_cashout_bar.visible = at_cashout and (show_cashout_btn or show_dice_btn)
+	_cashout_action_btn.visible = show_cashout_btn
 	if _cashout_dice_btn != null:
-		_cashout_dice_btn.visible = pending > 0 and has_dice
-	if pending <= 0:
+		_cashout_dice_btn.visible = show_dice_btn
+	if not _cashout_bar.visible:
 		_cashout_action_pulse_style = null
 		return
 
@@ -1325,8 +1562,7 @@ func _refresh_cashout_bar() -> void:
 	_cashout_action_btn.add_theme_color_override("font_pressed_color", COLOR_AMBER_BRIGHT)
 	_cashout_action_pulse_style = sb
 
-	if _cashout_dice_btn != null and has_dice:
-		_cashout_dice_btn.text = "掷骰博弈 (×2 / ×0.5) [G]"
+	if show_dice_btn:
 		var dice_w: float = _bold_font.get_string_size(_cashout_dice_btn.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
 		_cashout_dice_btn.custom_minimum_size.x = maxf(228.0, ceilf(dice_w) + 36.0)
 		_cashout_dice_btn.disabled = false
@@ -1490,10 +1726,10 @@ func _schedule_bankruptcy_check() -> void:
 		if not GameState.is_bankrupt():
 			_hide_bankruptcy_modal()
 		return
-	if GameState.is_bankrupt():
-		_bankrupt_timer.start(0.35)
-	else:
+	if not GameState.is_bankrupt():
 		_bankrupt_timer.stop()
+	elif _bankrupt_timer.is_stopped():
+		_bankrupt_timer.start()
 
 
 func _on_bankrupt_timer_timeout() -> void:
@@ -1513,6 +1749,7 @@ func _show_bankruptcy_modal() -> void:
 		net_str
 	]
 	_bankrupt_root.visible = true
+	EventBus.sfx_requested.emit("bankrupt_sting", 1.0)
 	_bankrupt_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
 	_bankrupt_root.modulate = Color(1.0, 1.0, 1.0, 0.0)
 	_bankrupt_card.scale = Vector2(0.92, 0.92)

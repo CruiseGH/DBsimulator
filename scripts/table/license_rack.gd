@@ -58,6 +58,7 @@ var _light_right: OmniLight3D
 
 
 var _is_open: bool = false
+var _return_station: String = "machine"
 var _hovered_index: int = -1
 var _hovered_mode_id: String = ""
 var _pulse_time: float = 0.0
@@ -153,17 +154,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	var key: InputEventKey = event as InputEventKey
 	if key == null or not key.pressed or key.echo or key.get_modifiers_mask() != 0:
 		return
-	if key.keycode == KEY_L:
-		if GameState.current_station == "cashout" and not _is_open:
-			open_rack()
-			get_viewport().set_input_as_handled()
-		elif GameState.current_station == "license_rack" and _is_open:
-			close_rack(true)
-			get_viewport().set_input_as_handled()
-	elif key.keycode == KEY_ESCAPE:
-		if GameState.current_station == "license_rack" and _is_open:
-			close_rack(true)
-			get_viewport().set_input_as_handled()
+	if key.keycode == KEY_L and not _is_open:
+		GameState.request_station("license_rack")
+		get_viewport().set_input_as_handled()
+	elif key.keycode in [KEY_L, KEY_ESCAPE] and _is_open and GameState.current_station == "license_rack":
+		close_rack()
+		get_viewport().set_input_as_handled()
 
 
 func open_rack() -> void:
@@ -172,6 +168,8 @@ func open_rack() -> void:
 			EventBus.station_changed.emit("license_rack")
 		return
 
+	if GameState.current_station in ["machine", "table", "cashout"]:
+		_return_station = GameState.current_station
 	_is_open = true
 	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 	_sync_modes_if_changed()
@@ -183,8 +181,11 @@ func open_rack() -> void:
 	EventBus.station_changed.emit("license_rack")
 
 
-func close_rack(return_to_cashout: bool = true) -> void:
+func close_rack(return_to_origin: bool = true) -> void:
 	if not _is_open:
+		return
+	var navigate_back: bool = return_to_origin and GameState.current_station == "license_rack"
+	if navigate_back and not GameState.can_request_station(_return_station):
 		return
 
 	_is_open = false
@@ -193,9 +194,9 @@ func close_rack(return_to_cashout: bool = true) -> void:
 
 	EventBus.license_rack_toggled.emit(false)
 
-	if return_to_cashout and GameState.current_station == "license_rack":
+	if navigate_back:
 		EventBus.sfx_requested.emit("button_click", 0.94)
-		EventBus.station_changed.emit("cashout")
+		GameState.request_station(_return_station)
 
 
 func rebuild_plaques() -> void:
@@ -219,6 +220,9 @@ func _sync_modes_if_changed() -> void:
 
 
 func _on_station_changed(station_name: String) -> void:
+	# 保险柜与执照架互切时保留上一次常规工位，避免返回空界面。
+	if station_name in ["machine", "table", "cashout"]:
+		_return_station = station_name
 	if station_name != "license_rack" and _is_open:
 		close_rack(false)
 	_sync_interaction_states()
@@ -247,6 +251,7 @@ func _on_game_mode_unlocked(_mode_id: String) -> void:
 
 func _on_game_reset() -> void:
 	_is_open = false
+	_return_station = "machine"
 	_clear_plaque_hover()
 	for slot: Dictionary in _plaques:
 		var tw: Tween = slot.get("anim_tween") as Tween
@@ -825,7 +830,6 @@ func _build_single_plaque(index: int, cfg: GameModeConfig, slot_x: float, scale_
 
 	# 3D 证书动态文字排版（严格保持锐利清晰、高对比、零重叠）
 	var tag_lbl: Label3D = _make_label3d("LICENSE #%02d" % (index + 1), 0.0115, Color("#4a2d12"), true)
-	tag_lbl.outline_size = 2
 	tag_lbl.outline_modulate = Color("#efe2c2")
 	tag_lbl.position = Vector3(0.0, 0.256, 0.0088)
 	pivot.add_child(tag_lbl)
@@ -947,10 +951,12 @@ func _init_resources() -> void:
 	_font = SystemFont.new()
 	_font.font_names = font_names
 	_font.font_weight = 800
+	_font.generate_mipmaps = true
 
 	_mono_font = SystemFont.new()
 	_mono_font.font_names = PackedStringArray(["Consolas", "Bahnschrift", "Segoe UI", "Arial"])
 	_mono_font.font_weight = 800
+	_mono_font.generate_mipmaps = true
 
 	# 温润沉稳的深胡桃木（低高光、强木纹）
 	_walnut_mat = _make_mat("3e2115", 0.62, 0.03)
@@ -1074,16 +1080,16 @@ func _fit_caption(label: Label3D, height: float, width: float) -> void:
 	var f: Font = label.font if label.font != null else _font
 	var pixels: float = f.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.font_size).x
 	label.pixel_size = minf(height / float(label.font_size), width / maxf(1.0, pixels))
-	label.outline_size = 4
 
 
 func _make_label3d(caption: String, height: float, tint: Color, use_mono: bool = false) -> Label3D:
 	var lbl: Label3D = Label3D.new()
 	lbl.font = _mono_font if use_mono else _font
-	lbl.font_size = 56
-	lbl.pixel_size = height / 56.0
+	lbl.font_size = 96
+	lbl.pixel_size = height / float(lbl.font_size)
+	lbl.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	lbl.modulate = tint
-	lbl.outline_size = 7
+	lbl.outline_size = 6 if use_mono else 8
 	lbl.outline_modulate = Color("#08050d")
 	lbl.text = caption
 	return lbl

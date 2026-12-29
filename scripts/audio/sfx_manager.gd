@@ -1,16 +1,20 @@
 extends Node
 class_name SfxManager
 
-## 统一音效管理器：
+## 统一音频管理器：
 ## 1. 优先从 res://assets/audio/{sfx_name}.ogg/.wav 加载外部音频，支持零代码替换；
 ## 2. 若外部文件不存在，回退到内置高质感程序化音频银行（paper_rip / paper_fiber 复用真实撕纸采样）；
-## 3. 统一响应 EventBus.sfx_requested 与 GameState / EventBus 静音状态。
+## 3. 音效和环境声共用 M，音乐独立使用 N。换台供电只影响两条循环轨。
 
 const PaperSound = preload("res://scripts/ticket/paper_sound.gd")
 
 const AUDIO_DIR: String = "res://assets/audio/"
 const SAMPLE_RATE: int = 22050
 const BUTTON_PRESS_TIME: float = 0.045
+const LOOP_RATE: int = 12000
+const AMBIENCE_DB: float = -22.0
+const BGM_DB: float = -16.0
+const SILENCE_DB: float = -80.0
 
 const CANONICAL_SOUNDS: Array[StringName] = [
 	&"bill_insert",
@@ -26,7 +30,6 @@ const CANONICAL_SOUNDS: Array[StringName] = [
 	&"tray_win_small",
 	&"tray_win_big",
 	&"cash_register",
-	&"near_miss",
 	&"button_click",
 	&"vault_unlock",
 	&"vault_open",
@@ -39,7 +42,6 @@ const CANONICAL_SOUNDS: Array[StringName] = [
 	&"insurance_claim",
 	&"dice_win",
 	&"dice_lose",
-	&"mode_switch",
 	&"multiplier_pop",
 	&"lever_pull",
 	&"reel_tick",
@@ -56,6 +58,7 @@ const CANONICAL_SOUNDS: Array[StringName] = [
 	&"lever_ratchet_tick",
 	&"power_off",
 	&"power_on",
+	&"bankrupt_sting",
 ]
 
 const ALIASES: Dictionary = {
@@ -73,14 +76,45 @@ var _rip_players: Array[AudioStreamPlayer] = []
 var _fiber_players: Array[AudioStreamPlayer] = []
 var _rip_index: int = 0
 var _fiber_index: int = 0
+var _sfx_bus: int
+var _ambience_bus: int
+var _bgm_bus: int
+var _power: float = 1.0
+var _sfx_gain: float = 1.0
+var _bgm_gain: float = 1.0
+var _sfx_fade: Tween
+var _bgm_fade: Tween
+var _track_fade: Tween
+var _bgm: AudioStreamPlayer
+var _fallback_bgm: AudioStream
 
 
 func _ready() -> void:
+	_sfx_bus = _ensure_bus(&"SFX")
+	_bgm_bus = _ensure_bus(&"BGM")
+	_ambience_bus = _ensure_bus(&"Ambience")
+	_sfx_gain = 0.0 if GameState.is_muted else 1.0
+	_bgm_gain = 0.0 if GameState.is_bgm_muted else 1.0
+	_update_mix()
 	_build_sound_bank()
-	_apply_mute(GameState.is_muted)
 
 	EventBus.sfx_requested.connect(_on_sfx_requested)
 	EventBus.audio_mute_changed.connect(_on_audio_mute_changed)
+	EventBus.bgm_mute_changed.connect(_on_bgm_mute_changed)
+	EventBus.room_power_changed.connect(_on_room_power_changed)
+	if DisplayServer.get_name() != "headless":
+		_start_loops()
+		EventBus.game_mode_changed.connect(_on_game_mode_changed)
+
+
+func _ensure_bus(bus_name: StringName) -> int:
+	var index: int = AudioServer.get_bus_index(bus_name)
+	if index < 0:
+		AudioServer.add_bus()
+		index = AudioServer.bus_count - 1
+		AudioServer.set_bus_name(index, bus_name)
+	AudioServer.set_bus_send(index, &"Master")
+	return index
 
 
 func resolve_sfx_id(sfx_name: String) -> StringName:
@@ -113,13 +147,44 @@ func get_registered_sfx_names() -> Array[StringName]:
 
 
 func _on_audio_mute_changed(muted: bool) -> void:
-	_apply_mute(muted)
+	if _sfx_fade != null:
+		_sfx_fade.kill()
+	_sfx_fade = create_tween()
+	_sfx_fade.tween_method(_set_sfx_gain, _sfx_gain, 0.0 if muted else 1.0, 0.10)
 
 
-func _apply_mute(muted: bool) -> void:
-	var master_idx: int = AudioServer.get_bus_index("Master")
-	if master_idx >= 0:
-		AudioServer.set_bus_mute(master_idx, muted)
+func _on_bgm_mute_changed(muted: bool) -> void:
+	if _bgm_fade != null:
+		_bgm_fade.kill()
+	_bgm_fade = create_tween()
+	_bgm_fade.tween_method(_set_bgm_gain, _bgm_gain, 0.0 if muted else 1.0, 0.18)
+
+
+func _set_sfx_gain(gain: float) -> void:
+	_sfx_gain = gain
+	_update_mix()
+
+
+func _set_bgm_gain(gain: float) -> void:
+	_bgm_gain = gain
+	_update_mix()
+
+
+func _on_room_power_changed(level: float) -> void:
+	_power = level
+	_update_mix()
+
+
+func _update_mix() -> void:
+	# 供电与用户增益相乘，合闸或中途重置都不会覆盖静音选择。
+	_set_bus_level(_sfx_bus, _sfx_gain, 0.0)
+	_set_bus_level(_ambience_bus, _sfx_gain * _power, AMBIENCE_DB)
+	_set_bus_level(_bgm_bus, _bgm_gain * _power, BGM_DB)
+
+
+func _set_bus_level(index: int, gain: float, base_db: float) -> void:
+	AudioServer.set_bus_volume_db(index, base_db + linear_to_db(gain) if gain > 0.0 else SILENCE_DB)
+	AudioServer.set_bus_mute(index, gain <= 0.0)
 
 
 func _on_sfx_requested(sfx_name: String, pitch_scale: float) -> void:
@@ -192,14 +257,160 @@ func _load_external_stream(sfx_id: String) -> AudioStream:
 	return null
 
 
-func _create_player(stream: AudioStream, volume_db: float, polyphony: int) -> AudioStreamPlayer:
+func _create_player(stream: AudioStream, volume_db: float, polyphony: int, bus: StringName = &"SFX") -> AudioStreamPlayer:
 	var player: AudioStreamPlayer = AudioStreamPlayer.new()
 	player.stream = stream
-	player.bus = &"Master"
+	player.bus = bus
 	player.volume_db = volume_db
 	player.max_polyphony = polyphony
 	add_child(player)
 	return player
+
+
+func _start_loops() -> void:
+	var room: AudioStream = _load_loop("room_ambience")
+	if room == null:
+		room = _synthesize_ambience()
+	var ambience: AudioStreamPlayer = _create_player(room, SILENCE_DB, 1, &"Ambience")
+	_bgm = _create_player(_music_for_mode(GameState.active_game_mode), SILENCE_DB, 1, &"BGM")
+	ambience.play()
+	_bgm.play()
+	create_tween().tween_property(ambience, "volume_db", 0.0, 0.35)
+	_track_fade = create_tween()
+	_track_fade.tween_property(_bgm, "volume_db", 0.0, 0.55)
+
+
+func _load_loop(track: String) -> AudioStream:
+	# 仅修改副本，保留导入时已有的循环区间。
+	var source: AudioStream = _load_external_stream(track)
+	if source is AudioStreamOggVorbis:
+		var ogg: AudioStreamOggVorbis = source.duplicate() as AudioStreamOggVorbis
+		ogg.loop = true
+		return ogg
+	if source is AudioStreamWAV:
+		var wav: AudioStreamWAV = source.duplicate() as AudioStreamWAV
+		if wav.loop_mode == AudioStreamWAV.LOOP_DISABLED or wav.loop_end <= wav.loop_begin:
+			wav.loop_begin = 0
+			wav.loop_end = roundi(wav.get_length() * wav.mix_rate)
+		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		return wav
+	return null
+
+
+func _music_for_mode(mode_id: String) -> AudioStream:
+	var track: AudioStream
+	match mode_id:
+		GameModeRegistry.MODE_PULL_TAB:
+			track = _load_loop("bgm_pull_tab")
+		GameModeRegistry.MODE_SLOT_MACHINE:
+			track = _load_loop("bgm_slot_machine")
+	if track != null:
+		return track
+	if _fallback_bgm == null:
+		_fallback_bgm = _load_loop("bgm_main")
+		if _fallback_bgm == null:
+			_fallback_bgm = _synthesize_bgm()
+	return _fallback_bgm
+
+
+func _on_game_mode_changed(mode_id: String) -> void:
+	var track: AudioStream = _music_for_mode(mode_id)
+	if _track_fade.is_valid():
+		_track_fade.kill()
+	# 正常换台在断电静默点切轨，由供电 Tween 渐强。共用铺底时保留进度。
+	if _power <= 0.0:
+		_play_track(track)
+		_bgm.volume_db = 0.0
+		return
+	# 重开或直接切换时可能仍有供电。
+	_track_fade = create_tween()
+	if _bgm.stream != track:
+		_track_fade.tween_property(_bgm, "volume_db", SILENCE_DB, 0.14)
+		_track_fade.tween_callback(_play_track.bind(track))
+	_track_fade.tween_property(_bgm, "volume_db", 0.0, 0.20)
+
+
+func _play_track(track: AudioStream) -> void:
+	if _bgm.stream != track:
+		_bgm.stream = track
+		_bgm.play()
+
+
+func _synthesize_ambience() -> AudioStreamWAV:
+	const FRAMES: int = 7 * LOOP_RATE
+	const OVERLAP: int = int(0.25 * LOOP_RATE)
+	var samples: PackedFloat32Array = PackedFloat32Array()
+	samples.resize(FRAMES)
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = 7021
+	var wind: float = 0.0
+	var fan: float = 0.0
+	for i: int in range(FRAMES + OVERLAP):
+		var t: float = float(i) / LOOP_RATE
+		wind = lerpf(wind, rng.randf_range(-1.0, 1.0), 0.16)
+		fan = lerpf(fan, wind, 0.23)
+		var hum: float = 0.105 * sin(TAU * 100.0 * t) + 0.065 * sin(TAU * 120.0 * t)
+		var sample: float = hum + fan * (0.48 + 0.06 * sin(TAU * t / 7.0))
+		if i < FRAMES:
+			samples[i] = sample
+		else:
+			# 将多合成的 250 ms 连续尾音折回起点，逐渐让位给原来的开头。
+			var j: int = i - FRAMES
+			samples[j] = lerpf(sample, samples[j], smoothstep(0.0, float(OVERLAP), float(j)))
+	return _loop_wav(samples)
+
+
+func _synthesize_bgm() -> AudioStreamWAV:
+	# 96 BPM，每两小节换和弦。Dm9 / Bbmaj9 / Gm9 / A7(b9)。
+	const CHORDS: Array[Vector4] = [
+		Vector4(220.0, 261.65, 329.65, 349.25),
+		Vector4(174.60, 220.0, 261.65, 293.65),
+		Vector4(174.60, 220.0, 233.10, 293.65),
+		Vector4(196.0, 233.10, 277.20, 329.65),
+	]
+	const ROOTS: Array[float] = [73.40, 58.25, 98.0, 55.0]
+	const SECTION: int = 5 * LOOP_RATE
+	const RELEASE: int = int(1.25 * LOOP_RATE)
+	var samples: PackedFloat32Array = PackedFloat32Array()
+	samples.resize(SECTION * CHORDS.size())
+	for section: int in range(CHORDS.size()):
+		# 频率按 1/20 Hz 量化，所有振荡器在整段内走整数周期。
+		var chord: Vector4 = CHORDS[section]
+		for i: int in range(SECTION + RELEASE):
+			var t: float = float(i) / LOOP_RATE
+			var angle: float = TAU * t
+			var drift: float = 0.24 * sin(angle * 0.4)
+			var low: float = angle * chord.x + drift
+			# 三角波只取前三个奇次谐波，保持高频柔和。
+			var triangle: float = sin(low) - sin(3.0 * low) / 9.0 + sin(5.0 * low) / 25.0
+			var pad: float = 0.11 * triangle + 0.09 * sin(angle * chord.y - drift)
+			pad += 0.08 * sin(angle * chord.z) + 0.065 * sin(angle * chord.w + drift)
+			var env: float = smoothstep(0.0, 1.25, t) * (1.0 - smoothstep(5.0, 6.25, t))
+			# 最后一组和弦的余音与第一组叠加，循环边界无需停顿。
+			var index: int = (section * SECTION + i) % samples.size()
+			samples[index] += pad * env
+			if i < SECTION:
+				var beat: float = fmod(t, 2.5)
+				var pulse: float = smoothstep(0.0, 0.055, beat) * exp(-1.9 * beat)
+				pulse += 0.55 * smoothstep(1.5625, 1.62, beat) * exp(-3.6 * maxf(0.0, beat - 1.5625))
+				pulse *= 1.0 - smoothstep(2.30, 2.5, beat)
+				var bass: float = angle * ROOTS[section]
+				samples[index] += pulse * (0.27 * sin(bass) + 0.055 * sin(2.0 * bass))
+	return _loop_wav(samples)
+
+
+func _loop_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
+	var data: PackedByteArray = PackedByteArray()
+	data.resize(samples.size() * 2)
+	for i: int in range(samples.size()):
+		data.encode_s16(i * 2, clampi(roundi(samples[i] * 32767.0), -32767, 32767))
+	var wav: AudioStreamWAV = AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = LOOP_RATE
+	wav.data = data
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_end = samples.size()
+	return wav
 
 
 func _default_volume_db(kind: StringName) -> float:
@@ -216,8 +427,6 @@ func _default_volume_db(kind: StringName) -> float:
 			return -10.0
 		&"win_big":
 			return -8.5
-		&"near_miss":
-			return -9.5
 		&"button_click":
 			return -10.0
 		&"vault_unlock":
@@ -240,8 +449,6 @@ func _default_volume_db(kind: StringName) -> float:
 			return -5.5
 		&"dice_lose":
 			return -6.5
-		&"mode_switch":
-			return -5.5
 		&"multiplier_pop":
 			return -6.5
 		&"lever_pull":
@@ -274,6 +481,8 @@ func _default_volume_db(kind: StringName) -> float:
 			return -5.5
 		&"power_on":
 			return -5.0
+		&"bankrupt_sting":
+			return -6.0
 		_:
 			return -6.0
 
@@ -318,8 +527,6 @@ func _sound_length(kind: StringName) -> float:
 			return 0.48
 		&"cash_register":
 			return 0.56
-		&"near_miss":
-			return 0.28
 		&"button_click":
 			return 0.048
 		&"vault_unlock":
@@ -344,8 +551,6 @@ func _sound_length(kind: StringName) -> float:
 			return 0.56
 		&"dice_lose":
 			return 0.44
-		&"mode_switch":
-			return 0.46
 		&"multiplier_pop":
 			return 0.34
 		&"lever_pull":
@@ -378,6 +583,8 @@ func _sound_length(kind: StringName) -> float:
 			return 0.26
 		&"power_on":
 			return 0.34
+		&"bankrupt_sting":
+			return 0.72
 		_:
 			return 0.14
 
@@ -510,29 +717,6 @@ func _synthesize_stream(kind: StringName) -> AudioStreamWAV:
 					var pu: float = (t - 0.16) / 0.26
 					paper_rustle = sin(PI * pu) * 0.18 * hp_reg
 				sample = drawer + bell + paper_rustle
-
-			&"near_miss":
-				# 短促悬疑微降双音（D#5 -> 微降 C#5~B4，带克制的低频心跳感）
-				var attack: float = smoothstep(0.0, 0.008, t)
-				var tail: float = 1.0 - smoothstep(length - 0.045, length, t)
-				if t < 0.105:
-					var dt: float = t
-					var f_hi: float = 622.25
-					sample = exp(-14.0 * dt) * (
-						0.34 * sin(TAU * f_hi * dt)
-						+ 0.12 * sin(TAU * f_hi * 1.5 * dt)
-						+ 0.08 * sin(TAU * 155.56 * dt)
-					)
-				else:
-					var dt: float = t - 0.105
-					var slide_u: float = clampf(dt / (length - 0.105), 0.0, 1.0)
-					var f_lo: float = lerpf(554.37, 493.88, slide_u)
-					sample = exp(-8.5 * dt) * (
-						0.36 * sin(TAU * f_lo * dt)
-						+ 0.10 * sin(TAU * f_lo * 2.0 * dt)
-						+ 0.12 * sin(TAU * 138.59 * dt)
-					)
-				sample *= attack * tail
 
 			&"button_click":
 				# 清脆利落的微动开关短音
@@ -736,32 +920,6 @@ func _synthesize_stream(kind: StringName) -> AudioStreamWAV:
 					)
 				sample = rattle + wah
 
-			&"mode_switch":
-				# 机械换台切换音：重型继电器断开咔哒 + 液压导轨滑移 + 霓虹点亮双音
-				var relay: float = exp(-120.0 * t) * (0.44 * sin(TAU * 1360.0 * t) + 0.34 * hp_fast)
-				var slide: float = 0.0
-				if t >= 0.03 and t < 0.30:
-					var su: float = (t - 0.03) / 0.27
-					var slide_env: float = sin(PI * su)
-					slide = slide_env * (
-						0.22 * bp
-						+ 0.16 * sin(TAU * lerpf(135.0, 260.0, su) * t)
-						+ 0.08 * sin(TAU * lerpf(410.0, 620.0, su) * t)
-					)
-				var lock_in: float = 0.0
-				if t >= 0.24:
-					var lt: float = t - 0.24
-					lock_in = exp(-34.0 * lt) * (0.46 * sin(TAU * 148.0 * lt) + 0.24 * n)
-					lock_in += exp(-95.0 * lt) * (0.28 * sin(TAU * 1980.0 * lt) + 0.20 * hp_fast)
-				var neon_chime: float = 0.0
-				if t >= 0.29:
-					var nt: float = t - 0.29
-					neon_chime = exp(-12.0 * nt) * (
-						0.24 * sin(TAU * 880.0 * nt)
-						+ 0.16 * sin(TAU * 1318.51 * nt)
-					)
-				sample = relay + slide + lock_in + neon_chime
-
 			&"multiplier_pop":
 				# 乘数区或百搭爆奖上扬爆发音
 				var pop_notes: Array[float] = [659.25, 987.77, 1318.51, 1975.53]
@@ -883,6 +1041,12 @@ func _synthesize_stream(kind: StringName) -> AudioStreamWAV:
 				var tooth: float = exp(-220.0 * t) * (0.36 * hp_fast + 0.30 * sin(TAU * 2120.0 * t))
 				var brass_ring: float = exp(-95.0 * t) * (0.24 * sin(TAU * 580.0 * t) + 0.10 * sin(TAU * 1160.0 * t))
 				sample = tooth + brass_ring
+
+			&"bankrupt_sting":
+				# 低音下坠，叠加短暂的金属余响。
+				var phase: float = TAU * (65.0 * t + 4.5 * (1.0 - exp(-14.0 * t)))
+				var env: float = smoothstep(0.0, 0.008, t) * exp(-4.8 * t) * (1.0 - smoothstep(0.55, length, t))
+				sample = env * (0.58 * sin(phase) + 0.26 * sin(2.0 * phase) + 0.14 * sin(TAU * 196.0 * t) * exp(-8.0 * t))
 
 			&"power_off":
 				# 电闸断电咔哒 + 房间霓虹镇流器短促失电低频衰减

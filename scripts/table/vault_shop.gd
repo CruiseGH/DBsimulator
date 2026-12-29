@@ -25,10 +25,6 @@ const COLOR_MINT: Color = Color("#55ffda")
 const COLOR_EMERALD: Color = Color("#6bffa3")
 const COLOR_RED: Color = Color("#ff4769")
 const COLOR_MUTED: Color = Color("#9aa3bc")
-const PREVIEW_SECONDS: float = 2.6
-const RETURN_SPEED: float = 2.4
-const PURE_SETTLE_RATIO: float = 0.85
-const TRANSIENT_FADE_SECONDS: float = 0.18
 
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
@@ -41,6 +37,7 @@ var _font: SystemFont
 var _left_door_pivot: Node3D
 var _right_door_pivot: Node3D
 var _door_tween: Tween
+var _cabinet_brightness: float = 0.0
 
 var _steel_mat: StandardMaterial3D
 var _dark_steel_mat: StandardMaterial3D
@@ -59,6 +56,7 @@ var _door_click_area: Area3D
 var _door_hint_label: Label3D
 
 var _is_open: bool = false
+var _return_station: String = "machine"
 var _door_hovered: bool = false
 var _hovered_slot_index: int = -1
 var _hovered_item_id: String = ""
@@ -145,35 +143,33 @@ func _process(delta: float) -> void:
 		var prev_hb: float = float(slot.get("hover_blend", 0.0))
 		var hb: float = lerpf(prev_hb, 1.0 if is_hovered else 0.0, minf(1.0, delta * 8.5))
 		slot["hover_blend"] = hb
-		if model_root.get_child_count() > 0 and model_root.get_child(0).has_meta("shelf"):
-			_advance_preview(slot, model_root.get_child(0) as Node3D, is_hovered, delta)
-			continue
-		_preview_device(model_root, is_hovered, hb, delta)
 		var phase: float = float(slot["phase"])
-		var bob: float = sin(_pulse_time * (4.2 if is_hovered else 1.8) + phase) * (0.0045 if is_hovered else 0.0014)
-		var lift: float = 0.012 if is_hovered and item_id.begins_with("slot_") else 0.0
-		model_root.position.y = lerpf(model_root.position.y, base_y + lift + (bob if item_id.begins_with("slot_") else 0.0), minf(1.0, delta * 12.0))
-		if is_hovered and item_id.begins_with("slot_"):
-			model_root.rotation.y = sin(_pulse_time * 2.2) * 0.16
+		var anim_phase: float = float(slot.get("anim_phase", phase)) + delta * lerpf(1.0, 2.6, hb)
+		slot["anim_phase"] = anim_phase
+
+		# Unified slot-machine showcase carrier for all 15 props: gentle ambient float + smooth hover lift & Y-sway.
+		var bob: float = sin(anim_phase * 1.65 + phase) * lerpf(0.0014, 0.0045, hb)
+		var lift: float = 0.012 * hb
+		model_root.position.y = lerpf(model_root.position.y, base_y + lift + bob, minf(1.0, delta * 12.0))
+		var target_rot_y: float = sin(anim_phase * 0.95) * 0.16 * hb
+		model_root.rotation.y = lerpf(model_root.rotation.y, target_rot_y, minf(1.0, delta * 8.0))
+
+		if model_root.get_child_count() > 0 and model_root.get_child(0).has_meta("shelf"):
+			Props.sample_shelf_idle(model_root.get_child(0) as Node3D, anim_phase, _pulse_time, hb)
 		else:
-			model_root.rotation.y = lerpf(model_root.rotation.y, 0.0, minf(1.0, delta * 8.0))
+			_preview_device(model_root, is_hovered, hb, delta)
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	var key: InputEventKey = event as InputEventKey
 	if key == null or not key.pressed or key.echo or key.get_modifiers_mask() != 0:
 		return
-	if key.keycode == KEY_B:
-		if GameState.current_station == "cashout" and not _is_open:
-			open_vault()
-			get_viewport().set_input_as_handled()
-		elif GameState.current_station == "vault_shop" and _is_open:
-			close_vault(true)
-			get_viewport().set_input_as_handled()
-	elif key.keycode == KEY_ESCAPE:
-		if GameState.current_station == "vault_shop" and _is_open:
-			close_vault(true)
-			get_viewport().set_input_as_handled()
+	if key.keycode == KEY_B and not _is_open:
+		GameState.request_station("vault_shop")
+		get_viewport().set_input_as_handled()
+	elif key.keycode in [KEY_B, KEY_ESCAPE] and _is_open and GameState.current_station == "vault_shop":
+		close_vault()
+		get_viewport().set_input_as_handled()
 	elif key.keycode == KEY_R:
 		if GameState.current_station == "vault_shop" and _is_open:
 			EventBus.vault_shop_refresh_requested.emit()
@@ -186,6 +182,8 @@ func open_vault() -> void:
 			EventBus.station_changed.emit("vault_shop")
 		return
 
+	if GameState.current_station in ["machine", "table", "cashout"]:
+		_return_station = GameState.current_station
 	_is_open = true
 	_door_hovered = false
 	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
@@ -199,8 +197,11 @@ func open_vault() -> void:
 	_animate_doors(true)
 
 
-func close_vault(return_to_cashout: bool = true) -> void:
+func close_vault(return_to_origin: bool = true) -> void:
 	if not _is_open:
+		return
+	var navigate_back: bool = return_to_origin and GameState.current_station == "vault_shop"
+	if navigate_back and not GameState.can_request_station(_return_station):
 		return
 
 	_is_open = false
@@ -213,14 +214,25 @@ func close_vault(return_to_cashout: bool = true) -> void:
 
 	_animate_doors(false)
 
-	if return_to_cashout and GameState.current_station == "vault_shop":
-		EventBus.station_changed.emit("cashout")
+	if navigate_back:
+		GameState.request_station(_return_station)
+
+
+func _set_cabinet_brightness(level: float) -> void:
+	_cabinet_brightness = level
+	for lamp: OmniLight3D in [_upper_light, _lower_light]:
+		lamp.visible = _is_open or level > 0.0
+		lamp.light_energy = 0.35 * level
+	_led_strip_amber.emission_energy_multiplier = 0.55 * level
+	_led_strip_mint.emission_energy_multiplier = 0.55 * level
 
 
 func _animate_doors(opening: bool) -> void:
 	if _door_tween != null and _door_tween.is_valid():
 		_door_tween.kill()
+	var target_brightness: float = 1.0 if opening else 0.0
 	if _left_door_pivot == null or _right_door_pivot == null:
+		_set_cabinet_brightness(target_brightness)
 		return
 
 	var target_left: float = -DOOR_OPEN_ANGLE_RAD if opening else 0.0
@@ -229,23 +241,29 @@ func _animate_doors(opening: bool) -> void:
 	if DisplayServer.get_name() == "headless":
 		_left_door_pivot.rotation.y = target_left
 		_right_door_pivot.rotation.y = target_right
+		_set_cabinet_brightness(target_brightness)
 		return
 	_door_tween = create_tween()
 	if opening:
+		# 解锁时先启用光源，门扇开始运动后再从当前亮度渐亮。
+		_set_cabinet_brightness(_cabinet_brightness)
 		_door_tween.tween_interval(DOOR_OPEN_DELAY)
 		_door_tween.tween_callback(func() -> void:
 			EventBus.sfx_requested.emit("vault_open", 1.0)
 		)
 		_door_tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		_door_tween.tween_property(_left_door_pivot, "rotation:y", target_left, DOOR_OPEN_DURATION)
-		_door_tween.parallel().tween_property(_right_door_pivot, "rotation:y", target_right, DOOR_OPEN_DURATION)
 	else:
 		_door_tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-		_door_tween.tween_property(_left_door_pivot, "rotation:y", target_left, DOOR_CLOSE_DURATION)
-		_door_tween.parallel().tween_property(_right_door_pivot, "rotation:y", target_right, DOOR_CLOSE_DURATION)
+	var duration: float = DOOR_OPEN_DURATION if opening else DOOR_CLOSE_DURATION
+	_door_tween.tween_property(_left_door_pivot, "rotation:y", target_left, duration)
+	_door_tween.parallel().tween_property(_right_door_pivot, "rotation:y", target_right, duration)
+	_door_tween.parallel().tween_method(_set_cabinet_brightness, _cabinet_brightness, target_brightness, duration)
 
 
 func _on_station_changed(station_name: String) -> void:
+	# 保险柜与执照架互切时保留上一次常规工位，避免返回空界面。
+	if station_name in ["machine", "table", "cashout"]:
+		_return_station = station_name
 	if station_name != "vault_shop" and _is_open:
 		close_vault(false)
 	_sync_interaction_states()
@@ -293,12 +311,15 @@ func _on_upgrade_state_changed(item_id: String, _value: int) -> void:
 	if item_id == Catalog.ID_LUCKY_MAGNET:
 		for slot: Dictionary in _slots:
 			if slot["item_id"] == item_id:
-				_reset_preview(slot)
 				var holder: Node3D = slot["model_root"] as Node3D
 				var next: Node3D = _prepare_display(Catalog.get_item(item_id))
 				if next.get_parent() != holder:
-					holder.get_child(0).reparent(_display_store, false)
+					if holder.get_child_count() > 0:
+						holder.get_child(0).reparent(_display_store, false)
 					next.reparent(holder, false)
+				var anim_phase: float = float(slot.get("anim_phase", float(slot["phase"])))
+				var hb: float = float(slot.get("hover_blend", 0.0))
+				Props.sample_shelf_idle(next, anim_phase, _pulse_time, hb)
 	_refresh_all_pedestals()
 
 
@@ -306,6 +327,8 @@ func _on_game_reset() -> void:
 	if _door_tween != null and _door_tween.is_valid():
 		_door_tween.kill()
 	_is_open = false
+	_return_station = "machine"
+	_set_cabinet_brightness(0.0)
 	_door_hovered = false
 	_clear_item_hover()
 	_reset_previews()
@@ -378,7 +401,6 @@ func _on_slot_mouse_entered(slot_index: int) -> void:
 	if _hovered_slot_index == slot_index and _hovered_item_id == item_id:
 		return
 	var prev_idx: int = _hovered_slot_index
-	_slots[slot_index]["purchased"] = false
 	_hovered_slot_index = slot_index
 	_hovered_item_id = item_id
 	if prev_idx >= 0 and prev_idx < _slots.size():
@@ -452,12 +474,6 @@ func _play_slot_nudge(slot_index: int, success: bool) -> void:
 	var model_root: Node3D = slot["model_root"] as Node3D
 	if model_root == null or not model_root.visible:
 		return
-	var item_id: String = str(slot.get("item_id", ""))
-	var is_maxed_now: bool = not item_id.is_empty() and GameState.is_shop_item_maxed(item_id)
-	if model_root.get_child_count() > 0 and model_root.get_child(0).has_meta("shelf"):
-		if success and is_maxed_now:
-			_reset_preview(slot)
-			slot["purchased"] = true
 	if DisplayServer.get_name() == "headless":
 		return
 	var prev_tw: Tween = slot.get("bounce_tween") as Tween
@@ -526,6 +542,7 @@ func _apply_slots(slots: Array[String], animate: bool) -> void:
 			new_item_id = ""
 		slot["item_id"] = new_item_id
 		slot["hover_blend"] = 0.0
+		slot["anim_phase"] = float(slot["phase"])
 
 		var prev_bounce: Tween = slot.get("bounce_tween") as Tween
 		if prev_bounce != null and prev_bounce.is_valid():
@@ -550,7 +567,9 @@ func _apply_slots(slots: Array[String], animate: bool) -> void:
 					model_root.get_child(0).reparent(_display_store, false)
 				desired.reparent(model_root, false)
 			model_root.visible = true
-			if animate and DisplayServer.get_name() != "headless" and not new_item_id.begins_with("slot_"):
+			if desired.has_meta("shelf"):
+				Props.sample_shelf_idle(desired, float(slot["anim_phase"]), _pulse_time, 0.0)
+			if animate and DisplayServer.get_name() != "headless":
 				model_root.scale = Vector3.ONE * 0.01
 				var delay: float = float(slot_idx) * 0.026
 				var enter_tw: Tween = model_root.create_tween()
@@ -616,12 +635,12 @@ func _refresh_slot(slot_index: int) -> void:
 			price_lbl.text = "$%d" % price
 		price_lbl.modulate = Color.WHITE if is_hovered else (COLOR_AMBER if affordable else COLOR_RED)
 	elif maxed:
-		title_lbl.text = item.short_label
+		title_lbl.text = item.short_label.trim_suffix("升级")
 		price_lbl.text = "✓ 已满级" if item.max_level > 1 else "✓ 已拥有"
 		price_lbl.modulate = COLOR_EMERALD
 	elif item.item_type == Catalog.TYPE_TIERED:
-		title_lbl.text = "%s Lv%d" % [item.short_label, level]
-		price_lbl.text = "升级 $%d" % price
+		title_lbl.text = "%s Lv%d→%d" % [item.short_label.trim_suffix("升级"), level, level + 1]
+		price_lbl.text = "$%d" % price
 		price_lbl.modulate = Color.WHITE if is_hovered else (COLOR_AMBER if affordable else COLOR_RED)
 	else:
 		title_lbl.text = item.short_label
@@ -708,7 +727,6 @@ func _build_interior_cabinet() -> void:
 	_upper_light.name = "VaultUpperLight"
 	_upper_light.position = Vector3(-0.092, -0.176, 0.358)
 	_upper_light.light_color = Color("#ffcf82")
-	_upper_light.light_energy = 0.35
 	_upper_light.omni_range = 1.45
 	_upper_light.shadow_enabled = false
 	_interior_root.add_child(_upper_light)
@@ -717,10 +735,10 @@ func _build_interior_cabinet() -> void:
 	_lower_light.name = "VaultLowerLight"
 	_lower_light.position = Vector3(0.087, -0.512, 0.360)
 	_lower_light.light_color = Color("#acffe9")
-	_lower_light.light_energy = 0.35
 	_lower_light.omni_range = 1.45
 	_lower_light.shadow_enabled = false
 	_interior_root.add_child(_lower_light)
+	_set_cabinet_brightness(0.0)
 
 
 func _build_scope_sign(
@@ -840,9 +858,8 @@ func _build_item_pedestals() -> void:
 			"price_lbl": price_lbl,
 			"area": area,
 			"phase": float(slot_idx) * 1.1,
+			"anim_phase": float(slot_idx) * 1.1,
 			"hover_blend": 0.0,
-			"transient_fade": 1.0,
-			"return_target": 0.0,
 			"item_id": "",
 			"bounce_tween": null,
 			"enter_tween": null,
@@ -881,6 +898,7 @@ func _init_resources() -> void:
 	_font = SystemFont.new()
 	_font.font_names = font_names
 	_font.font_weight = 800
+	_font.generate_mipmaps = true
 
 	_steel_mat = _make_mat("3f4358", 0.38, 0.48)
 	_dark_steel_mat = _make_mat("1c1e2a", 0.56, 0.32)
@@ -892,8 +910,8 @@ func _init_resources() -> void:
 	_surfaces.apply(_brass_mat, &"brushed", 0.09)
 	_surfaces.apply(_velvet_mat, &"polymer", 0.18)
 
-	_led_strip_amber = _make_lit_mat(COLOR_AMBER, 0.55)
-	_led_strip_mint = _make_lit_mat(COLOR_MINT, 0.55)
+	_led_strip_amber = _make_lit_mat(COLOR_AMBER, 0.0)
+	_led_strip_mint = _make_lit_mat(COLOR_MINT, 0.0)
 
 
 func _make_mat(hex: String, roughness: float, metallic: float) -> StandardMaterial3D:
@@ -917,14 +935,15 @@ func _make_lit_mat(col: Color, energy: float) -> StandardMaterial3D:
 func _fit_caption(label: Label3D, height: float, width: float) -> void:
 	var pixels: float = _font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.font_size).x
 	label.pixel_size = minf(height / label.font_size, width / maxf(1.0, pixels))
-	label.outline_size = 3
+	label.outline_size = 6
 
 
 func _make_label3d(caption: String, height: float, tint: Color) -> Label3D:
 	var lbl: Label3D = Label3D.new()
 	lbl.font = _font
-	lbl.font_size = 52
-	lbl.pixel_size = height / 52.0
+	lbl.font_size = 88
+	lbl.pixel_size = height / float(lbl.font_size)
+	lbl.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	lbl.modulate = tint
 	lbl.outline_size = 8
 	lbl.outline_modulate = Color("#09060e")
@@ -1009,10 +1028,16 @@ func _preview_device(model: Node3D, hover: bool, hb: float, delta: float) -> voi
 					var rpos: Vector3 = die.get_meta("rest_pos", die.position) as Vector3
 					var rrot: Vector3 = die.get_meta("rest_rot", die.rotation) as Vector3
 					var phase_d: float = float(di) * 2.1
-					var lift_d: float = (18.0 + float(di) * 6.0 + sin(t * 4.0 + phase_d) * 4.5) * hb_c
-					die.position = rpos + Vector3(0.0, lift_d, 0.0)
+					var idle_lift: float = (2.4 + sin(t * 2.2 + phase_d) * 1.2) * (1.0 - hb_c)
+					var hover_lift: float = (18.0 + float(di) * 6.0 + sin(t * 4.0 + phase_d) * 4.5) * hb_c
+					die.position = rpos + Vector3(0.0, idle_lift + hover_lift, 0.0)
 					var dir_s: float = 1.0 if di == 0 else -1.0
-					die.rotation = rrot + Vector3(
+					var idle_rock: Vector3 = Vector3(
+						sin(t * 1.7 + phase_d) * 0.055,
+						dir_s * sin(t * 1.3 + phase_d) * 0.075,
+						cos(t * 1.5 + phase_d) * 0.045
+					) * (1.0 - hb_c)
+					die.rotation = rrot + idle_rock + Vector3(
 						sin(t * 2.6 + phase_d) * 0.55 * hb_c,
 						dir_s * t * 2.4 * hb_c,
 						cos(t * 2.2 + phase_d) * 0.42 * hb_c
@@ -1122,16 +1147,9 @@ func _reset_previews() -> void:
 
 
 func _reset_preview(slot: Dictionary) -> void:
-	slot["preview_cycle_time"] = 0.0
-	slot["round"] = 0
-	slot["purchased"] = false
-	slot["returning"] = false
-	slot["return_target"] = 0.0
-	slot["transient_fade"] = 0.0
 	slot["hover_blend"] = 0.0
+	slot["anim_phase"] = float(slot.get("phase", 0.0))
 	var model: Node3D = slot["model_root"] as Node3D
-	if model.get_child_count() == 0 or not model.get_child(0).has_meta("shelf"):
-		return
 	var bounce: Tween = slot.get("bounce_tween") as Tween
 	if bounce != null and bounce.is_valid():
 		bounce.kill()
@@ -1141,45 +1159,7 @@ func _reset_preview(slot: Dictionary) -> void:
 		enter.kill()
 	slot["enter_tween"] = null
 	model.scale = Vector3.ONE
+	model.rotation = Vector3.ZERO
 	model.position = Vector3(0, float(slot["base_y"]), ITEM_Z)
-	Props.sample_motion(model.get_child(0) as Node3D, 0)
-
-
-func _advance_preview(slot: Dictionary, prop: Node3D, hover: bool, delta: float) -> void:
-	var elapsed: float = float(slot["preview_cycle_time"])
-	var fade: float = float(slot.get("transient_fade", 1.0))
-	var returning: bool = bool(slot["returning"])
-	if hover and not bool(slot["purchased"]):
-		if returning:
-			returning = false
-			slot["returning"] = false
-			fade = move_toward(fade, 1.0, delta / 0.12)
-		elif elapsed <= 0.0001:
-			fade = 1.0
-		else:
-			fade = move_toward(fade, 1.0, delta / 0.12)
-		elapsed += delta
-		if elapsed >= PREVIEW_SECONDS:
-			elapsed = fmod(elapsed, PREVIEW_SECONDS)
-			slot["round"] = int(slot["round"]) + 1
-	else:
-		if not returning and elapsed > 0.0:
-			returning = true
-			slot["returning"] = true
-			slot["return_target"] = PREVIEW_SECONDS if elapsed >= PREVIEW_SECONDS * PURE_SETTLE_RATIO else 0.0
-		if returning:
-			fade = move_toward(fade, 0.0, delta / TRANSIENT_FADE_SECONDS)
-			var target: float = float(slot.get("return_target", 0.0))
-			elapsed = move_toward(elapsed, target, delta * RETURN_SPEED)
-			if is_equal_approx(elapsed, target):
-				elapsed = 0.0
-				returning = false
-				slot["returning"] = false
-				fade = 0.0
-		else:
-			fade = 0.0
-	slot["preview_cycle_time"] = elapsed
-	slot["transient_fade"] = fade
-	Props.sample_motion(prop, elapsed / PREVIEW_SECONDS, _pulse_time, int(slot["round"]) % 3 == 2)
-	if returning or fade < 0.999:
-		Props.apply_transient_fade(prop, fade)
+	if model.get_child_count() > 0 and model.get_child(0).has_meta("shelf"):
+		Props.sample_motion(model.get_child(0) as Node3D, 0.0)

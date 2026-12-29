@@ -29,6 +29,7 @@ func _process(_delta: float) -> bool:
 	_test_monte_carlo_rtp_and_upgrades()
 	_test_procedural_slot_module_nodes()
 	_test_slot_economy_tito_and_upgrades_integration()
+	_test_slot_tito_auto_credit_and_cashout()
 	_test_slot_sfx_and_main_scene_hot_switch()
 	_test_phase3_juice_state_machines()
 	_test_slot_button_clarity_and_states()
@@ -361,6 +362,166 @@ func _test_slot_economy_tito_and_upgrades_integration() -> void:
 	var cashed: int = int(gs.call("cash_out_all"))
 	assert(cashed == expected_vip, "TITO 凭条兑现应正确叠加 VIP +15%% 返利")
 
+	_free_node_tree(mod)
+	gs.call("reset_game", 100)
+
+
+func _test_slot_tito_auto_credit_and_cashout() -> void:
+	var gs: Node = root.get_node_or_null("GameState")
+	var eb: Node = root.get_node_or_null("EventBus")
+	assert(gs != null and eb != null)
+	gs.call("reset_game", 500)
+	assert(int(gs.get("SLOT_TITO_PHYSICAL_THRESHOLD")) == 20, "小额自动折现阈值应为 $20")
+
+	assert(bool(gs.call("insert_bill", 50)))
+	assert(int(gs.get("cash")) == 450 and int(gs.get("machine_credit")) == 50)
+
+	# 1) 验证 $15（< $20）中奖直接增加 machine_credit，不生成物理 PayoutVoucher
+	var auto_events: Array[Array] = []
+	var auto_cb: Callable = func(amount: int, new_credit: int) -> void:
+		auto_events.append([amount, new_credit])
+	eb.connect("slot_tito_auto_credited", auto_cb)
+
+	var win15: SlotSpinResult = SlotSpinResult.new(1001, 5)
+	win15.base_payout = 15
+	gs.call("register_finished_slot_spin", win15)
+	assert(win15.total_payout == 15)
+	assert(int(gs.get("machine_credit")) == 65, "$15 小额中奖应直接折回 machine_credit（50 -> 65），实际 %d" % int(gs.get("machine_credit")))
+	assert(int(gs.get("total_won")) == 15, "$15 自动折现应计入 total_won")
+	assert(int(gs.get("slot_total_tito_issued")) == 15, "$15 自动折现仍应计入 slot_total_tito_issued")
+	assert((gs.get("pending_vouchers") as Array).is_empty(), "$15 小额中奖不应生成去右台的物理 PayoutVoucher")
+	assert(auto_events.size() == 1 and int(auto_events[0][0]) == 15 and int(auto_events[0][1]) == 65)
+
+	# 边界校验：$19 自动折现，$20 吐物理 TITO 凭条
+	var win19: SlotSpinResult = SlotSpinResult.new(1002, 5)
+	win19.base_payout = 19
+	gs.call("register_finished_slot_spin", win19)
+	assert(int(gs.get("machine_credit")) == 84 and (gs.get("pending_vouchers") as Array).is_empty())
+
+	var win20: SlotSpinResult = SlotSpinResult.new(1003, 5)
+	win20.base_payout = 20
+	gs.call("register_finished_slot_spin", win20)
+	assert(int(gs.get("machine_credit")) == 84, "$20 达到阈值后不应直接加 machine_credit")
+	assert((gs.get("pending_vouchers") as Array).size() == 1, "$20 达到阈值应生成 1 张物理 PayoutVoucher")
+
+	# 2) 验证 $25（>= $20）中奖生成物理 PayoutVoucher 且不直接加 machine_credit
+	var credit_before_25: int = int(gs.get("machine_credit"))
+	var won_before_25: int = int(gs.get("total_won"))
+	var win25: SlotSpinResult = SlotSpinResult.new(1004, 5)
+	win25.base_payout = 25
+	gs.call("register_finished_slot_spin", win25)
+	assert(int(gs.get("machine_credit")) == credit_before_25, "$25 大额中奖不应直接增加 machine_credit")
+	assert(int(gs.get("total_won")) == won_before_25, "$25 物理凭条在右台兑现前不应提前计入 total_won")
+	assert((gs.get("pending_vouchers") as Array).size() == 2, "$25 中奖应新增 1 张物理 PayoutVoucher")
+	var v25: PayoutVoucher = (gs.get("pending_vouchers") as Array)[1] as PayoutVoucher
+	assert(v25.payout == 25 and v25.visual_kind == PayoutVoucher.VISUAL_TITO_SLIP)
+	assert(int(gs.get("slot_total_tito_issued")) == 15 + 19 + 20 + 25)
+	eb.disconnect("slot_tito_auto_credited", auto_cb)
+
+	# 3) 老虎机模块联动：小额折现音效/VFD/AUTO 不断流、大额 TITO 打印、multiplier_pop 与主动退票
+	gs.call("reset_game", 500)
+	assert(bool(gs.call("unlock_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
+	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
+	assert(bool(gs.call("insert_bill", 50)))
+
+	var slot_scene: PackedScene = ResourceLoader.load("res://scenes/slot_machine.tscn") as PackedScene
+	var mod: Node3D = slot_scene.instantiate() as Node3D
+	root.add_child(mod)
+	var eng: SlotMachineEngine = mod.call("get_engine") as SlotMachineEngine
+	assert(mod.find_child("TitoSlotArea", true, false) != null, "老虎机应具备可点击的 TITO 退票槽区域 TitoSlotArea")
+
+	var sfx_events: Array[String] = []
+	var sfx_cb: Callable = func(sfx_name: String, _pitch: float) -> void:
+		sfx_events.append(sfx_name)
+	eb.connect("sfx_requested", sfx_cb)
+
+	# 查找 $5 下注下纯小额（1 ~ 19 且无 WILD）、含 WILD 翻倍、以及 >= $20 的固定停点
+	var small_plain_stops: Array[int] = []
+	var wild_win_stops: Array[int] = []
+	var big_stops: Array[int] = []
+	for i0: int in range(16):
+		for i1: int in range(16):
+			for i2: int in range(16):
+				var stops: Array[int] = [i0, i1, i2]
+				var cand: SlotSpinResult = eng.evaluate_stops(stops, 5, false)
+				if cand.base_payout <= 0:
+					continue
+				var has_w: bool = false
+				for wl: Dictionary in cand.winning_lines:
+					if int(wl.get("wild_count", 0)) > 0:
+						has_w = true
+						break
+				if small_plain_stops.is_empty() and not has_w and cand.base_payout < 20:
+					small_plain_stops = stops
+				if wild_win_stops.is_empty() and has_w:
+					wild_win_stops = stops
+				if big_stops.is_empty() and not has_w and cand.base_payout >= 20:
+					big_stops = stops
+				if not small_plain_stops.is_empty() and not wild_win_stops.is_empty() and not big_stops.is_empty():
+					break
+			if not small_plain_stops.is_empty() and not wild_win_stops.is_empty() and not big_stops.is_empty():
+				break
+		if not small_plain_stops.is_empty() and not wild_win_stops.is_empty() and not big_stops.is_empty():
+			break
+	assert(not small_plain_stops.is_empty() and not wild_win_stops.is_empty() and not big_stops.is_empty())
+
+	# 3a) 小额纯中奖：开启 AUTO 不断流、直接加机台额度、不打物理凭条、触发入账音、不误播 tito_print 与 multiplier_pop
+	mod.call("select_bet", 5)
+	mod.call("_toggle_auto_spin")
+	assert(bool(mod.call("is_auto_spin_enabled")))
+	var cred_pre: int = int(gs.get("machine_credit"))
+	sfx_events.clear()
+	eng.set_forced_stops(small_plain_stops)
+	var s_res: SlotSpinResult = mod.call("spin_immediate") as SlotSpinResult
+	assert(s_res != null and s_res.total_payout > 0 and s_res.total_payout < 20)
+	assert(int(gs.get("machine_credit")) == cred_pre - 5 + s_res.total_payout)
+	assert((gs.get("pending_vouchers") as Array).is_empty())
+	assert(not bool(mod.get("_big_win_pause")) and bool(mod.call("is_auto_spin_enabled")), "小额自动折现不得打断 AUTO")
+	assert((mod.get("_status_label") as Label3D).text == "CREDITED +$%d" % s_res.total_payout)
+	assert(sfx_events.has("tray_win_small") and not sfx_events.has("tito_print") and not sfx_events.has("multiplier_pop"))
+
+	# 3b) WILD 翻倍中奖：必须触发 multiplier_pop
+	sfx_events.clear()
+	eng.set_forced_stops(wild_win_stops)
+	var w_res: SlotSpinResult = mod.call("spin_immediate") as SlotSpinResult
+	assert(w_res != null and w_res.total_payout > 0)
+	assert(sfx_events.has("multiplier_pop"), "触发 2X/3X WILD 翻倍中奖应发出 multiplier_pop 音效")
+
+	# 3c) 大额（>= $20）中奖：生成物理 TITO 凭条并播放 tito_print，不直接加 machine_credit
+	var v_count_before: int = (gs.get("pending_vouchers") as Array).size()
+	var cred_before_big: int = int(gs.get("machine_credit"))
+	sfx_events.clear()
+	eng.set_forced_stops(big_stops)
+	var b_res: SlotSpinResult = mod.call("spin_immediate") as SlotSpinResult
+	assert(b_res != null and b_res.total_payout >= 20)
+	assert(int(gs.get("machine_credit")) == cred_before_big - 5, "大额中奖不应直接折回 machine_credit")
+	assert((gs.get("pending_vouchers") as Array).size() == v_count_before + 1)
+	assert(sfx_events.has("tito_print"), "大额中奖应保留 tito_print 音效")
+
+	# 3d) 双倍印章翻倍触发 multiplier_pop
+	assert(bool(gs.call("purchase_shop_item", Catalog.ID_DOUBLE_STAMP)))
+	sfx_events.clear()
+	eng.set_forced_stops(small_plain_stops)
+	var ds_res: SlotSpinResult = mod.call("spin_immediate") as SlotSpinResult
+	assert(ds_res != null and ds_res.payout_multiplier == 2)
+	assert(sfx_events.has("multiplier_pop"), "触发双倍印章翻倍应发出 multiplier_pop 音效")
+
+	# 3e) 主动 TITO CASHOUT（退票）：将当前 machine_credit 全部退回 cash，不重复增加 total_won
+	var cash_before_co: int = int(gs.get("cash"))
+	var credit_before_co: int = int(gs.get("machine_credit"))
+	var won_before_co: int = int(gs.get("total_won"))
+	assert(credit_before_co > 0)
+	sfx_events.clear()
+	var refunded: int = int(mod.call("cash_out_tito_credit"))
+	assert(refunded == credit_before_co, "主动退票应完整结算全部机台额度")
+	assert(int(gs.get("machine_credit")) == 0, "主动退票后机台额度应清零")
+	assert(int(gs.get("cash")) == cash_before_co + credit_before_co, "主动退票应将全部额度退回手头现金")
+	assert(int(gs.get("total_won")) == won_before_co, "主动退票不得重复计入 total_won")
+	assert(not bool(mod.call("is_auto_spin_enabled")), "主动退票应安全关闭 AUTO")
+	assert(sfx_events.has("tito_print"), "主动退票应保留 TITO 打印仪式音效")
+	assert(int(mod.call("cash_out_tito_credit")) == 0, "额度为 0 时再次退票应安全返回 0")
+
+	eb.disconnect("sfx_requested", sfx_cb)
 	_free_node_tree(mod)
 	gs.call("reset_game", 100)
 

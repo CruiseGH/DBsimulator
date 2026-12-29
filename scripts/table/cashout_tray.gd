@@ -128,6 +128,7 @@ var _suppress_cashed_callback: bool = false
 
 
 func _ready() -> void:
+	_at_cashout = GameState.current_station == "cashout"
 	_init_resources()
 	_build_tray_visuals()
 	_build_click_area()
@@ -219,6 +220,8 @@ func _update_dice_fx() -> void:
 		if _dice_light != null:
 			_dice_light.light_energy = 0.08 + w_gold * 0.08
 			_dice_light.light_color = idle_col
+	if _dice_light != null:
+		_dice_light.visible = _dice_light.light_energy > 0.005
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -341,6 +344,7 @@ func _reset_dice_pose() -> void:
 		_dice_lose_particles.visible = false
 	if _dice_light != null:
 		_dice_light.light_energy = 0.0
+		_dice_light.visible = false
 
 
 func _play_dice_roll_animation(won: bool) -> void:
@@ -444,8 +448,7 @@ func _on_station_changed(station_name: String) -> void:
 	_at_cashout = station_name == "cashout"
 	if not _at_cashout:
 		_reset_card()
-	if not _at_cashout and _hovered:
-		_on_area_mouse_exited()
+	_refresh_visuals()
 
 
 func _on_cashout_requested() -> void:
@@ -1206,6 +1209,7 @@ func _build_tray_visuals() -> void:
 	_dice_light.position = Vector3(0.0, 0.082, 0.0)
 	_dice_light.light_color = Color("#ffbe42")
 	_dice_light.light_energy = 0.0
+	_dice_light.visible = false
 	_dice_light.omni_range = 0.36
 	_dice_light.shadow_enabled = false
 	_dice_prop.add_child(_dice_light)
@@ -1271,7 +1275,7 @@ func _build_click_area() -> void:
 	_click_area.position = Vector3(0.0, 0.095, STACK_BASE_POS.z)
 	_click_area.collision_layer = 1
 	_click_area.collision_mask = 0
-	_click_area.input_ray_pickable = true
+	_click_area.input_ray_pickable = false
 
 	var shape: BoxShape3D = BoxShape3D.new()
 	shape.size = Vector3(0.86, 0.19, 0.56)
@@ -1305,6 +1309,12 @@ func _on_area_input_event(
 	_normal: Vector3,
 	_shape_idx: int
 ) -> void:
+	if not _at_cashout or GameState.current_station != "cashout":
+		return
+	if GameState.is_station_moving or GameState.is_mode_switching:
+		return
+	if GameState.is_vault_open or GameState.is_license_rack_open or not GameState.has_pending_vouchers():
+		return
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if mouse == null or not mouse.pressed or mouse.button_index != MOUSE_BUTTON_LEFT:
 		return
@@ -1312,6 +1322,10 @@ func _on_area_input_event(
 
 
 func _refresh_visuals() -> void:
+	_click_area.input_ray_pickable = _at_cashout and GameState.has_pending_vouchers()
+	if not _click_area.input_ray_pickable and _hovered:
+		_hovered = false
+		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 	if _winnings_label == null:
 		return
 	var vip_bonus: int = GameState.get_vip_cashout_bonus(_pending_total)

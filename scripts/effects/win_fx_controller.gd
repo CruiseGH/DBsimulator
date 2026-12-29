@@ -6,8 +6,7 @@ class_name WinFxController
 ## 统一调度普通中奖、大奖命中的音效、镜头震动、3D 补光脉冲、
 ## 近景比例 3D 纸屑/闪点粒子与屏幕边缘霓虹暗角闪光（无弹幕/梗文案）。
 
-const CLOSEUP_DISTANCE: float = 0.204
-const CLOSEUP_VERTICAL_OFFSET: float = 0.010
+const CLOSEUP_DISTANCE: float = TicketController.CLOSEUP_DISTANCE
 
 const COLOR_SMALL_WIN_VIGNETTE: Color = Color("#7cff9b")
 const COLOR_SMALL_WIN_LIGHT: Color = Color("#b9ff9c")
@@ -33,11 +32,8 @@ var _vignette_rect: TextureRect
 var _light_tween: Tween
 var _vignette_tween: Tween
 
-var _default_closeup_world: Transform3D = Transform3D.IDENTITY
-
 
 func _ready() -> void:
-	_compute_default_closeup_world()
 	_build_3d_fx()
 	_build_screen_overlay()
 
@@ -155,6 +151,7 @@ func _fire_slot_big_emitters(second_wave: bool) -> void:
 func trigger_tiered_win_fx(payout: int, play_default_sfx: bool = true) -> void:
 	if payout <= 0:
 		return
+	_align_anchor_to_ticket(null)
 	if payout >= 1000:
 		if play_default_sfx:
 			EventBus.sfx_requested.emit("win_big", 1.06)
@@ -194,6 +191,53 @@ func trigger_tiered_win_fx(payout: int, play_default_sfx: bool = true) -> void:
 		_pulse_light(COLOR_SMALL_WIN_LIGHT, 1.25, 0.04, 0.30)
 		_fire_emitter(_small_sparkle_left)
 		_fire_emitter(_small_sparkle_right)
+
+
+## 撕撕乐特写阶段改件倍率 / 补丁胶带改判胜利特效（仅在 final_payout > 0 时触发）。
+func trigger_ticket_upgrade_fx(
+	ticket: TicketData,
+	final_payout: int,
+	is_big_win: bool,
+	play_default_sfx: bool = false
+) -> void:
+	if final_payout <= 0:
+		return
+	var price: int = maxi(1, ticket.price) if ticket != null else 1
+	var is_super_jackpot: bool = final_payout >= 1000 or final_payout >= price * 100
+	var is_big_tier: bool = is_big_win or final_payout >= 100 or final_payout >= price * 10
+	_align_anchor_to_ticket(ticket)
+	if is_super_jackpot:
+		if play_default_sfx:
+			EventBus.sfx_requested.emit("win_big", 1.06)
+		_add_camera_trauma(0.68)
+		_pulse_light_jackpot(Color("#ffe56b"), 3.2)
+		_pulse_vignette_jackpot(Color("#ff2e63").lerp(COLOR_BIG_WIN_VIGNETTE, 0.65), 0.74)
+		_fire_emitter(_big_confetti_left)
+		_fire_emitter(_big_confetti_right)
+		_fire_emitter(_big_confetti_top)
+		_fire_emitter(_small_sparkle_left)
+		_fire_emitter(_small_sparkle_right)
+		if DisplayServer.get_name() != "headless" and is_inside_tree():
+			var wave2: Tween = create_tween()
+			wave2.tween_interval(0.30)
+			wave2.tween_callback(func() -> void:
+				if not is_instance_valid(self):
+					return
+				_fire_emitter(_big_confetti_left)
+				_fire_emitter(_big_confetti_right)
+				_fire_emitter(_big_confetti_top)
+				_add_camera_trauma(0.32)
+			)
+	elif is_big_tier:
+		if play_default_sfx:
+			EventBus.sfx_requested.emit("win_big", randf_range(0.98, 1.04))
+		_add_camera_trauma(0.45)
+		_play_big_win_fx(ticket)
+	else:
+		if play_default_sfx:
+			EventBus.sfx_requested.emit("win_small", randf_range(1.00, 1.06))
+		_add_camera_trauma(0.22)
+		_play_small_win_fx(ticket)
 
 
 func _align_anchor_to_slot_machine() -> void:
@@ -320,7 +364,7 @@ func _align_anchor_to_ticket(ticket: TicketData) -> void:
 func _resolve_ticket_world_transform(ticket: TicketData) -> Transform3D:
 	var root: Node = get_parent()
 	if root != null:
-		var controller: Node = root.get_node_or_null("TearTableRoot/TableBay/PullTabTableModule/TicketController")
+		var controller: Node = root.get_node_or_null("TearTableRoot/TableBay/ActiveTableModule/PullTabTableModule/TicketController")
 		if controller == null:
 			controller = root.get_node_or_null("TearTableRoot/TicketController")
 		if controller != null:
@@ -331,10 +375,7 @@ func _resolve_ticket_world_transform(ticket: TicketData) -> Transform3D:
 			for child: Node in controller.get_children():
 				if child is Ticket3D and (child as Node3D).is_inside_tree():
 					return (child as Node3D).global_transform
-	return _default_closeup_world
-
-
-func _compute_default_closeup_world() -> void:
+	# 主场景在子节点就绪后才移动桌面和镜头标记，回退位置必须按触发时的视轴计算。
 	var marker_xform: Transform3D = Transform3D(
 		Basis(
 			Vector3(1.0, 0.0, 0.0),
@@ -343,24 +384,18 @@ func _compute_default_closeup_world() -> void:
 		),
 		Vector3(-1.57, 1.72, 1.16)
 	)
-	var root: Node = get_parent()
 	if root != null:
 		var marker: Node3D = root.get_node_or_null("TableMarker") as Node3D
 		if marker != null:
 			marker_xform = marker.global_transform
-	var origin: Vector3 = (
-		marker_xform.origin
-		- marker_xform.basis.z * CLOSEUP_DISTANCE
-		+ marker_xform.basis.y * CLOSEUP_VERTICAL_OFFSET
-	)
-	_default_closeup_world = Transform3D(marker_xform.basis.orthonormalized(), origin)
+	var view_basis: Basis = marker_xform.basis.orthonormalized()
+	return Transform3D(view_basis, marker_xform.origin - view_basis.z * CLOSEUP_DISTANCE)
 
 
 func _build_3d_fx() -> void:
 	_fx_anchor = Node3D.new()
 	_fx_anchor.name = "TicketFxAnchor"
 	add_child(_fx_anchor)
-	_fx_anchor.global_transform = _default_closeup_world
 
 	_flash_light = OmniLight3D.new()
 	_flash_light.name = "WinFlashLight"

@@ -8,6 +8,7 @@ signal flip_changed(showing_front: bool)
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
 const BrewPubJoePrint = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const OneNationPrint = preload("res://scripts/ticket/one_nation_print.gd")
+const ShopProps = preload("res://scripts/scene/shop_prop_builder.gd")
 const PAPER_SHADER: Shader = preload("res://assets/shaders/ticket_paper.gdshader")
 const TICKET_WIDTH: float = 0.090
 const TICKET_HEIGHT: float = 0.130
@@ -103,6 +104,10 @@ var _card_size: Vector2 = Vector2(TICKET_WIDTH, TICKET_HEIGHT)
 var _face_tex_size: Vector2i = FACE_TEX_SIZE
 var _strips_root: Node3D
 var _strips: Array[PullTabStrip] = []
+var _patch_tape_node: Node3D
+var _patch_tape_local_xy: Vector2 = Vector2.ZERO
+var _patch_tape_tilt_z: float = -0.075
+var _patch_tape_tween: Tween
 var _flip_tween: Tween
 var _pulse_tween: Tween
 var _active_bakers: Array[SubViewport] = []
@@ -149,6 +154,7 @@ func setup(data: TicketData, theme: TicketThemeData) -> void:
 		_build_card_shell()
 	_clear_active_bakers()
 	_clear_strips()
+	_clear_patch_tape()
 
 	ticket_data = data
 	theme_data = theme
@@ -348,6 +354,9 @@ func set_flatness(amount: float) -> void:
 	for strip: PullTabStrip in _strips:
 		strip.position.z = TICKET_THICKNESS * 0.5 + lerpf(LIP, 0.00004, _flatness_amount)
 		strip.set_paper_shape(bow, _flatness_amount)
+	if _patch_tape_node != null and is_instance_valid(_patch_tape_node) and (_patch_tape_tween == null or not _patch_tape_tween.is_valid()):
+		_patch_tape_node.position.z = _compute_patch_surface_z(_patch_tape_local_xy.y)
+		_patch_tape_node.rotation.x = _compute_patch_surface_slope(_patch_tape_local_xy.y)
 	if _shadow_window_count > 0:
 		for i: int in range(_shadow_window_count):
 			var st: Vector4 = _shadow_states[i]
@@ -363,6 +372,20 @@ func prepare_for_pile() -> void:
 		_pulse_tween.kill()
 	if _flip_tween != null:
 		_flip_tween.kill()
+	if _patch_tape_tween != null and _patch_tape_tween.is_valid():
+		_patch_tape_tween.kill()
+		if _patch_tape_node != null and is_instance_valid(_patch_tape_node):
+			_patch_tape_node.position = Vector3(
+				_patch_tape_local_xy.x,
+				_patch_tape_local_xy.y,
+				_compute_patch_surface_z(_patch_tape_local_xy.y)
+			)
+			_patch_tape_node.rotation = Vector3(
+				_compute_patch_surface_slope(_patch_tape_local_xy.y),
+				0.0,
+				_patch_tape_tilt_z
+			)
+			_patch_tape_node.scale = Vector3.ONE
 	_reset_pull_feedback(true)
 	_card_pivot.scale = Vector3.ONE
 	_card_pivot.position = Vector3.ZERO
@@ -663,6 +686,9 @@ func _bake_canvas_to_material(
 	cache_key: String,
 	cache_dict: Dictionary
 ) -> void:
+	if DisplayServer.get_name() == "headless":
+		canvas.free()
+		return
 	var vp: SubViewport = _create_baker_viewport(canvas, tex_size)
 	_apply_texture_to_face(target_mat, vp.get_texture())
 	_finalize_viewport_bake(vp, func(baked: ImageTexture) -> void:
@@ -674,6 +700,9 @@ func _bake_canvas_to_material(
 
 
 func _bake_strip_texture(canvas: Control, cache_key: String) -> void:
+	if DisplayServer.get_name() == "headless":
+		canvas.free()
+		return
 	var target_size: Vector2i = STRIP_TEX_SIZE
 	if _karrots:
 		target_size = KarrotsPrint.TAB_SIZE * KARROTS_BAKE_SCALE
@@ -752,6 +781,144 @@ func _clear_strips() -> void:
 		if is_instance_valid(strip):
 			strip.queue_free()
 	_strips.clear()
+
+
+func _clear_patch_tape() -> void:
+	if _patch_tape_tween != null and _patch_tape_tween.is_valid():
+		_patch_tape_tween.kill()
+	_patch_tape_tween = null
+	if _patch_tape_node != null and is_instance_valid(_patch_tape_node):
+		_patch_tape_node.queue_free()
+	_patch_tape_node = null
+	_patch_tape_local_xy = Vector2.ZERO
+
+
+func has_near_miss_tape_patch() -> bool:
+	return _patch_tape_node != null and is_instance_valid(_patch_tape_node)
+
+
+func _compute_patch_surface_z(local_y: float) -> float:
+	var bow: float = BOW * (1.0 - _flatness_amount)
+	var y_norm: float = local_y / 0.065
+	return TICKET_THICKNESS * 0.5 + LIP + 0.00048 + bow * y_norm * y_norm
+
+
+func _compute_patch_surface_slope(local_y: float) -> float:
+	var bow: float = BOW * (1.0 - _flatness_amount)
+	var dz_dy: float = 2.0 * bow * local_y / (0.065 * 0.065)
+	return -atan(dz_dy)
+
+
+## 定位听牌窗口第 3 格图案（或对应主题右侧错位数字）在 _card_pivot 本地坐标中的精准贴胶带目标。
+func get_near_miss_patch_target() -> Dictionary:
+	var win_idx: int = 0
+	if ticket_data != null:
+		for i: int in range(ticket_data.windows.size()):
+			if bool(ticket_data.windows[i].get("is_near_miss", false)):
+				win_idx = i
+				break
+
+	var target_px: Rect2
+	if _karrots:
+		var w: Rect2 = KarrotsPrint.WINDOW
+		var cx: float = w.position.x + w.size.x * 0.72
+		var cy: float = w.position.y + w.size.y * 0.50
+		target_px = Rect2(cx - 88.0, cy - 64.0, 176.0, 128.0)
+	elif _one_nation:
+		var w: Rect2 = OneNationPrint.WINDOW
+		var cx: float = w.position.x + w.size.x * 0.70
+		var cy: float = w.position.y + w.size.y * 0.49
+		target_px = Rect2(cx - 88.0, cy - 66.0, 176.0, 132.0)
+	elif _brew_pub_joe:
+		var rects: Array[Rect2] = BrewPubJoePrint.get_window_rects()
+		var rect: Rect2 = rects[clampi(win_idx, 0, rects.size() - 1)]
+		var tw: float = rect.size.x * 0.44
+		var th: float = rect.size.y * 0.64
+		var cx: float = rect.position.x + rect.size.x * 0.72
+		var cy: float = rect.position.y + rect.size.y * 0.50
+		target_px = Rect2(cx - tw * 0.5, cy - th * 0.5, tw, th)
+	else:
+		var count: int = ticket_data.windows.size() if ticket_data != null and not ticket_data.windows.is_empty() else 1
+		var rects: Array[Rect2] = get_window_rects(count)
+		var rect: Rect2 = rects[clampi(win_idx, 0, rects.size() - 1)]
+		var payout_w: float = 112.0
+		var slots_w: float = rect.size.x - payout_w - 14.0
+		var slot_w: float = slots_w / 3.0
+		var cx: float = rect.position.x + 8.0 + slot_w * 2.5
+		var cy: float = rect.position.y + rect.size.y * 0.47
+		var tw: float = slot_w * 1.24
+		var th: float = minf(rect.size.y * 0.70, slot_w * 0.86)
+		target_px = Rect2(cx - tw * 0.5, cy - th * 0.5, tw, th)
+
+	var local_xy: Vector2 = _px_center_to_local(target_px)
+	var local_size: Vector2 = Vector2(
+		(target_px.size.x / float(_face_tex_size.x)) * _card_size.x,
+		(target_px.size.y / float(_face_tex_size.y)) * _card_size.y
+	)
+	return {
+		"window_index": win_idx,
+		"local_xy": local_xy,
+		"size": local_size,
+	}
+
+
+## 在听牌未中奖票面的第 3 格上执行 3D 锯齿琥珀老千胶带飞贴演出，并永久粘附于 _card_pivot 随票结算。
+func apply_near_miss_tape_patch(origin_world_pos: Vector3, is_crit: bool = false, fast_mode: bool = false) -> Node3D:
+	if _card_pivot == null:
+		return null
+	_clear_patch_tape()
+	var target: Dictionary = get_near_miss_patch_target()
+	var local_xy: Vector2 = target["local_xy"] as Vector2
+	var patch_size: Vector2 = target["size"] as Vector2
+	_patch_tape_local_xy = local_xy
+	var uid_seed: int = ticket_data.ticket_uid if ticket_data != null else 1
+	var tilt_sign: float = -1.0 if (uid_seed % 2 == 0) else 1.0
+	_patch_tape_tilt_z = tilt_sign * deg_to_rad(5.2 + float(uid_seed % 4) * 0.8)
+
+	var tape: Node3D = ShopProps.new().build_ticket_patch_tape(patch_size.x, patch_size.y, is_crit)
+	_card_pivot.add_child(tape)
+	_patch_tape_node = tape
+
+	var final_pos: Vector3 = Vector3(local_xy.x, local_xy.y, _compute_patch_surface_z(local_xy.y))
+	var final_rot: Vector3 = Vector3(_compute_patch_surface_slope(local_xy.y), 0.0, _patch_tape_tilt_z)
+
+	if DisplayServer.get_name() == "headless" or not is_inside_tree():
+		tape.position = final_pos
+		tape.rotation = final_rot
+		tape.scale = Vector3.ONE
+		return tape
+
+	var start_local: Vector3 = _card_pivot.to_local(origin_world_pos)
+	var mid_pos: Vector3 = start_local.lerp(final_pos, 0.56) + Vector3(0.0, 0.018, 0.055)
+	var approach_pos: Vector3 = final_pos + Vector3(0.0, 0.002, 0.014)
+	var start_rot: Vector3 = Vector3(0.42, -0.35, _patch_tape_tilt_z + 0.32 * tilt_sign)
+
+	tape.position = start_local
+	tape.rotation = start_rot
+	tape.scale = Vector3(0.45, 0.45, 1.0)
+
+	var fly_time: float = 0.14 if fast_mode else 0.22
+	var press_time: float = 0.045 if fast_mode else 0.065
+	var settle_time: float = 0.055 if fast_mode else 0.085
+
+	_patch_tape_tween = create_tween()
+	_patch_tape_tween.tween_method(
+		func(t: float) -> void:
+			if not is_instance_valid(tape):
+				return
+			var inv: float = 1.0 - t
+			tape.position = inv * inv * start_local + 2.0 * inv * t * mid_pos + t * t * approach_pos
+			tape.rotation = start_rot.lerp(final_rot, smoothstep(0.0, 1.0, t))
+			var s: float = lerpf(0.55, 1.06, smoothstep(0.0, 1.0, t))
+			tape.scale = Vector3(s, s, 1.0),
+		0.0,
+		1.0,
+		fly_time
+	).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_patch_tape_tween.tween_property(tape, "position", final_pos, press_time).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	_patch_tape_tween.parallel().tween_property(tape, "scale", Vector3(1.07, 0.94, 1.0), press_time).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	_patch_tape_tween.tween_property(tape, "scale", Vector3.ONE, settle_time).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	return tape
 
 
 func _clear_active_bakers() -> void:

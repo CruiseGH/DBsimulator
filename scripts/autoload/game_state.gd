@@ -1,9 +1,11 @@
 extends Node
 
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
+const Stages = preload("res://scripts/core/stage_progression.gd")
 
 const DEFAULT_STARTING_CASH: int = 100
 const PITY_TICKETS_REQUIRED: int = 40
+const SLOT_TITO_PHYSICAL_THRESHOLD: int = 20
 
 var cash: int = DEFAULT_STARTING_CASH
 var machine_credit: int = 0
@@ -32,7 +34,13 @@ var trash_count: int = 0
 var pity_tickets_required: int = PITY_TICKETS_REQUIRED
 var table_state: Dictionary = {}
 var is_muted: bool = false
+var is_bgm_muted: bool = false
 var is_test_mode: bool = false
+
+## 阶段场租目标与分阶段成长池状态
+var current_stage: int = 1
+var stages_cleared: int = 0
+var max_unlocked_slot_bet: int = Stages.DEFAULT_SLOT_MAX_BET
 
 ## 多博彩项目模式管理状态
 var unlocked_game_modes: Array[String] = [GameModeRegistry.MODE_PULL_TAB]
@@ -53,6 +61,10 @@ var last_cashout_bonus: int = 0
 var last_cashout_dice_result: Dictionary = {}
 var last_bill_bonus_credit: int = 0
 var vault_shop_slots: Array[String] = []
+var _vault_bottom_slots_by_mode: Dictionary = {}
+var _vault_top_slots: Array[String] = []
+var _vault_hovered_item_id: String = ""
+var _vault_restock_pending: bool = false
 var shop_refresh_count: int = 0
 
 ## 随机数发生器（支持测试覆盖概率判定）
@@ -67,12 +79,10 @@ func _ready() -> void:
 	rng.randomize()
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.vault_shop_toggled.connect(_on_vault_shop_toggled)
+	EventBus.shop_item_hovered.connect(_on_shop_item_hovered)
 	EventBus.license_rack_toggled.connect(_on_license_rack_toggled)
-	var master_idx: int = AudioServer.get_bus_index("Master")
-	if master_idx >= 0:
-		AudioServer.set_bus_mute(master_idx, is_muted)
 	shop_refresh_count = 0
-	roll_vault_shop_slots(false)
+	_sync_vault_shop_slots()
 
 
 func set_speed_cutter_crit_roll_override(roll_value: float) -> void:
@@ -165,6 +175,23 @@ func _on_station_changed(station_name: String) -> void:
 
 func _on_vault_shop_toggled(is_open: bool) -> void:
 	is_vault_open = is_open
+	if is_open:
+		_flush_vault_restock()
+	else:
+		_vault_hovered_item_id = ""
+
+
+func _on_shop_item_hovered(item_id: String) -> void:
+	if _vault_restock_pending and item_id != _vault_hovered_item_id:
+		# 避免在展品的鼠标事件里重建货架。
+		_flush_vault_restock.call_deferred()
+	_vault_hovered_item_id = item_id
+
+
+func _flush_vault_restock() -> void:
+	# 关柜后不再启动展品动画，未显示的补位留到下次开柜。
+	if _vault_restock_pending and is_vault_open:
+		_sync_vault_shop_slots()
 
 
 func _on_license_rack_toggled(is_open: bool) -> void:
@@ -241,6 +268,17 @@ func spend_slot_bet(bet_amount: int, anneal: bool = false) -> bool:
 	if fee > 0:
 		EventBus.money_changed.emit(cash, -fee)
 	return true
+
+
+## 老虎机主动 TITO 退票结算：将当前机台全部额度退回手头现金（保持净盈亏守恒，不重复计入 total_won）。
+func cash_out_slot_credit() -> int:
+	if machine_credit <= 0 or is_slot_spinning or is_dispensing:
+		return 0
+	var amount: int = machine_credit
+	machine_credit = 0
+	EventBus.machine_credit_changed.emit(machine_credit)
+	add_cash(amount)
+	return amount
 
 
 func set_slot_spinning(spinning: bool) -> void:
@@ -329,15 +367,21 @@ func register_finished_slot_spin(result: SlotSpinResult) -> void:
 			slot_best_win = result.total_payout
 		slot_total_tito_issued += result.total_payout
 
-		create_payout_voucher(
-			PayoutVoucher.MODE_SLOT_MACHINE,
-			PayoutVoucher.VISUAL_TITO_SLIP,
-			result.total_payout,
-			result.bet_amount,
-			result.get_display_title(),
-			result.is_big_win(),
-			result
-		)
+		if result.total_payout < SLOT_TITO_PHYSICAL_THRESHOLD:
+			machine_credit += result.total_payout
+			total_won += result.total_payout
+			EventBus.machine_credit_changed.emit(machine_credit)
+			EventBus.slot_tito_auto_credited.emit(result.total_payout, machine_credit)
+		else:
+			create_payout_voucher(
+				PayoutVoucher.MODE_SLOT_MACHINE,
+				PayoutVoucher.VISUAL_TITO_SLIP,
+				result.total_payout,
+				result.bet_amount,
+				result.get_display_title(),
+				result.is_big_win(),
+				result
+			)
 	else:
 		loss_streak += 1
 		EventBus.loss_streak_changed.emit(loss_streak)
@@ -347,45 +391,54 @@ func register_finished_slot_spin(result: SlotSpinResult) -> void:
 	EventBus.slot_spin_finished.emit(result)
 
 
+## 尝试对已全撕完的听牌未中奖票应用「老千补丁胶带」（幂等，不会重复消耗充能）。
+## 供 TicketController 在收票前即时触发贴胶带演出，也可由 register_finished_ticket 兜底调用。
+func try_apply_near_miss_tape(ticket: TicketData) -> bool:
+	if ticket == null or ticket.is_near_miss_patched or not ticket.is_fully_opened():
+		return false
+	if ticket.get_base_payout() != 0 or not ticket.has_near_miss() or near_miss_tape_charges <= 0:
+		return false
+	near_miss_tape_charges -= 1
+	var tape_crit: bool = _roll_near_miss_tape() < Catalog.NEAR_MISS_TAPE_CRIT_CHANCE
+	var patched_payout: int = (
+		Catalog.NEAR_MISS_TAPE_CRIT_PAYOUT if tape_crit else Catalog.NEAR_MISS_TAPE_BASE_PAYOUT
+	)
+	ticket.is_near_miss_patched = true
+	ticket.near_miss_tape_payout = patched_payout
+	ticket.recalculate_total_payout()
+	EventBus.upgrade_state_changed.emit(Catalog.ID_NEAR_MISS_TAPE, near_miss_tape_charges)
+	EventBus.sfx_requested.emit("tape_patch", 1.12 if tape_crit else randf_range(0.96, 1.04))
+	if tape_crit:
+		EventBus.toast_requested.emit(
+			"胶带补出大奖 $%d，余 %d 次" % [patched_payout, near_miss_tape_charges],
+			"jackpot"
+		)
+	else:
+		EventBus.toast_requested.emit(
+			"胶带补出 $%d，余 %d 次" % [patched_payout, near_miss_tape_charges],
+			"win"
+		)
+	return true
+
+
 func register_finished_ticket(ticket: TicketData) -> void:
 	if ticket == null or ticket.is_registered or not ticket.is_fully_opened():
 		return
 	ticket.is_registered = true
 	tickets_opened_count += 1
 
-	var base_payout: int = ticket.get_base_payout()
-	ticket.is_near_miss_patched = false
-	ticket.near_miss_tape_payout = 0
+	var already_patched: bool = ticket.is_near_miss_patched and ticket.near_miss_tape_payout > 0
+	if not already_patched:
+		ticket.is_near_miss_patched = false
+		ticket.near_miss_tape_payout = 0
 	ticket.is_precision_cut = false
 	ticket.cold_streak_stacks = 0
 	ticket.cold_streak_multiplier = 1.0
 	ticket.payout_multiplier = 1
 	ticket.recalculate_total_payout()
 
-	# 1-2) 老千补丁胶带：基础奖金为 0 且存在听牌窗口且有充能 -> 自动消耗 1 次改命
-	var tape_triggered: bool = false
-	if base_payout == 0 and ticket.has_near_miss() and near_miss_tape_charges > 0:
-		near_miss_tape_charges -= 1
-		tape_triggered = true
-		var tape_crit: bool = _roll_near_miss_tape() < Catalog.NEAR_MISS_TAPE_CRIT_CHANCE
-		var patched_payout: int = (
-			Catalog.NEAR_MISS_TAPE_CRIT_PAYOUT if tape_crit else Catalog.NEAR_MISS_TAPE_BASE_PAYOUT
-		)
-		ticket.is_near_miss_patched = true
-		ticket.near_miss_tape_payout = patched_payout
-		ticket.recalculate_total_payout()
-		EventBus.upgrade_state_changed.emit(Catalog.ID_NEAR_MISS_TAPE, near_miss_tape_charges)
-		EventBus.sfx_requested.emit("tape_patch", 1.12 if tape_crit else randf_range(0.96, 1.04))
-		if tape_crit:
-			EventBus.toast_requested.emit(
-				"胶带补出大奖 $%d，余 %d 次" % [patched_payout, near_miss_tape_charges],
-				"jackpot"
-			)
-		else:
-			EventBus.toast_requested.emit(
-				"胶带补出 $%d，余 %d 次" % [patched_payout, near_miss_tape_charges],
-				"win"
-			)
+	# 1-2) 老千补丁胶带：若未提前贴片且满足条件，在此兜底自动消耗 1 次改命
+	var tape_triggered: bool = already_patched or try_apply_near_miss_tape(ticket)
 
 	# 3) 镀金拆票刀：奖金 > 0 且 <= 25 -> 35% 概率精密切割暴击（ceili(payout * 1.5)）
 	var crit_triggered: bool = false
@@ -568,9 +621,10 @@ func cash_out_with_dice() -> Dictionary:
 	last_cashout_bonus = vip_bonus
 	var subtotal: int = base_total + vip_bonus
 	var won: bool = _roll_cashout_dice() < Catalog.CASHOUT_DICE_WIN_CHANCE
-	var final_amount: int = (
-		subtotal * 2 if won else ceili(float(subtotal) * Catalog.CASHOUT_DICE_LOSE_MULTIPLIER)
+	var dice_multiplier: float = (
+		Catalog.CASHOUT_DICE_WIN_MULTIPLIER if won else Catalog.CASHOUT_DICE_LOSE_MULTIPLIER
 	)
+	var final_amount: int = (subtotal * roundi(dice_multiplier * 100.0) + 99) / 100
 	if final_amount > 0:
 		total_won += final_amount
 		add_cash(final_amount)
@@ -590,18 +644,24 @@ func cash_out_with_dice() -> Dictionary:
 		EventBus.sfx_requested.emit("dice_win", randf_range(0.98, 1.05))
 		if vip_bonus > 0:
 			EventBus.toast_requested.emit(
-				"掷骰赢了，奖金 $%d 加返利 $%d 翻倍至 $%d" % [base_total, vip_bonus, final_amount],
+				"掷骰赢了，奖金 $%d 加返利 $%d 按 ×%.2f 得 $%d" % [
+					base_total, vip_bonus, Catalog.CASHOUT_DICE_WIN_MULTIPLIER, final_amount
+				],
 				"jackpot"
 			)
 		else:
 			EventBus.toast_requested.emit(
-				"掷骰赢了，$%d 翻倍至 $%d" % [subtotal, final_amount],
+				"掷骰赢了，$%d 按 ×%.2f 得 $%d" % [
+					subtotal, Catalog.CASHOUT_DICE_WIN_MULTIPLIER, final_amount
+				],
 				"jackpot"
 			)
 	else:
 		EventBus.sfx_requested.emit("dice_lose", randf_range(0.96, 1.04))
 		EventBus.toast_requested.emit(
-			"掷骰输了，$%d 减半得 $%d" % [subtotal, final_amount],
+			"掷骰输了，$%d 按 ×%.2f 保底得 $%d" % [
+				subtotal, Catalog.CASHOUT_DICE_LOSE_MULTIPLIER, final_amount
+			],
 			"meme"
 		)
 	return result
@@ -689,6 +749,8 @@ func purchase_shop_item(item_id: String) -> bool:
 	EventBus.money_changed.emit(cash, -cost)
 	EventBus.shop_item_purchased.emit(item_id, new_value, cost)
 	EventBus.upgrade_state_changed.emit(item_id, new_value)
+	if item.is_maxed(new_value):
+		_restock_sold_out_vault_slots(item_id)
 	return true
 
 
@@ -701,7 +763,7 @@ func set_active_game(game_id: String) -> void:
 	active_game_id = normalized
 	active_game_mode = normalized
 	EventBus.active_game_changed.emit(active_game_id)
-	roll_vault_shop_slots(false)
+	_sync_vault_shop_slots()
 
 
 func set_mode_switch_guard(guard: Callable) -> void:
@@ -805,7 +867,7 @@ func commit_active_game_mode(mode_id: String) -> void:
 	active_game_id = normalized
 	if changed:
 		EventBus.active_game_changed.emit(active_game_id)
-		roll_vault_shop_slots(false)
+		_sync_vault_shop_slots()
 		EventBus.game_mode_changed.emit(active_game_mode)
 
 
@@ -909,32 +971,56 @@ func _roll_row_slots(
 	return row
 
 
-func roll_vault_shop_slots(prefer_different: bool = false) -> void:
-	var prev_top: Array[String] = []
-	for i: int in range(Catalog.SHOP_TOP_SLOT_COUNT):
-		prev_top.append(vault_shop_slots[i] if i < vault_shop_slots.size() else "")
-	var prev_bottom: Array[String] = []
-	for i: int in range(Catalog.SHOP_BOTTOM_SLOT_COUNT):
-		var idx: int = Catalog.SHOP_TOP_SLOT_COUNT + i
-		prev_bottom.append(vault_shop_slots[idx] if idx < vault_shop_slots.size() else "")
-
-	var top_row: Array[String] = _roll_row_slots(
-		get_available_global_shop_candidates(),
-		prev_top,
-		Catalog.SHOP_TOP_SLOT_COUNT,
-		prefer_different
-	)
-	var bottom_row: Array[String] = _roll_row_slots(
-		get_available_game_shop_candidates(active_game_id),
-		prev_bottom,
-		Catalog.SHOP_BOTTOM_SLOT_COUNT,
-		prefer_different
-	)
+func _sync_vault_shop_slots(paid_refresh: bool = false) -> void:
+	_vault_restock_pending = false
+	if paid_refresh or _vault_top_slots.is_empty():
+		_vault_top_slots = _roll_row_slots(
+			get_available_global_shop_candidates(), _vault_top_slots, Catalog.SHOP_TOP_SLOT_COUNT, paid_refresh
+		)
+	var bottom_row: Array[String] = []
+	bottom_row = _vault_bottom_slots_by_mode.get(active_game_id, bottom_row)
+	if paid_refresh or bottom_row.is_empty():
+		bottom_row = _roll_row_slots(
+			get_available_game_shop_candidates(active_game_id), bottom_row, Catalog.SHOP_BOTTOM_SLOT_COUNT, paid_refresh
+		)
+		_vault_bottom_slots_by_mode[active_game_id] = bottom_row
 
 	vault_shop_slots.clear()
-	vault_shop_slots.append_array(top_row)
+	vault_shop_slots.append_array(_vault_top_slots)
 	vault_shop_slots.append_array(bottom_row)
 	EventBus.vault_shop_slots_changed.emit(vault_shop_slots.duplicate(), get_shop_refresh_cost())
+
+
+func _restock_sold_out_vault_slots(purchased_id: String = "") -> void:
+	var visible_changed: bool = _restock_vault_row(_vault_top_slots, get_available_global_shop_candidates())
+	for mode_id: String in _vault_bottom_slots_by_mode:
+		var row: Array[String] = _vault_bottom_slots_by_mode[mode_id]
+		if _restock_vault_row(row, get_available_game_shop_candidates(mode_id)) and mode_id == active_game_id:
+			visible_changed = true
+	if not visible_changed:
+		return
+	# 立即更新缓存，等鼠标移开再替换展品，保留购买动画并防止连点买到新商品。
+	if not purchased_id.is_empty() and purchased_id == _vault_hovered_item_id:
+		_vault_restock_pending = true
+	else:
+		_sync_vault_shop_slots()
+
+
+func _restock_vault_row(row: Array[String], candidates: Array[String]) -> bool:
+	for item_id: String in row:
+		candidates.erase(item_id)
+	var changed: bool = false
+	for i: int in range(row.size()):
+		if row[i].is_empty() or not is_shop_item_maxed(row[i]):
+			continue
+		changed = true
+		if candidates.is_empty():
+			row[i] = ""
+		else:
+			var index: int = rng.randi_range(0, candidates.size() - 1)
+			row[i] = candidates[index]
+			candidates.remove_at(index)
+	return changed
 
 
 func refresh_vault_shop() -> bool:
@@ -948,7 +1034,7 @@ func refresh_vault_shop() -> bool:
 	total_spent += cost
 	shop_refresh_count += 1
 	EventBus.money_changed.emit(cash, -cost)
-	roll_vault_shop_slots(true)
+	_sync_vault_shop_slots(true)
 	return true
 
 
@@ -1032,13 +1118,17 @@ func update_table_state(state: Dictionary) -> void:
 
 
 func set_muted(muted: bool) -> void:
-	var master_idx: int = AudioServer.get_bus_index("Master")
-	if master_idx >= 0:
-		AudioServer.set_bus_mute(master_idx, muted)
 	if is_muted == muted:
 		return
 	is_muted = muted
 	EventBus.audio_mute_changed.emit(is_muted)
+
+
+func set_bgm_muted(muted: bool) -> void:
+	if is_bgm_muted == muted:
+		return
+	is_bgm_muted = muted
+	EventBus.bgm_mute_changed.emit(is_bgm_muted)
 
 
 func set_test_mode(enabled: bool) -> void:
@@ -1115,22 +1205,72 @@ func debug_max_all_upgrades(consumable_charges: int = 10) -> int:
 				changed_count += 1
 				EventBus.upgrade_state_changed.emit(item.item_id, item.max_level)
 	if changed_count > 0:
-		roll_vault_shop_slots(false)
+		_restock_sold_out_vault_slots()
 	return changed_count
 
 
+func get_current_stage_config() -> Stages.StageTierConfig:
+	return Stages.get_stage_config(current_stage)
+
+
+func can_pay_stage_rent() -> bool:
+	var cfg: Stages.StageTierConfig = get_current_stage_config()
+	if cfg == null or cfg.rent_cost <= 0:
+		return false
+	return cash >= cfg.rent_cost
+
+
+func pay_stage_rent() -> bool:
+	if not can_pay_stage_rent():
+		return false
+	var cfg: Stages.StageTierConfig = get_current_stage_config()
+	var net_delta: int = cfg.reward_cash - cfg.rent_cost
+	cash += net_delta
+	total_spent += cfg.rent_cost
+	if cfg.reward_cash > 0:
+		total_won += cfg.reward_cash
+	if cfg.reward_double_stamps > 0:
+		double_stamp_charges += cfg.reward_double_stamps
+	if cfg.unlock_slot_max_bet > max_unlocked_slot_bet:
+		max_unlocked_slot_bet = cfg.unlock_slot_max_bet
+	stages_cleared += 1
+	current_stage += 1
+
+	EventBus.money_changed.emit(cash, net_delta)
+	if cfg.reward_double_stamps > 0:
+		EventBus.upgrade_state_changed.emit(Catalog.ID_DOUBLE_STAMP, double_stamp_charges)
+	EventBus.stage_progressed.emit(current_stage, cfg.unlock_summary)
+	return true
+
+
+func get_unlocked_slot_bet_tiers() -> Array[int]:
+	var tiers: Array[int] = []
+	for tier: int in SlotMachineConfig.BET_TIERS:
+		if tier <= max_unlocked_slot_bet:
+			tiers.append(tier)
+	if tiers.is_empty():
+		tiers.append(SlotMachineConfig.DEFAULT_BET)
+	return tiers
+
+
+func is_slot_bet_unlocked(bet_amount: int) -> bool:
+	return SlotMachineConfig.is_valid_bet(bet_amount) and bet_amount <= max_unlocked_slot_bet
+
+
+func get_min_playable_bet_for_active_mode() -> int:
+	if active_game_mode == GameModeRegistry.MODE_SLOT_MACHINE:
+		return SlotMachineConfig.BET_TIERS[0]
+	return 1
+
+
 func is_bankrupt() -> bool:
-	return (
-		cash <= 0
-		and machine_credit <= 0
-		and unopened_tickets.is_empty()
-		and pending_vouchers.is_empty()
-		and pending_win_tickets.is_empty()
-		and not has_active_ticket
-		and not is_dispensing
-		and not is_slot_spinning
-		and trash_count < maxi(1, pity_tickets_required)
-	)
+	if not unopened_tickets.is_empty() or has_active_ticket or is_dispensing or is_slot_spinning:
+		return false
+	if has_pending_vouchers() or trash_count >= pity_tickets_required:
+		return false
+	if machine_credit >= get_min_playable_bet_for_active_mode():
+		return false
+	return cash < 10
 
 
 func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
@@ -1166,9 +1306,16 @@ func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
 	is_vault_open = false
 	is_license_rack_open = false
 	is_test_mode = false
+	current_stage = 1
+	stages_cleared = 0
+	max_unlocked_slot_bet = Stages.DEFAULT_SLOT_MAX_BET
 	last_cashout_bonus = 0
 	last_cashout_dice_result.clear()
 	last_bill_bonus_credit = 0
+	_vault_bottom_slots_by_mode.clear()
+	_vault_top_slots.clear()
+	_vault_hovered_item_id = ""
+	_vault_restock_pending = false
 	shop_refresh_count = 0
 	_speed_cutter_crit_roll_override = -1.0
 	_near_miss_tape_roll_override = -1.0
@@ -1185,7 +1332,7 @@ func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
 	EventBus.loss_streak_changed.emit(0)
 	EventBus.active_game_changed.emit(active_game_id)
 	EventBus.game_mode_changed.emit(active_game_mode)
-	roll_vault_shop_slots(false)
+	_sync_vault_shop_slots()
 	EventBus.active_ticket_changed.emit(false)
 	EventBus.machine_dispensing_changed.emit(false)
 	EventBus.trash_count_changed.emit(0)

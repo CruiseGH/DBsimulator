@@ -33,9 +33,12 @@ func _process(_delta: float) -> bool:
 	_test_cold_streak_policy()
 	_test_cashout_dice()
 	_test_full_combo_pipeline_and_reset()
+	_test_bankruptcy_thresholds()
+	_test_vault_mode_cache()
 	_test_dynamic_slots_and_refresh()
 	_test_all_10_prop_models_and_vault_shop_3d()
 	_test_motion_envelopes()
+	_test_near_miss_ticket_tape_patch()
 	_test_shop_prop_motion_parity_and_shaders()
 	_test_sfx_bank()
 	_test_vault_scene_nodes_in_packed_scene()
@@ -61,34 +64,53 @@ func _make_opened_ticket(uid: int, payout: int, near_miss: bool = false) -> Tick
 func _test_catalog() -> void:
 	var items: Array[Catalog.ShopItemData] = Catalog.get_all_items()
 	assert(items.size() == 15, "商品目录总数应为 15 款（5 通用 + 5 撕撕乐 + 5 老虎机），实际 %d" % items.size())
-	assert(Catalog.get_next_price(Catalog.ID_DEAL_SCANNER, 0) == 50)
-	assert(Catalog.get_next_price(Catalog.ID_PITY_BOWL_UPGRADE, 0) == 40)
-	assert(Catalog.get_next_price(Catalog.ID_PITY_BOWL_UPGRADE, 1) == 85)
+	assert(Catalog.get_next_price(Catalog.ID_DEAL_SCANNER, 0) == 45)
+	assert(Catalog.get_next_price(Catalog.ID_PITY_BOWL_UPGRADE, 0) == 50)
+	assert(Catalog.get_next_price(Catalog.ID_PITY_BOWL_UPGRADE, 1) == 130)
 	assert(Catalog.is_item_maxed(Catalog.ID_PITY_BOWL_UPGRADE, 2))
-	assert(Catalog.get_next_price(Catalog.ID_SPEED_CUTTER, 0) == 55)
-	assert(Catalog.get_next_price(Catalog.ID_VIP_CASHOUT_CARD, 0) == 75)
+	var bowl_lv0: Dictionary = Catalog.get_pity_bowl_spec(0)
+	var bowl_lv1: Dictionary = Catalog.get_pity_bowl_spec(1)
+	var bowl_lv2: Dictionary = Catalog.get_pity_bowl_spec(2)
+	assert(int(bowl_lv0["tickets_required"]) == 40 and int(bowl_lv0["rebate_amount"]) == 5)
+	assert(int(bowl_lv1["tickets_required"]) == 32 and int(bowl_lv1["rebate_amount"]) == 6)
+	assert(int(bowl_lv2["tickets_required"]) == 25 and int(bowl_lv2["rebate_amount"]) == 7)
+	assert(Catalog.get_next_price(Catalog.ID_SPEED_CUTTER, 0) == 65)
+	assert(Catalog.get_next_price(Catalog.ID_VIP_CASHOUT_CARD, 0) == 140)
 	assert(Catalog.VIP_CASHOUT_THRESHOLD == 100, "VIP 返利触发门槛应为 $100")
-	assert(Catalog.get_next_price(Catalog.ID_DOUBLE_STAMP, 0) == 35)
-	assert(Catalog.get_next_price(Catalog.ID_DOUBLE_STAMP, 15) == 35)
+	assert(absf(Catalog.VIP_CASHOUT_BONUS_RATE - 0.12) < 0.0001, "VIP 返利率应为 12%")
+	assert(Catalog.get_next_price(Catalog.ID_DOUBLE_STAMP, 0) == 75)
+	assert(Catalog.get_next_price(Catalog.ID_DOUBLE_STAMP, 15) == 75)
 	assert(Catalog.get_item(Catalog.ID_DOUBLE_STAMP).charge_grant == 3)
 	assert(not Catalog.is_item_maxed(Catalog.ID_DOUBLE_STAMP, 15))
-	assert(Catalog.get_next_price(Catalog.ID_HIGH_BILL_MODULE, 0) == 65)
-	assert(Catalog.HIGH_BILL_BONUS_CREDIT == 15)
+	assert(Catalog.get_next_price(Catalog.ID_HIGH_BILL_MODULE, 0) == 120)
+	assert(Catalog.HIGH_BILL_BONUS_CREDIT == 8)
 
 	# 第二批 4 款道具定价与参数校验
-	assert(Catalog.get_next_price(Catalog.ID_NEAR_MISS_TAPE, 0) == 25)
-	assert(Catalog.get_next_price(Catalog.ID_NEAR_MISS_TAPE, 9) == 25)
+	assert(Catalog.get_next_price(Catalog.ID_NEAR_MISS_TAPE, 0) == 45)
+	assert(Catalog.get_next_price(Catalog.ID_NEAR_MISS_TAPE, 9) == 45)
 	assert(Catalog.get_item(Catalog.ID_NEAR_MISS_TAPE).charge_grant == 3)
 	assert(not Catalog.is_item_maxed(Catalog.ID_NEAR_MISS_TAPE, 9))
+	assert(absf(Catalog.NEAR_MISS_TAPE_CRIT_CHANCE - 0.25) < 0.0001)
+	assert(Catalog.NEAR_MISS_TAPE_BASE_PAYOUT == 10 and Catalog.NEAR_MISS_TAPE_CRIT_PAYOUT == 30)
 	assert(Catalog.get_next_price(Catalog.ID_LUCKY_MAGNET, 0) == 45)
-	assert(Catalog.get_next_price(Catalog.ID_LUCKY_MAGNET, 1) == 95)
+	assert(Catalog.get_next_price(Catalog.ID_LUCKY_MAGNET, 1) == 110)
 	assert(Catalog.is_item_maxed(Catalog.ID_LUCKY_MAGNET, 2))
 	assert(absf(Catalog.get_lucky_magnet_chance(1) - 0.18) < 0.0001)
 	assert(absf(Catalog.get_lucky_magnet_chance(2) - 0.35) < 0.0001)
-	assert(Catalog.get_next_price(Catalog.ID_COLD_STREAK_POLICY, 0) == 45)
+	assert(Catalog.get_next_price(Catalog.ID_COLD_STREAK_POLICY, 0) == 55)
 	assert(Catalog.is_item_maxed(Catalog.ID_COLD_STREAK_POLICY, 1))
-	assert(Catalog.get_next_price(Catalog.ID_CASHOUT_DICE, 0) == 60)
+	assert(Catalog.get_next_price(Catalog.ID_CASHOUT_DICE, 0) == 95)
 	assert(Catalog.is_item_maxed(Catalog.ID_CASHOUT_DICE, 1))
+	assert(absf(Catalog.CASHOUT_DICE_WIN_MULTIPLIER - 1.85) < 0.0001)
+	assert(absf(Catalog.CASHOUT_DICE_LOSE_MULTIPLIER - 0.30) < 0.0001)
+
+	# 老虎机专精 5 款道具阶段化定价校验
+	assert(Catalog.get_next_price(Catalog.ID_SLOT_TURBO_MOTOR, 0) == 95)
+	assert(Catalog.get_next_price(Catalog.ID_SLOT_WEIGHTED_LEVER, 0) == 125)
+	assert(Catalog.get_next_price(Catalog.ID_SLOT_MAGNETIC_BRAKE, 0) == 90)
+	assert(Catalog.get_next_price(Catalog.ID_SLOT_MAGNETIC_BRAKE, 1) == 195)
+	assert(Catalog.get_next_price(Catalog.ID_SLOT_HEAT_SENSOR, 0) == 100)
+	assert(Catalog.get_next_price(Catalog.ID_SLOT_LUCKY_OIL, 0) == 55)
 
 	assert(Catalog.SHOP_TOP_SLOT_COUNT == 3)
 	assert(Catalog.SHOP_BOTTOM_SLOT_COUNT == 3)
@@ -165,7 +187,14 @@ func _test_catalog() -> void:
 			assert(not combined.contains(bad), "道具 %s 文案仍含旧晦涩术语「%s」: %s" % [item.item_id, bad, combined])
 	assert(Catalog.get_item(Catalog.ID_DEAL_SCANNER).description.contains("本盒剩余返还率"))
 	assert(Catalog.get_item(Catalog.ID_DEAL_SCANNER).description.contains("95%"))
-	assert(Catalog.get_item(Catalog.ID_PITY_BOWL_UPGRADE).description.contains("40 张返 $10"))
+	assert(Catalog.get_item(Catalog.ID_PITY_BOWL_UPGRADE).description.contains("40 张返 $5"))
+	assert(Catalog.get_item(Catalog.ID_PITY_BOWL_UPGRADE).description.contains("32 张返 $6"))
+	assert(Catalog.get_item(Catalog.ID_PITY_BOWL_UPGRADE).description.contains("25 张返 $7"))
+	assert(Catalog.get_item(Catalog.ID_VIP_CASHOUT_CARD).description.contains("12%"))
+	assert(Catalog.get_item(Catalog.ID_CASHOUT_DICE).description.contains("1.85 倍"))
+	assert(Catalog.get_item(Catalog.ID_CASHOUT_DICE).description.contains("0.30 倍"))
+	assert(Catalog.get_item(Catalog.ID_HIGH_BILL_MODULE).description.contains("$8"))
+	assert(Catalog.get_item(Catalog.ID_HIGH_BILL_MODULE).description.contains("$108"))
 	assert(Catalog.get_item(Catalog.ID_SPEED_CUTTER).description.contains("≤$25"))
 	assert(Catalog.get_item(Catalog.ID_SLOT_WEIGHTED_LEVER).description.contains("2×→3×"))
 	assert(Catalog.get_item(Catalog.ID_SLOT_WEIGHTED_LEVER).description.contains("115×"))
@@ -174,6 +203,8 @@ func _test_catalog() -> void:
 	assert(Catalog.get_item(Catalog.ID_SLOT_MAGNETIC_BRAKE).description.contains("手动急停"))
 	assert(Catalog.get_item(Catalog.ID_SLOT_HEAT_SENSOR).description.contains("三选一加抽"))
 	assert(Catalog.get_item(Catalog.ID_NEAR_MISS_TAPE).description.contains("差一格中奖"))
+	assert(Catalog.get_item(Catalog.ID_NEAR_MISS_TAPE).description.contains("75% 得 $10"))
+	assert(Catalog.get_item(Catalog.ID_NEAR_MISS_TAPE).description.contains("25% 得 $30"))
 	assert(Catalog.get_item(Catalog.ID_SLOT_LUCKY_OIL).description.contains("差一格中奖"))
 	assert(Catalog.get_item(Catalog.ID_COLD_STREAK_POLICY).display_name.contains("连输"))
 
@@ -196,52 +227,52 @@ func _test_shop_purchases_and_effects() -> void:
 	assert(gs != null, "缺少 GameState autoload")
 	gs.call("reset_game", 1000)
 
-	# 1) 票仓扫描仪 ($50) + $5 强制换新盒扣费
+	# 1) 票仓扫描仪 ($45) + $5 强制换新盒扣费
 	assert(gs.call("purchase_shop_item", Catalog.ID_DEAL_SCANNER))
 	assert(gs.call("has_upgrade", Catalog.ID_DEAL_SCANNER))
 	assert(not gs.call("purchase_shop_item", Catalog.ID_DEAL_SCANNER), "永久道具不可重复购买")
-	assert(int(gs.get("cash")) == 950)
+	assert(int(gs.get("cash")) == 955)
 	assert(gs.call("pay_force_reload", 5))
-	assert(int(gs.get("cash")) == 945)
+	assert(int(gs.get("cash")) == 950)
 	gs.call("add_cash", 5)
 
-	# 2) 回收碗 2 级升级 ($40 / $85)
+	# 2) 回收碗 2 级升级 ($50 / $130)
 	assert(gs.call("purchase_shop_item", Catalog.ID_PITY_BOWL_UPGRADE))
 	assert(int(gs.call("get_upgrade_level", Catalog.ID_PITY_BOWL_UPGRADE)) == 1)
-	assert(int(gs.get("pity_tickets_required")) == 30)
+	assert(int(gs.get("pity_tickets_required")) == 32)
 	assert(gs.call("purchase_shop_item", Catalog.ID_PITY_BOWL_UPGRADE))
 	assert(int(gs.call("get_upgrade_level", Catalog.ID_PITY_BOWL_UPGRADE)) == 2)
-	assert(int(gs.get("pity_tickets_required")) == 20)
+	assert(int(gs.get("pity_tickets_required")) == 25)
 	assert(not gs.call("purchase_shop_item", Catalog.ID_PITY_BOWL_UPGRADE), "Lv2 后不可继续购买")
-	assert(int(gs.get("cash")) == 825)
+	assert(int(gs.get("cash")) == 775)
 
-	# 3) 镀金拆票刀 ($55) & 大面额验钞模块 ($65) & VIP 返利卡 ($75)
+	# 3) 镀金拆票刀 ($65) & 大面额验钞模块 ($120) & VIP 返利卡 ($140)
 	assert(gs.call("purchase_shop_item", Catalog.ID_SPEED_CUTTER))
 	assert(gs.call("purchase_shop_item", Catalog.ID_HIGH_BILL_MODULE))
 	assert(gs.call("purchase_shop_item", Catalog.ID_VIP_CASHOUT_CARD))
-	assert(int(gs.get("cash")) == 630)
+	assert(int(gs.get("cash")) == 450)
 
-	# 4) 狂热双倍印章 ($35, +3 次/次)
+	# 4) 狂热双倍印章 ($75, +3 次/次)
 	assert(gs.call("purchase_shop_item", Catalog.ID_DOUBLE_STAMP))
 	assert(gs.call("purchase_shop_item", Catalog.ID_DOUBLE_STAMP))
 	assert(int(gs.get("double_stamp_charges")) == 6)
-	assert(int(gs.get("cash")) == 560)
+	assert(int(gs.get("cash")) == 300)
 
 	# 5) VIP $100 门槛校验：
 	# 低于 $100 不触发返利
 	assert(int(gs.call("get_vip_cashout_bonus", 99)) == 0)
-	# 正好 $100 -> +15% = +$15
-	assert(int(gs.call("get_vip_cashout_bonus", 100)) == 15)
-	# 向上取整校验：$105 * 0.15 = 15.75 -> ceili = 16
-	assert(int(gs.call("get_vip_cashout_bonus", 105)) == 16)
+	# 正好 $100 -> +12% = +$12
+	assert(int(gs.call("get_vip_cashout_bonus", 100)) == 12)
+	# 向上取整校验：$105 * 0.12 = 12.6 -> ceili = 13
+	assert(int(gs.call("get_vip_cashout_bonus", 105)) == 13)
 
 	gs.set("double_stamp_charges", 0)
 	gs.call("set_speed_cutter_crit_roll_override", 0.99)
 	var win_100: TicketData = _make_opened_ticket(101, 100)
 	gs.call("register_finished_ticket", win_100)
 	var cashed_100: int = int(gs.call("cash_out_all"))
-	assert(cashed_100 == 115, "VIP 满 $100 兑现应实收 $115，实际 $%d" % cashed_100)
-	assert(int(gs.get("last_cashout_bonus")) == 15)
+	assert(cashed_100 == 112, "VIP 满 $100 兑现应实收 $112，实际 $%d" % cashed_100)
+	assert(int(gs.get("last_cashout_bonus")) == 12)
 
 	var win_50: TicketData = _make_opened_ticket(102, 50)
 	gs.call("register_finished_ticket", win_50)
@@ -325,21 +356,21 @@ func _test_high_bill_bonus() -> void:
 	assert(int(gs.get("machine_credit")) == 100)
 	assert(int(gs.get("last_bill_bonus_credit")) == 0)
 
-	# 购买大面额验钞模块 ($65)
+	# 购买大面额验钞模块 ($120)
 	assert(gs.call("purchase_shop_item", Catalog.ID_HIGH_BILL_MODULE))
-	assert(int(gs.get("cash")) == 335)
+	assert(int(gs.get("cash")) == 280)
 
 	# 投入 $50 不送赠额
 	assert(gs.call("insert_bill", 50))
-	assert(int(gs.get("cash")) == 285)
+	assert(int(gs.get("cash")) == 230)
 	assert(int(gs.get("machine_credit")) == 150)
 	assert(int(gs.get("last_bill_bonus_credit")) == 0)
 
-	# 投入 $100 实际增加 $115 额度（+$15 改机赠额）
+	# 投入 $100 实际增加 $108 额度（+$8 改机赠额）
 	assert(gs.call("insert_bill", 100))
-	assert(int(gs.get("cash")) == 185)
-	assert(int(gs.get("machine_credit")) == 265, "投 $100 应实际增加 $115 额度至 $265，实际 $%d" % int(gs.get("machine_credit")))
-	assert(int(gs.get("last_bill_bonus_credit")) == 15)
+	assert(int(gs.get("cash")) == 130)
+	assert(int(gs.get("machine_credit")) == 258, "投 $100 应实际增加 $108 额度至 $258，实际 $%d" % int(gs.get("machine_credit")))
+	assert(int(gs.get("last_bill_bonus_credit")) == 8)
 
 
 func _test_near_miss_tape() -> void:
@@ -347,11 +378,11 @@ func _test_near_miss_tape() -> void:
 	assert(gs != null)
 	gs.call("reset_game", 500)
 
-	# 购入 2 份补丁胶带 ($25 * 2 = $50 -> 6 次充能)
+	# 购入 2 份补丁胶带 ($45 * 2 = $90 -> 6 次充能)
 	assert(gs.call("purchase_shop_item", Catalog.ID_NEAR_MISS_TAPE))
 	assert(gs.call("purchase_shop_item", Catalog.ID_NEAR_MISS_TAPE))
 	assert(int(gs.get("near_miss_tape_charges")) == 6)
-	assert(int(gs.get("cash")) == 450)
+	assert(int(gs.get("cash")) == 410)
 
 	# 1) 普通废票（非听牌）不触发、不消耗充能
 	var plain_dud: TicketData = _make_opened_ticket(301, 0, false)
@@ -369,21 +400,21 @@ func _test_near_miss_tape() -> void:
 	assert(not win_with_near.is_near_miss_patched and win_with_near.total_payout == 10)
 	assert(int(gs.get("near_miss_tape_charges")) == 6, "已中奖票不应消耗补丁胶带")
 
-	# 3) 听牌废票触发 80% 安慰奖 ($12)
+	# 3) 听牌废票触发 75% 安慰奖 ($10)
 	gs.call("set_near_miss_tape_roll_override", 0.50)
 	var nm_base: TicketData = _make_opened_ticket(303, 0, true)
 	gs.call("register_finished_ticket", nm_base)
-	assert(nm_base.is_near_miss_patched and nm_base.near_miss_tape_payout == 12)
-	assert(nm_base.total_payout == 12, "补丁胶带安慰奖应为 $12，实际 $%d" % nm_base.total_payout)
+	assert(nm_base.is_near_miss_patched and nm_base.near_miss_tape_payout == 10)
+	assert(nm_base.total_payout == 10, "补丁胶带安慰奖应为 $10，实际 $%d" % nm_base.total_payout)
 	assert(int(gs.get("near_miss_tape_charges")) == 5)
 	assert((gs.get("pending_win_tickets") as Array).has(nm_base), "补丁改命票应进入待领中奖票堆")
 
-	# 4) 听牌废票触发 20% 以假乱真大暴击 ($40)
+	# 4) 听牌废票触发 25% 以假乱真大暴击 ($30)
 	gs.call("set_near_miss_tape_roll_override", 0.10)
 	var nm_crit: TicketData = _make_opened_ticket(304, 0, true)
 	gs.call("register_finished_ticket", nm_crit)
-	assert(nm_crit.is_near_miss_patched and nm_crit.near_miss_tape_payout == 40)
-	assert(nm_crit.total_payout == 40, "补丁胶带暴击奖应为 $40，实际 $%d" % nm_crit.total_payout)
+	assert(nm_crit.is_near_miss_patched and nm_crit.near_miss_tape_payout == 30)
+	assert(nm_crit.total_payout == 30, "补丁胶带暴击奖应为 $30，实际 $%d" % nm_crit.total_payout)
 	assert(int(gs.get("near_miss_tape_charges")) == 4)
 
 	gs.call("set_near_miss_tape_roll_override", -1.0)
@@ -394,7 +425,7 @@ func _test_lucky_magnet_conservation_and_advantage() -> void:
 	assert(gs != null)
 	gs.call("reset_game", 500)
 
-	# 购买 Lv1 ($45) -> Lv2 ($95)
+	# 购买 Lv1 ($45) -> Lv2 ($110)
 	assert(absf(float(gs.call("get_lucky_magnet_advantage_chance")) - 0.0) < 0.0001)
 	assert(gs.call("purchase_shop_item", Catalog.ID_LUCKY_MAGNET))
 	assert(int(gs.call("get_upgrade_level", Catalog.ID_LUCKY_MAGNET)) == 1)
@@ -403,7 +434,7 @@ func _test_lucky_magnet_conservation_and_advantage() -> void:
 	assert(int(gs.call("get_upgrade_level", Catalog.ID_LUCKY_MAGNET)) == 2)
 	assert(absf(float(gs.call("get_lucky_magnet_advantage_chance")) - 0.35) < 0.0001)
 	assert(not gs.call("purchase_shop_item", Catalog.ID_LUCKY_MAGNET), "Lv2 后不可继续购买")
-	assert(int(gs.get("cash")) == 360)
+	assert(int(gs.get("cash")) == 345)
 
 	# 单盒大奖可能落在后半盒。逐抽核对择高与退回的票，再验证整盒守恒。
 	var themes: Array[TicketThemeData] = DefaultThemes.create_all()
@@ -444,7 +475,7 @@ func _test_cold_streak_policy() -> void:
 	assert(gs != null)
 	gs.call("reset_game", 500)
 	assert(gs.call("purchase_shop_item", Catalog.ID_COLD_STREAK_POLICY))
-	assert(int(gs.get("cash")) == 455)
+	assert(int(gs.get("cash")) == 445)
 	assert(int(gs.get("loss_streak")) == 0)
 
 	# 连黑 9 张：0 层（不加成）
@@ -492,27 +523,39 @@ func _test_cashout_dice() -> void:
 	gs.call("reset_game", 500)
 	assert(gs.call("purchase_shop_item", Catalog.ID_VIP_CASHOUT_CARD))
 	assert(gs.call("purchase_shop_item", Catalog.ID_CASHOUT_DICE))
-	assert(int(gs.get("cash")) == 365)
+	assert(int(gs.get("cash")) == 265)
 
-	# 1) 胜利：基础 $100 + VIP $15 = $115 -> ×2 = $230
+	# 1) 胜利：基础 $100 + VIP $12 = $112 -> ceil(112 * 1.85) = ceil(207.2) = $208
 	gs.call("register_finished_ticket", _make_opened_ticket(801, 100))
 	gs.call("set_cashout_dice_roll_override", 0.25)
 	var win_res: Dictionary = gs.call("cash_out_with_dice") as Dictionary
 	assert(bool(win_res.get("ok", false)) and bool(win_res.get("won", false)))
 	assert(int(win_res.get("base_total", 0)) == 100)
-	assert(int(win_res.get("vip_bonus", 0)) == 15)
-	assert(int(win_res.get("subtotal", 0)) == 115)
-	assert(int(win_res.get("final_amount", 0)) == 230, "翻倍骰胜利应实收 $230，实际 $%d" % int(win_res.get("final_amount", 0)))
-	assert(int(gs.get("cash")) == 595)
+	assert(int(win_res.get("vip_bonus", 0)) == 12)
+	assert(int(win_res.get("subtotal", 0)) == 112)
+	assert(int(win_res.get("final_amount", 0)) == 208, "翻倍骰胜利应实收 $208，实际 $%d" % int(win_res.get("final_amount", 0)))
+	assert(int(gs.get("cash")) == 473)
 
-	# 2) 失败（含奇数向上取整保底）：基础 $100 + VIP $15 = $115 -> ceili(115 * 0.5) = $58
+	# 2) 失败（含向上取整保底）：基础 $100 + VIP $12 = $112 -> ceil(112 * 0.30) = ceil(33.6) = $34
 	gs.call("register_finished_ticket", _make_opened_ticket(802, 100))
 	gs.call("set_cashout_dice_roll_override", 0.75)
 	var lose_res: Dictionary = gs.call("cash_out_with_dice") as Dictionary
 	assert(bool(lose_res.get("ok", false)) and not bool(lose_res.get("won", true)))
-	assert(int(lose_res.get("subtotal", 0)) == 115)
-	assert(int(lose_res.get("final_amount", 0)) == 58, "翻倍骰失手 $115 向上取整保底应为 $58，实际 $%d" % int(lose_res.get("final_amount", 0)))
-	assert(int(gs.get("cash")) == 653)
+	assert(int(lose_res.get("subtotal", 0)) == 112)
+	assert(int(lose_res.get("final_amount", 0)) == 34, "翻倍骰失手 $112 向上取整保底应为 $34，实际 $%d" % int(lose_res.get("final_amount", 0)))
+	assert(int(gs.get("cash")) == 507)
+
+	# 3) 整百边界校验（无 VIP 返利干扰时）：$100 胜严格为 $185、负严格为 $30（避免浮点误差多算 $1）
+	gs.call("reset_game", 500)
+	assert(gs.call("purchase_shop_item", Catalog.ID_CASHOUT_DICE))
+	gs.call("register_finished_ticket", _make_opened_ticket(803, 100))
+	gs.call("set_cashout_dice_roll_override", 0.25)
+	var exact_win: Dictionary = gs.call("cash_out_with_dice") as Dictionary
+	assert(int(exact_win.get("final_amount", 0)) == 185, "$100 掷骰胜利应精确为 $185，实际 $%d" % int(exact_win.get("final_amount", 0)))
+	gs.call("register_finished_ticket", _make_opened_ticket(804, 100))
+	gs.call("set_cashout_dice_roll_override", 0.75)
+	var exact_lose: Dictionary = gs.call("cash_out_with_dice") as Dictionary
+	assert(int(exact_lose.get("final_amount", 0)) == 30, "$100 掷骰失手应精确为 $30，实际 $%d" % int(exact_lose.get("final_amount", 0)))
 
 	gs.call("set_cashout_dice_roll_override", -1.0)
 
@@ -538,39 +581,39 @@ func _test_full_combo_pipeline_and_reset() -> void:
 	assert(int(gs.get("double_stamp_charges")) == 3)
 
 	# 完整单票连招：
-	# 1) 听牌废票 -> 补丁胶带 $12 (roll=0.60 >= 0.20)
-	# 2) 精密切割 -> ceili(12 * 1.5) = $18 (roll=0.10 < 0.35)
-	# 3) 连黑保底 3 层 (+30%) -> ceil(18 * 1.3) = ceil(23.4) = $24，并清零 loss_streak
-	# 4) 双倍印章 ×2 -> $48
+	# 1) 听牌废票 -> 补丁胶带 $10 (roll=0.60 >= 0.25)
+	# 2) 精密切割 -> ceili(10 * 1.5) = $15 (roll=0.10 < 0.35)
+	# 3) 连黑保底 3 层 (+30%) -> ceil(15 * 1.3) = ceil(19.5) = $20，并清零 loss_streak
+	# 4) 双倍印章 ×2 -> $40
 	gs.call("set_near_miss_tape_roll_override", 0.60)
 	gs.call("set_speed_cutter_crit_roll_override", 0.10)
 	var combo_ticket: TicketData = _make_opened_ticket(950, 0, true)
 	gs.call("register_finished_ticket", combo_ticket)
-	assert(combo_ticket.is_near_miss_patched and combo_ticket.near_miss_tape_payout == 12)
+	assert(combo_ticket.is_near_miss_patched and combo_ticket.near_miss_tape_payout == 10)
 	assert(combo_ticket.is_precision_cut)
 	assert(combo_ticket.cold_streak_stacks == 3)
 	assert(combo_ticket.payout_multiplier == 2)
-	assert(combo_ticket.total_payout == 48, "全连招单票应为 $48，实际 $%d" % combo_ticket.total_payout)
+	assert(combo_ticket.total_payout == 40, "全连招单票应为 $40，实际 $%d" % combo_ticket.total_payout)
 	assert(int(gs.get("loss_streak")) == 0)
 	assert(int(gs.get("near_miss_tape_charges")) == 2)
 	assert(int(gs.get("double_stamp_charges")) == 2)
 
-	# 再来一张 $30 票（双倍印章 -> $60），待领总计 $48 + $60 = $108
+	# 再来一张 $30 票（双倍印章 -> $60），待领总计 $40 + $60 = $100
 	var booster_ticket: TicketData = _make_opened_ticket(951, 30, false)
 	gs.call("register_finished_ticket", booster_ticket)
 	assert(booster_ticket.total_payout == 60)
-	assert(int(gs.call("get_pending_win_total")) == 108)
+	assert(int(gs.call("get_pending_win_total")) == 100)
 
-	# VIP 返利：ceili(108 * 0.15) = ceili(16.2) = $17 -> subtotal = $125 -> 翻倍骰胜 ×2 = $250
+	# VIP 返利：ceili(100 * 0.12) = $12 -> subtotal = $112 -> 翻倍骰胜 ×1.85 = ceil(207.2) = $208
 	var cash_before_dice: int = int(gs.get("cash"))
 	gs.call("set_cashout_dice_roll_override", 0.10)
 	var dice_res: Dictionary = gs.call("cash_out_with_dice") as Dictionary
 	assert(bool(dice_res.get("ok", false)) and bool(dice_res.get("won", false)))
-	assert(int(dice_res.get("base_total", 0)) == 108)
-	assert(int(dice_res.get("vip_bonus", 0)) == 17)
-	assert(int(dice_res.get("subtotal", 0)) == 125)
-	assert(int(dice_res.get("final_amount", 0)) == 250)
-	assert(int(gs.get("cash")) == cash_before_dice + 250)
+	assert(int(dice_res.get("base_total", 0)) == 100)
+	assert(int(dice_res.get("vip_bonus", 0)) == 12)
+	assert(int(dice_res.get("subtotal", 0)) == 112)
+	assert(int(dice_res.get("final_amount", 0)) == 208)
+	assert(int(gs.get("cash")) == cash_before_dice + 208)
 
 	# reset_game() 全状态重置检查
 	gs.call("reset_game", 100)
@@ -609,6 +652,87 @@ func _assert_dual_tier_slots(slots: Array[String], expected_game_id: String, exp
 		assert(not bottom_seen.has(sid), "下层槽位出现重复商品: %s" % sid)
 		bottom_seen[sid] = true
 	assert(bottom_seen.size() == expect_bottom_filled, "下层有效商品数应为 %d，实际 %d" % [expect_bottom_filled, bottom_seen.size()])
+
+
+func _test_bankruptcy_thresholds() -> void:
+	var gs: Node = root.get_node("GameState")
+	gs.call("reset_game", 5)
+	assert(int(gs.get("machine_credit")) == 0 and bool(gs.call("is_bankrupt")), "现金 $5 不能投钞，应触发破产")
+	gs.set("cash", 10)
+	assert(not bool(gs.call("is_bankrupt")), "现金刚好 $10 仍可投钞")
+	gs.set("cash", 0)
+	gs.set("machine_credit", 1)
+	assert(not bool(gs.call("is_bankrupt")), "拉片票剩余 $1 额度仍可购票")
+	gs.call("commit_active_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)
+	gs.set("machine_credit", 4)
+	assert(bool(gs.call("is_bankrupt")), "老虎机仅余 $4 额度且无现金，应触发破产")
+	gs.set("machine_credit", SlotMachineConfig.BET_TIERS[0])
+	assert(not bool(gs.call("is_bankrupt")), "老虎机刚好可下最低注时不应破产")
+	gs.set("machine_credit", 0)
+	var unopened: Array[TicketData] = gs.get("unopened_tickets") as Array[TicketData]
+	unopened.append(TicketData.new(1, "karrots", 1))
+	assert(not bool(gs.call("is_bankrupt")), "仍有未拆拉片票时不应破产")
+	unopened.clear()
+	for flag: String in ["has_active_ticket", "is_dispensing", "is_slot_spinning"]:
+		gs.set(flag, true)
+		assert(not bool(gs.call("is_bankrupt")), "%s 期间不应破产" % flag)
+		gs.set(flag, false)
+	gs.set("trash_count", gs.get("pity_tickets_required"))
+	assert(not bool(gs.call("is_bankrupt")), "保底碗可领时不应破产")
+	gs.set("trash_count", 0)
+	gs.call("create_payout_voucher", PayoutVoucher.MODE_SLOT_MACHINE, PayoutVoucher.VISUAL_TITO_SLIP, 5, 5, "TITO")
+	assert(not bool(gs.call("is_bankrupt")), "有待兑凭证时不应破产")
+	gs.call("cash_out_all")
+	assert(bool(gs.call("is_bankrupt")), "兑完仅剩 $5 时应重新判定破产")
+
+
+func _test_vault_mode_cache() -> void:
+	var gs: Node = root.get_node("GameState")
+	gs.call("reset_game", 500)
+	var split: int = Catalog.SHOP_TOP_SLOT_COUNT
+	var pull: Array[String] = (gs.get("vault_shop_slots") as Array[String]).duplicate()
+	gs.call("commit_active_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)
+	var slot: Array[String] = (gs.get("vault_shop_slots") as Array[String]).duplicate()
+	_assert_dual_tier_slots(slot, GameModeRegistry.MODE_SLOT_MACHINE, 3, 3)
+	assert(slot.slice(0, split) == pull.slice(0, split), "首次换台不能重摇通用层")
+	var rng: RandomNumberGenerator = gs.get("rng") as RandomNumberGenerator
+	var before_switch: int = rng.state
+	gs.call("commit_active_game_mode", GameModeRegistry.MODE_PULL_TAB)
+	assert(gs.get("vault_shop_slots") == pull, "切回拉片票应恢复原有六槽")
+	gs.call("commit_active_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)
+	assert(gs.get("vault_shop_slots") == slot, "切回老虎机应恢复原有六槽")
+	assert(rng.state == before_switch, "切回已访问的模式不应重新抽取货架")
+
+	assert(bool(gs.call("refresh_vault_shop")))
+	var paid: Array[String] = (gs.get("vault_shop_slots") as Array[String]).duplicate()
+	assert(paid.slice(0, split) != slot.slice(0, split) and paid.slice(split) != slot.slice(split))
+	gs.call("commit_active_game_mode", GameModeRegistry.MODE_PULL_TAB)
+	var restored: Array[String] = (gs.get("vault_shop_slots") as Array[String]).duplicate()
+	assert(restored.slice(0, split) == paid.slice(0, split), "付费刷新后的通用层应跨模式共享")
+	assert(restored.slice(split) == pull.slice(split), "付费刷新不能影响其他模式专精层")
+
+	# 通用池只有一种消耗品，其余均为一次购满的永久道具。
+	var index: int = 1 if restored[0] == Catalog.ID_DOUBLE_STAMP else 0
+	assert(bool(gs.call("purchase_shop_item", restored[index])))
+	var restocked: Array[String] = (gs.get("vault_shop_slots") as Array[String]).duplicate()
+	assert(not restocked.has(restored[index]) and not restocked[index].is_empty())
+	restored[index] = restocked[index]
+	assert(restocked == restored, "售罄只能补当前槽位")
+	gs.call("commit_active_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)
+	var after: Array[String] = gs.get("vault_shop_slots") as Array[String]
+	assert(after.slice(0, split) == restocked.slice(0, split) and after.slice(split) == paid.slice(split))
+	var eb: Node = root.get_node("EventBus")
+	var hovered_id: String = after[1] if after[0] == Catalog.ID_DOUBLE_STAMP else after[0]
+	Signal(eb, &"vault_shop_toggled").emit(true)
+	Signal(eb, &"shop_item_hovered").emit(hovered_id)
+	assert(bool(gs.call("purchase_shop_item", hovered_id)))
+	assert(after.has(hovered_id), "悬停购买后不应立即替换鼠标下的展品")
+	var after_purchase: int = rng.state
+	Signal(eb, &"vault_shop_toggled").emit(false)
+	Signal(eb, &"vault_shop_toggled").emit(true)
+	assert(not after.has(hovered_id) and rng.state == after_purchase, "再开柜应显示已缓存的补位，不能重摇")
+	Signal(eb, &"vault_shop_toggled").emit(false)
+	assert(int(gs.get("shop_refresh_count")) == 1, "切台和售罄补位均不计付费刷新")
 
 
 func _test_dynamic_slots_and_refresh() -> void:
@@ -717,6 +841,8 @@ func _free_node_tree(node: Node) -> void:
 func _detach_label_bases(node: Node) -> void:
 	if node is Label3D:
 		(node as Label3D).set_base(RID())
+	elif node is MeshInstance3D:
+		(node as MeshInstance3D).mesh = null
 	for child: Node in node.get_children():
 		_detach_label_bases(child)
 
@@ -1087,34 +1213,36 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 		Catalog.ID_SPEED_CUTTER,
 	]
 	shop.call("_apply_slots", mixed_items, false)
-	var tested_sampler: int = 0
-	var tested_legacy: int = 0
+	var tested_shelf_props: int = 0
+	var tested_device_props: int = 0
 	for s_idx: int in range(Catalog.SHOP_SLOT_COUNT):
 		var slots_arr: Array = shop.get("_slots") as Array
 		var slot_dict: Dictionary = slots_arr[s_idx] as Dictionary
 		var model_root: Node3D = slot_dict["model_root"] as Node3D
 		var prop_node: Node3D = model_root.get_child(0) as Node3D
-		var is_sampler: bool = prop_node.has_meta("shelf")
+		var is_shelf_prop: bool = prop_node.has_meta("shelf")
+		var phase_before: float = float(slot_dict.get("anim_phase", 0.0))
 		shop.call("_on_slot_mouse_entered", s_idx)
-		for _step: int in range(6):
+		for _step: int in range(8):
 			shop.call("_process", 0.06)
-		if is_sampler:
-			tested_sampler += 1
-			assert(float(slot_dict.get("preview_cycle_time", 0.0)) > 0.25, "采样器槽位 %d (%s) 悬停后 preview_cycle_time 未推进" % [s_idx, prop_node.name])
-			assert(float(slot_dict.get("transient_fade", 0.0)) > 0.9, "采样器槽位 %d (%s) 悬停时瞬态淡入未就绪" % [s_idx, prop_node.name])
+		if is_shelf_prop:
+			tested_shelf_props += 1
 		else:
-			tested_legacy += 1
-			assert(float(slot_dict.get("hover_blend", 0.0)) > 0.25, "旧版展品槽位 %d (%s) 悬停过渡未生效" % [s_idx, prop_node.name])
+			tested_device_props += 1
+		assert(float(slot_dict.get("hover_blend", 0.0)) > 0.55, "展品槽位 %d (%s) 悬停 hover_blend 未平滑上升" % [s_idx, prop_node.name])
+		assert(float(slot_dict.get("anim_phase", 0.0)) > phase_before + 0.5, "展品槽位 %d (%s) 悬停后连续相位未推进" % [s_idx, prop_node.name])
+		assert(model_root.position.y > float(slot_dict["base_y"]) + 0.004, "展品槽位 %d (%s) 悬停时应像老虎机一样整体抬升" % [s_idx, prop_node.name])
+		if is_shelf_prop:
+			_assert_no_shelf_clutter(prop_node)
+		var phase_at_exit: float = float(slot_dict.get("anim_phase", 0.0))
 		shop.call("_on_slot_mouse_exited", s_idx)
-		for _ret: int in range(28):
+		for _ret: int in range(16):
 			shop.call("_process", 0.06)
-		if is_sampler:
-			assert(float(slot_dict.get("transient_fade", 1.0)) <= 0.001, "采样器槽位 %d 退出悬停后瞬态应淡出至 0" % s_idx)
-			assert(float(slot_dict.get("preview_cycle_time", 1.0)) == 0.0, "采样器槽位 %d 退出悬停后应归位到 0" % s_idx)
-			_assert_transients_hidden(prop_node)
-		else:
-			assert(float(slot_dict.get("hover_blend", 1.0)) < 0.25, "旧版展品槽位 %d 退出悬停后 hover_blend 应回落" % s_idx)
-	assert(tested_sampler == 4 and tested_legacy == 2, "应同时覆盖采样器与旧版展品悬停分支")
+		assert(float(slot_dict.get("hover_blend", 1.0)) < 0.15, "展品槽位 %d 退出悬停后 hover_blend 应平滑回落" % s_idx)
+		assert(float(slot_dict.get("anim_phase", 0.0)) > phase_at_exit + 0.4, "展品槽位 %d 退出悬停后应继续平滑待机微动，不倒放不冻结" % s_idx)
+		if is_shelf_prop:
+			_assert_no_shelf_clutter(prop_node)
+	assert(tested_shelf_props == 4 and tested_device_props == 2, "应同时覆盖全部两类货架展品悬停分支")
 	shop.call("_clear_item_hover")
 	for _step2: int in range(10):
 		shop.call("_process", 0.06)
@@ -1133,8 +1261,10 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 	var tc: Node3D = main_inst.find_child("TicketController", true, false) as Node3D
 	var vm: Node3D = main_inst.find_child("VendingMachine", true, false) as Node3D
 	assert(tray != null and bowl != null and policy_prop != null and tc != null and vm != null)
+	assert(int(vm.get("_selected")) == 2, "售货机开局应默认选中命中率最高的 3 号盒（列索引 2），实际 %d" % int(vm.get("_selected")))
 
 	gs.call("reset_game", 5000)
+	assert(int(vm.get("_selected")) == 2, "reset_game 后售货机应恢复默认选中 3 号盒（列索引 2），实际 %d" % int(vm.get("_selected")))
 	assert(not policy_prop.visible, "未购买保险单时 3D 保单应隐藏")
 	_verify_first_tier_fx(gs, vm, bowl)
 	gs.call("debug_max_all_upgrades")
@@ -1142,7 +1272,7 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 
 	# VIP 卡：< $100 不触发，>= $100 触发
 	gs.call("create_payout_voucher", PayoutVoucher.MODE_PULL_TAB, PayoutVoucher.VISUAL_PULL_TAB_TICKET, 50, 1, "Small", false)
-	tray.call("cash_out")
+	_verify_cashout_click_guards(gs, eb, tray)
 	assert(float(tray.get("_vip_fx_time")) <= 0.001, "VIP 返利卡低于 $100 不应触发刷卡高光")
 	gs.call("create_payout_voucher", PayoutVoucher.MODE_PULL_TAB, PayoutVoucher.VISUAL_PULL_TAB_TICKET, 120, 1, "Big", true)
 	tray.call("cash_out")
@@ -1186,7 +1316,7 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 	assert(int(policy_prop.call("get_display_stacks")) == 7, "70 连输时保险单应显示 7 层")
 	gs.call("register_finished_ticket", _make_opened_ticket(9980, 40, false))
 	assert(bool(policy_prop.call("is_claim_fx_active")), "7 层连输中奖时保险单必须触发赔付高光")
-	assert((policy_prop.get_node(^"ColdStreakPolicy/Feedback/Award") as Label3D).text == "+70%")
+	assert(not (policy_prop.get_node(^"ColdStreakPolicy/Feedback/Award") as Label3D).visible, "实战保单不应显示 3D 浮空文字")
 	var policy: Node3D = policy_prop.get_node(^"ColdStreakPolicy") as Node3D
 	policy_prop.call("_process", 0.08)
 	assert(_lit_ticks(policy) == 7 and _sweep_strength(policy) == 0)
@@ -1195,10 +1325,11 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 	policy_prop.call("_process", 0.27)
 	assert(_lit_ticks(policy) == 0 and _sweep_strength(policy) == 0)
 
-	# 回收碗 Lv2 兑换返现
-	gs.call("set_trash_count", 20)
+	# 回收碗 Lv2 兑换返现 (25 张返 $7)
+	gs.call("set_trash_count", 25)
 	var rebate: int = int(bowl.call("try_claim_rebate"))
-	assert((bowl.get_node(^"VisualRoot/BowlClaim/Feedback/Award") as Label3D).text == "+$%d" % rebate)
+	assert(rebate == 7)
+	assert(not (bowl.get_node(^"VisualRoot/BowlClaim/Feedback/Award") as Label3D).visible, "实战回收碗不应显示 3D 浮空文字")
 	assert(int(bowl.get("_claim_pairs")) == 4)
 	bowl.call("_play_claim_fx", 45, 3)
 	assert(int(bowl.get("_claim_pairs")) == 6)
@@ -1230,10 +1361,17 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 		vm.get("_magnet_prop_lv2") as Node3D, policy_prop.get("_policy_root") as Node3D
 	]
 	_verify_live_motion(live, vm, bowl)
-	var peaks: Array[float] = [0.55, 0.74, 0.55, 0.78, 0.57, 0.68]
+	var peaks: Array[float] = [0.55, 0.74, 0.55, 0.50, 0.57, 0.68]
 	for i: int in range(live.size()):
 		Props.sample_motion(live[i], peaks[i], 1.0, true)
-		assert((live[i].find_child("Feedback", true, false) as Node3D).visible)
+		var fx_n: Node3D = live[i].find_child("Feedback", true, false) as Node3D
+		assert(fx_n.visible, "%s 实战触发峰值应保留柔和光环脉冲" % live[i].name)
+		var aw_n: Node3D = fx_n.get_node_or_null(^"Award") as Node3D
+		if aw_n != null:
+			assert(not aw_n.visible, "%s 实战触发不应显示 3D 浮空文字" % live[i].name)
+		var fl_n: Node3D = fx_n.get_node_or_null(^"Flecks") as Node3D
+		if fl_n != null:
+			assert(not fl_n.visible, "%s 实战触发不应显示爆炸碎片粒子" % live[i].name)
 	_start_payout_and_waves(vm, bowl)
 	vm.call("_update_bill_fx", 0.68)
 	var reward: Node3D = vm.get("_high_bill_reward") as Node3D
@@ -1328,6 +1466,7 @@ func _test_redesigned_10_prop_fx_and_guards() -> void:
 	assert(float(slot_m.get("_high_bill_bonus_fx_time")) <= 0.001, "reset_game 后老虎机验钞动效计时器应清零")
 	assert(not (slot_reward.get_node(^"Feedback") as Node3D).visible and not slot_uv_sweep.visible, "reset_game 后老虎机 BillReward 与 UV 扫描束必须完全隐藏")
 
+	_verify_bankruptcy_modal(gs, main_inst.get_node("HUD") as CanvasLayer)
 	root.remove_child(main_inst)
 	_free_node_tree(main_inst)
 
@@ -1366,6 +1505,41 @@ func _assert_fx_recycled(vm: Node3D, bowl: Node3D) -> void:
 			var mat: StandardMaterial3D = mesh.material_override as StandardMaterial3D
 			if mat.blend_mode == BaseMaterial3D.BLEND_MODE_ADD:
 				assert(mat.albedo_color.a == 0)
+
+
+func _verify_bankruptcy_modal(gs: Node, hud: CanvasLayer) -> void:
+	gs.call("reset_game", 5)
+	var timer: Timer = hud.get("_bankrupt_timer") as Timer
+	var modal: Control = hud.get_node("BankruptcyModal") as Control
+	assert(not timer.is_stopped(), "剩余 $5 时应启动破产检查")
+	timer.timeout.emit()
+	assert(modal.visible, "剩余 $5 时应弹出洗盘子提示")
+	for node: Node in modal.find_children("*", "Button", true, false):
+		var button: Button = node as Button
+		if button.text.contains("洗盘子"):
+			button.pressed.emit()
+			break
+	assert(not modal.visible and int(gs.get("cash")) == 25, "洗盘子应在原有 $5 上加 $20 并关闭弹窗")
+
+
+func _verify_cashout_click_guards(gs: Node, eb: Node, tray: Node3D) -> void:
+	var area: Area3D = tray.get_node("CashoutClickArea") as Area3D
+	var click: InputEventMouseButton = InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	assert(not area.input_ray_pickable, "机台视角不能直接点选托盘")
+	area.input_event.emit(null, click, Vector3.ZERO, Vector3.UP, 0)
+	assert(bool(gs.call("has_pending_vouchers")), "机台视角点击必须保留翻倍骰选择")
+	Signal(eb, &"station_changed").emit("cashout")
+	assert(area.input_ray_pickable, "进入兑奖台且有凭证时应允许点选")
+	for flag: String in ["is_station_moving", "is_mode_switching", "is_vault_open", "is_license_rack_open"]:
+		gs.set(flag, true)
+		area.input_event.emit(null, click, Vector3.ZERO, Vector3.UP, 0)
+		gs.set(flag, false)
+		assert(bool(gs.call("has_pending_vouchers")), "%s 期间不能点击兑奖" % flag)
+	area.input_event.emit(null, click, Vector3.ZERO, Vector3.UP, 0)
+	assert(not bool(gs.call("has_pending_vouchers")) and not area.input_ray_pickable, "正常点击兑奖后应禁用空托盘")
+	Signal(eb, &"station_changed").emit("machine")
 
 
 func _verify_first_tier_fx(gs: Node, vm: Node3D, bowl: Node3D) -> void:
@@ -1410,8 +1584,8 @@ func _start_payout_and_waves(vm: Node3D, bowl: Node3D) -> void:
 	for spark: MeshInstance3D in vm.get("_magnet_sparks"):
 		assert(spark.visible)
 	var claim: Node3D = bowl.get("_claim_rig") as Node3D
-	for particle: Node3D in claim.get_node(^"Fountain").get_children():
-		assert(particle.visible)
+	assert(not (claim.get_node(^"Fountain") as Node3D).visible, "实战回收碗不应喷射虚拟纸钞/金币喷泉")
+	assert(not (claim.get_node(^"Scraps") as Node3D).visible, "实战回收碗不应出现虚拟旋涡废票")
 	for ring: Node3D in claim.get_node(^"ClaimRings").get_children():
 		assert(ring.visible)
 
@@ -1421,63 +1595,84 @@ func _assert_transients_hidden(prop: Node3D) -> void:
 		assert(not part.visible, "%s retained %s" % [prop.name, part.name])
 
 
+func _assert_no_shelf_clutter(prop: Node3D) -> void:
+	var fx: Node3D = prop.find_child("Feedback", true, false) as Node3D
+	if fx != null:
+		assert(not fx.visible, "货架展品 %s 不应显示 Feedback 爆发层" % prop.name)
+	for forbidden: String in ["TicketStrip", "RejectedChip", "Scraps"]:
+		var node: Node3D = prop.find_child(forbidden, true, false) as Node3D
+		if node != null:
+			assert(not node.visible, "货架展品 %s 不应显示凭空物体 %s" % [prop.name, forbidden])
+
+
 func _verify_vault_interruptions(shop: Node3D) -> void:
 	var items: Array[String] = [Catalog.ID_VIP_CASHOUT_CARD, Catalog.ID_DOUBLE_STAMP, Catalog.ID_COLD_STREAK_POLICY,
 			Catalog.ID_NEAR_MISS_TAPE, Catalog.ID_LUCKY_MAGNET, Catalog.ID_SPEED_CUTTER]
 	shop.call("_apply_slots", items, false)
 	var slots: Array = shop.get("_slots") as Array
-	# 1) 分层道具（吸金磁铁）：购入 Lv1（未满级）不锁死悬停预览；购入 Lv2（满级）才置停演锁定。
-	var magnet_holder: Node3D = slots[4]["model_root"] as Node3D
-	var first: Node3D = magnet_holder.get_child(0) as Node3D
-	shop.call("_on_slot_mouse_entered", 4)
-	shop.call("_process", 1.48)
-	assert((first.get_node(^"Horseshoe/Feedback") as Node3D).visible)
-	shop.call("_on_display_clicked", 4)
-	_assert_transients_hidden(first)
-	assert(magnet_holder.get_child(0).name == &"LuckyMagnetLv2")
-	assert(not bool(slots[4]["purchased"]), "未满级分层道具购买 Lv1 后不应锁死悬停预览")
-	shop.call("_process", 0.6)
-	assert(float(slots[4]["preview_cycle_time"]) > 0.1, "未满级吸金磁铁购买后继续悬停应正常推进演绎")
-	shop.call("_on_display_clicked", 4)
-	assert(bool(slots[4]["purchased"]), "满级吸金磁铁购买 Lv2 后应置停演标记")
-	shop.call("_process", 0.6)
-	assert(float(slots[4]["preview_cycle_time"]) == 0.0, "满级道具购买后悬停不应继续推进")
 
-	# 2) 消耗品（双倍印章、补丁胶带）：购买后不锁死悬停预览，鼠标停留仍继续演绎。
+	# 1) 分层道具（吸金磁铁）：购买 Lv1 换模型以及购买 Lv2 满级，均绝不打断或重置动画节奏。
+	var magnet_holder: Node3D = slots[4]["model_root"] as Node3D
+	shop.call("_on_slot_mouse_entered", 4)
+	for _m1: int in range(8):
+		shop.call("_process", 0.06)
+	var phase_before_lv1: float = float(slots[4]["anim_phase"])
+	var hb_before_lv1: float = float(slots[4]["hover_blend"])
+	shop.call("_on_display_clicked", 4)
+	assert(magnet_holder.get_child(0).name == &"LuckyMagnetLv2", "吸金磁铁升至 Lv1 后应切换为 Lv2 展品模型")
+	assert(is_equal_approx(float(slots[4]["anim_phase"]), phase_before_lv1), "吸金磁铁升阶换模时不应重置 anim_phase")
+	assert(is_equal_approx(float(slots[4]["hover_blend"]), hb_before_lv1), "吸金磁铁升阶换模时不应重置 hover_blend")
+	_assert_no_shelf_clutter(magnet_holder.get_child(0) as Node3D)
+	shop.call("_process", 0.25)
+	var phase_before_lv2: float = float(slots[4]["anim_phase"])
+	assert(phase_before_lv2 > phase_before_lv1 + 0.3, "吸金磁铁升阶后悬停动画必须持续推进")
+	shop.call("_on_display_clicked", 4)
+	assert(is_equal_approx(float(slots[4]["anim_phase"]), phase_before_lv2), "吸金磁铁买满 Lv2 时绝不应重置 anim_phase")
+	shop.call("_process", 0.25)
+	assert(float(slots[4]["anim_phase"]) > phase_before_lv2 + 0.3, "满级吸金磁铁购买后必须像老虎机一样继续流畅播放动画")
+
+	# 2) 永久道具（VIP 返利卡、镀金拆票刀）：一次买满级同样绝不打断动画。
+	shop.call("_on_slot_mouse_entered", 0)
+	for _v1: int in range(6):
+		shop.call("_process", 0.06)
+	var vip_phase: float = float(slots[0]["anim_phase"])
+	shop.call("_on_display_clicked", 0)
+	assert(is_equal_approx(float(slots[0]["anim_phase"]), vip_phase), "VIP 卡买满级不应重置 anim_phase")
+	shop.call("_process", 0.25)
+	assert(float(slots[0]["anim_phase"]) > vip_phase + 0.3, "VIP 卡买满级后动画必须继续流畅播放")
+
+	# 3) 消耗品（双倍印章、补丁胶带）：购买后不打断动画，且货架上保持纯机械循环、无浮空文字。
 	shop.call("_on_slot_mouse_entered", 1)
-	shop.call("_process", 0.6)
+	shop.call("_process", 0.3)
+	var stamp_phase: float = float(slots[1]["anim_phase"])
 	shop.call("_on_display_clicked", 1)
-	assert(not bool(slots[1]["purchased"]), "双倍印章消耗品购买后不应锁死悬停预览")
-	shop.call("_process", 0.5)
-	assert(float(slots[1]["preview_cycle_time"]) > 0.8, "双倍印章消耗品购买后悬停应继续演绎")
+	shop.call("_process", 0.3)
+	assert(float(slots[1]["anim_phase"]) > stamp_phase + 0.3, "双倍印章购买后应继续推进机械动画")
+	_assert_no_shelf_clutter((slots[1]["model_root"] as Node3D).get_child(0) as Node3D)
 
 	shop.call("_on_slot_mouse_entered", 3)
 	var tape: Node3D = (slots[3]["model_root"] as Node3D).get_child(0) as Node3D
+	shop.call("_process", 0.3)
+	var tape_phase: float = float(slots[3]["anim_phase"])
 	shop.call("_on_display_clicked", 3)
-	assert(not bool(slots[3]["purchased"]), "补丁胶带消耗品购买后不应锁死悬停预览")
-	for cycle: int in range(3):
-		shop.call("_process", 2.02 if cycle == 0 else 2.6)
-		assert((tape.get_node(^"Feedback/Award") as Label3D).text == ("$40" if cycle == 2 else "$12"))
-		assert((tape.get_node(^"Feedback") as Node3D).visible)
+	shop.call("_process", 0.3)
+	assert(float(slots[3]["anim_phase"]) > tape_phase + 0.3, "补丁胶带购买后应继续推进机械动画")
+	_assert_no_shelf_clutter(tape)
 
-	# 3) 退出悬停瞬态平滑淡出（非当帧硬切清零）+ 非 5.2x 抽风快进，而是克制匀速平滑回退。
+	# 4) 退出悬停后 hover_blend 平滑衰减回待机微动，关柜干净复位。
 	items[3] = Catalog.ID_HIGH_BILL_MODULE
 	shop.call("_apply_slots", items, false)
-	_assert_transients_hidden(tape)
 	var reader: Node3D = (slots[3]["model_root"] as Node3D).get_child(0) as Node3D
 	shop.call("_on_slot_mouse_entered", 3)
-	shop.call("_process", 1.65)
-	assert((reader.get_node(^"Feedback") as Node3D).visible)
-	var before_exit_elapsed: float = float(slots[3]["preview_cycle_time"])
+	for _r1: int in range(8):
+		shop.call("_process", 0.06)
+	var reader_phase_exit: float = float(slots[3]["anim_phase"])
 	shop.call("_on_slot_mouse_exited", 3)
-	shop.call("_process", 0.017)
-	assert(float(slots[3]["transient_fade"]) > 0.5, "退出悬停当帧不应把瞬态淡出系数硬切清零")
-	assert((reader.get_node(^"Feedback") as Node3D).visible, "退出悬停当帧瞬态不应硬切消失")
-	assert(float(slots[3]["preview_cycle_time"]) < before_exit_elapsed, "50%~85% 区间退出悬停应沿原路径回退而非快进")
-	for _fade_step: int in range(14):
-		shop.call("_process", 0.017)
-	assert(float(slots[3]["transient_fade"]) <= 0.001, "约 0.18s 后瞬态淡出系数应衰减至 0")
-	_assert_transients_hidden(reader)
+	for _r2: int in range(12):
+		shop.call("_process", 0.06)
+	assert(float(slots[3]["hover_blend"]) < 0.20, "退出悬停后 hover_blend 应平滑衰减")
+	assert(float(slots[3]["anim_phase"]) > reader_phase_exit + 0.4, "退出悬停后验钞机应保持待机循环而非倒放归零")
+	_assert_no_shelf_clutter(reader)
 	shop.call("close_vault", false)
 	_assert_transients_hidden(reader)
 	assert((reader.get_node(^"Chassis/HalfFedNote") as Node3D).visible)
@@ -1514,49 +1709,87 @@ func _test_motion_envelopes() -> void:
 		else:
 			builder.build_display(holder, kind)
 		var prop: Node3D = holder.get_child(0) as Node3D
-		var slot: Dictionary = {"model_root": holder, "base_y": 0.045}
+		var slot: Dictionary = {"model_root": holder, "base_y": 0.045, "phase": 0.0}
 		shop.call("_reset_preview", slot)
 		var bounds: AABB = AABB()
-		var badge: Node3D = prop.find_child("Feedback", true, false) as Node3D
-		var saw_feedback: bool = false
-		var max_bill_chassis_y: float = 0.0
-		for frame: int in range(201):
-			var p: float = frame / 200.0
-			Props.sample_motion(prop, p, p * 2.6, true)
-			saw_feedback = saw_feedback or badge.visible
-			if kind == "high_bill":
-				max_bill_chassis_y = maxf(max_bill_chassis_y, (prop.get_node(^"Chassis") as Node3D).position.y)
-			bounds = _motion_bounds(prop, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 1000), Vector3.ZERO), bounds)
-			_verify_mechanism(prop, p)
-		if kind == "high_bill":
-			assert(max_bill_chassis_y > 0.5 and max_bill_chassis_y <= 1.501, "BillValidator 毫米级 Chassis 震颤幅值应在 (0.5, 1.5] mm: %.3f" % max_bill_chassis_y)
-		print("Motion ", kind, " mm ", bounds.position, " .. ", bounds.end)
-		assert(saw_feedback and not badge.visible)
+		for hb: float in [0.0, 0.45, 1.0]:
+			for frame: int in range(60):
+				var cyc: float = float(frame) * 0.16
+				Props.sample_shelf_idle(prop, cyc, cyc, hb)
+				_assert_no_shelf_clutter(prop)
+				bounds = _motion_bounds(prop, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 1000), Vector3.ZERO), bounds)
+				_verify_mechanism(prop, 0.5)
+		print("ShelfMotion ", kind, " mm ", bounds.position, " .. ", bounds.end)
 		assert(bounds.position.x >= -155 and bounds.end.x <= 155, kind)
 		assert(bounds.position.y >= -0.001 and bounds.end.y <= 235, kind)
 		assert(bounds.position.z >= -220 and bounds.end.z <= 190, kind)
-		for step: int in range(1, 20):
-			var elapsed: float = step * 0.13
-			shop.call("_advance_preview", slot, prop, true, elapsed)
-			var was_badge_visible: bool = badge.visible
-			shop.call("_advance_preview", slot, prop, false, 0.017)
-			var after_1f: float = float(slot["preview_cycle_time"])
-			if elapsed >= 2.6 * 0.50 and elapsed < 2.6 * 0.85:
-				assert(after_1f < elapsed, "%s 在 50%%~85%% 区间退出悬停时严禁快进 (before=%.3f, after=%.3f)" % [kind, elapsed, after_1f])
-			if was_badge_visible:
-				assert(float(slot["transient_fade"]) > 0.5, "%s 退出悬停首帧瞬态不应硬切清零" % kind)
-			for j: int in range(64):
-				shop.call("_advance_preview", slot, prop, false, 0.017)
-				if j >= 12:
-					_assert_transients_hidden(prop)
-			assert(float(slot["preview_cycle_time"]) == 0.0 and not badge.visible, kind)
-			_verify_mechanism(prop, 0)
-			shop.call("_advance_preview", slot, prop, true, elapsed)
-			shop.call("_reset_preview", slot)
-			assert(not badge.visible and holder.scale == Vector3.ONE)
-			_verify_mechanism(prop, 0)
+		shop.call("_reset_preview", slot)
+		_assert_transients_hidden(prop)
+		assert(holder.scale == Vector3.ONE)
+		_verify_mechanism(prop, 0)
 		_free_node_tree(holder)
 	shop.free()
+
+
+func _test_near_miss_ticket_tape_patch() -> void:
+	var builder: Props = Props.new()
+	var tape_sample: Node3D = builder.build_ticket_patch_tape(0.036, 0.022, false)
+	assert(tape_sample.name == &"NearMissTicketTape")
+	var body_mesh: MeshInstance3D = tape_sample.get_node(^"AmberTapeBody") as MeshInstance3D
+	var sticker_mesh: MeshInstance3D = tape_sample.get_node(^"CounterfeitPatchSticker") as MeshInstance3D
+	var sheen_mesh: MeshInstance3D = tape_sample.get_node(^"TapeSheen") as MeshInstance3D
+	assert(body_mesh != null and body_mesh.mesh is ArrayMesh, "3D 锯齿琥珀胶带主体网格构建失败")
+	assert(sticker_mesh != null and sticker_mesh.mesh is Mesh, "伪造补丁贴纸层缺失")
+	assert(sheen_mesh != null and sheen_mesh.mesh is Mesh, "胶带表层高光膜缺失")
+	_free_node_tree(tape_sample)
+
+	# 验证全部 4 种票面主题的精准定位、贴附、展平随动与收票清理守卫
+	var ticket_scene: PackedScene = ResourceLoader.load("res://scenes/ticket_3d.tscn") as PackedScene
+	var themes: Array[TicketThemeData] = DefaultThemes.create_all()
+	for idx: int in range(themes.size()):
+		var th: TicketThemeData = themes[idx]
+		var td: TicketData = TicketData.new()
+		td.ticket_uid = 7700 + idx
+		td.theme_id = th.theme_id
+		td.price = th.price
+		var win_count: int = th.window_count
+		for w: int in range(win_count):
+			var is_nm: bool = (w == win_count - 1)
+			var syms: Array[String] = ["seven", "seven", "cherry"]
+			if not is_nm:
+				syms = ["bell", "lemon", "cherry"]
+			td.add_window(syms, 0, is_nm)
+			td.windows[w]["is_opened"] = true
+		var t3d: Node3D = ticket_scene.instantiate() as Node3D
+		t3d.call("setup", td, th)
+		var target: Dictionary = t3d.call("get_near_miss_patch_target") as Dictionary
+		assert(int(target["window_index"]) == win_count - 1, "%s 应锁定听牌窗口索引" % th.theme_id)
+		var sz: Vector2 = target["size"] as Vector2
+		assert(sz.x > 0.015 and sz.y > 0.010, "%s 胶带尺寸异常: %s" % [th.theme_id, str(sz)])
+		var slapped: Node3D = t3d.call("apply_near_miss_tape_patch", Vector3(-0.35, 0.04, -0.22), idx % 2 == 1, false) as Node3D
+		assert(slapped != null and bool(t3d.call("has_near_miss_tape_patch")), "%s 应成功粘附 3D 补丁胶带" % th.theme_id)
+		assert(slapped.position.z > 0.0007, "%s 胶带必须贴于票面 +Z 正面之上" % th.theme_id)
+		var z_curved: float = slapped.position.z
+		t3d.call("set_flatness", 1.0)
+		assert(slapped.position.z <= z_curved + 0.0001, "%s 展平时胶带应跟随纸面弓度平滑贴合" % th.theme_id)
+		t3d.call("prepare_for_pile")
+		assert(bool(t3d.call("has_near_miss_tape_patch")), "%s 飞向兑奖台时胶带应保留在票面上" % th.theme_id)
+		_free_node_tree(t3d)
+
+	# 验证 GameState.try_apply_near_miss_tape 与 register_finished_ticket 幂等（绝不重复扣充能）
+	var gs: Node = root.get_node("/root/GameState")
+	gs.call("reset_game", 500)
+	gs.set("near_miss_tape_charges", 2)
+	gs.call("set_near_miss_tape_roll_override", 0.05)
+	var nm_ticket: TicketData = _make_opened_ticket(7890, 0, true)
+	assert(bool(gs.call("try_apply_near_miss_tape", nm_ticket)), "听牌未中奖票应立即触发补丁胶带")
+	assert(nm_ticket.is_near_miss_patched and nm_ticket.near_miss_tape_payout == Catalog.NEAR_MISS_TAPE_CRIT_PAYOUT)
+	assert(int(gs.get("near_miss_tape_charges")) == 1, "首次贴胶带应仅消耗 1 次充能")
+	assert(not bool(gs.call("try_apply_near_miss_tape", nm_ticket)), "重复调用 try_apply_near_miss_tape 必须幂等返回 false")
+	gs.call("register_finished_ticket", nm_ticket)
+	assert(int(gs.get("near_miss_tape_charges")) == 1, "后续 register_finished_ticket 绝不能二次扣除胶带充能")
+	assert(nm_ticket.total_payout == Catalog.NEAR_MISS_TAPE_CRIT_PAYOUT, "结算后应保留已贴胶带的改判奖金")
+	gs.call("set_near_miss_tape_roll_override", -1.0)
 
 
 func _verify_live_motion(live: Array[Node3D], vm: Node3D, bowl: Node3D) -> void:
@@ -1651,21 +1884,13 @@ func _verify_card_feedback(prop: Node3D, p: float) -> void:
 	var card: Node3D = prop.get_node(^"Titanium") as Node3D
 	var fx: Node3D = prop.get_node(^"Feedback") as Node3D
 	var chip: Node3D = card.get_node(^"ChipCore") as Node3D
-	var anchor: Vector3 = card.transform.affine_inverse() * fx.position
-	assert(anchor.is_equal_approx(chip.position + Vector3.BACK * 6))
+	if not bool(prop.get_meta("shelf")):
+		var anchor: Vector3 = card.transform.affine_inverse() * fx.position
+		assert(anchor.is_equal_approx(chip.position + Vector3.BACK * 6))
 	if fx.visible:
 		var badge: Label3D = fx.get_node(^"Award") as Label3D
-		assert(badge.position.y + anchor.y > 66.5)
-		for bit: Node3D in fx.get_node(^"Flecks").get_children():
-			assert(bit.position.y >= 0 and bit.position.z >= 3)
-		if p < 0.38:
-			assert(absf((card.get_node(^"ScanEdge") as Node3D).position.x - chip.position.x) < 6)
-			assert(badge.modulate.a == 0)
-	if bool(prop.get_meta("shelf")):
-		if is_equal_approx(p, 0.31):
-			assert(card.position.x < -35)
-		if is_equal_approx(p, 0.56):
-			assert(card.position.x > 35)
+		assert(not badge.visible, "VipCard 不应显示 3D 浮空文字")
+		assert(not (fx.get_node(^"Flecks") as Node3D).visible, "VipCard 不应显示飞散碎片")
 
 
 func _verify_mechanism(prop: Node3D, p: float) -> void:
@@ -1710,13 +1935,6 @@ func _verify_mechanism(prop: Node3D, p: float) -> void:
 			assert(absf(board.position.x) <= 0.551)
 			if p == 0:
 				assert(_sweep_strength(prop) == 0)
-			if bool(prop.get_meta("shelf")):
-				if p >= 0.5 and p < 0.535:
-					assert(_lit_ticks(prop) == 10 and _sweep_strength(prop) == 0)
-				if p > 0.58 and p < 0.71:
-					assert(_lit_ticks(prop) == 10 and _sweep_strength(prop) > 0.9)
-				if p >= 0.755:
-					assert(_lit_ticks(prop) == 0 and _sweep_strength(prop) == 0)
 		&"BillValidator":
 			assert(prop.position == Vector3.ZERO, "BillValidator 运动全程不得修改米制 root.position: %s" % str(prop.position))
 			var chassis: Node3D = prop.get_node(^"Chassis") as Node3D
@@ -1725,8 +1943,6 @@ func _verify_mechanism(prop: Node3D, p: float) -> void:
 			assert(note.scale.is_equal_approx(Vector3.ONE), "BillValidator 纸币运动全程 scale 不应被压扁: %s" % str(note.scale))
 			var top_edge: Vector3 = note.transform * Vector3(0.0, 36.0, 0.0)
 			assert(top_edge.z >= -72.0, "BillValidator 纸币不应穿出机壳背面: top_z=%.2f" % top_edge.z)
-			if p > 0.35 and p < 0.75:
-				assert(not note.visible)
 			if p == 0:
 				assert(chassis.position == Vector3.ZERO)
 				assert(note.visible and top_edge.is_equal_approx(Vector3(0.0, 48.0, 53.0)))
@@ -1780,24 +1996,11 @@ func _verify_mechanism(prop: Node3D, p: float) -> void:
 			var low: Node3D = prop.get_node(^"Horseshoe/RejectedChip") as Node3D
 			assert(absf(north.position.y - Props._cap_height(north.rotation.x)) < 0.001)
 			assert(north.basis.y.z > 0.8 and chip.basis.y.z > 0.75)
-			if low.visible:
-				var low_bounds: AABB = low.transform * AABB(Vector3(-15.8, -3, -15.8), Vector3(31.6, 6, 31.6))
-				assert(low_bounds.position.x >= -155 and low_bounds.end.x <= 155)
-				assert(low_bounds.position.z > 14.1 or low_bounds.end.x < -57)
-				var north_bounds: AABB = north.transform * AABB(Vector3(-16.32, -2.6, -16.32), Vector3(32.64, 5.2, 32.64))
-				assert(not north_bounds.intersects(low_bounds))
-			if is_equal_approx(p, 0.16):
-				assert(low.visible and low.position.z > 60 and chip.position.z > 60)
-			if is_equal_approx(p, 0.475):
-				assert(low.visible and low.position.z < 30 and chip.position.z < 24)
-			if is_equal_approx(p, 0.63):
-				assert(low.visible and low.position.x < -95 and low.position.y > 178)
+			assert(not low.visible, "吸金磁铁不应显示凭空出现的灰筹码")
 			var gap: float = chip.position.y - 150.6 - absf(chip.basis.y.y) * 2.6 - absf(chip.basis.z.y) * 16.32
 			assert(gap >= -0.001)
 			if (prop.get_node(^"Horseshoe/Feedback") as Node3D).visible:
 				assert(absf(gap) < 0.001 and absf(chip.position.z) < 0.001)
-			if p == 0:
-				assert(not (prop.get_node(^"Horseshoe/RejectedChip") as Node3D).visible)
 		&"LetterOpener":
 			var knife: Node3D = prop.get_node(^"Cutter") as Node3D
 			if absf(knife.rotation.z - deg_to_rad(21)) > 0.0001:
@@ -1843,6 +2046,10 @@ func _test_shop_prop_motion_parity_and_shaders() -> void:
 			Motion.sample_motion(pa, phase, phase * 2.6, true, true)
 			Props.sample_motion(pb, phase, phase * 2.6, true, true)
 			_assert_pose_trees_equal(pa, pb, "%s@%.2f" % [kind, phase])
+		for hover_b: float in [0.0, 0.5, 1.0]:
+			Motion.sample_shelf_idle(pa, 1.4 + hover_b, 1.4 + hover_b, hover_b)
+			Props.sample_shelf_idle(pb, 1.4 + hover_b, 1.4 + hover_b, hover_b)
+			_assert_pose_trees_equal(pa, pb, "%s@shelf_hb%.2f" % [kind, hover_b])
 		Motion.sample_motion(pa, 0.65, 1.3, true, true)
 		Props.sample_motion(pb, 0.65, 1.3, true, true)
 		Motion.apply_transient_fade(pa, 0.45)

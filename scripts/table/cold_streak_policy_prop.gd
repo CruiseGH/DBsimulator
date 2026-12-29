@@ -55,6 +55,7 @@ func _build_visuals() -> void:
 	_claim_light.position = Vector3(0.036, 0.095, 0.068)
 	_claim_light.light_color = Color("ffae2b")
 	_claim_light.light_energy = 0.0
+	_claim_light.visible = false
 	_claim_light.omni_range = 0.42
 	_claim_light.shadow_enabled = false
 	add_child(_claim_light)
@@ -107,8 +108,6 @@ func trigger_claim_fx(claimed_stacks: int) -> void:
 		return
 	_claim_burst_stacks = clampi(claimed_stacks, 1, Catalog.COLD_STREAK_MAX_STACKS)
 	_claim_fx_time = 0.80
-	var award: Label3D = _policy_root.get_node(^"Feedback/Award") as Label3D
-	award.text = "+%d%%" % (_claim_burst_stacks * 10)
 	_apply_visual_state()
 
 
@@ -124,6 +123,7 @@ func _stop_claim_fx() -> void:
 		Props.policy_pose(_policy_root, 0, 0, 0, true)
 	if _claim_light != null:
 		_claim_light.light_energy = 0.0
+		_claim_light.visible = false
 
 
 func _process(delta: float) -> void:
@@ -145,3 +145,4 @@ func _apply_visual_state() -> void:
 		partial = float(GameState.loss_streak % Catalog.COLD_STREAK_STEP) / Catalog.COLD_STREAK_STEP
 	Props.policy_pose(_policy_root, count, phase, _time, true, partial)
 	_claim_light.light_energy = 0.016 + count * 0.004 + 0.08 * sin(PI * phase) if visible else 0.0
+	_claim_light.visible = _claim_light.light_energy > 0.005

@@ -126,7 +126,7 @@ void fragment() {
 		float dark_fleck = smoothstep(0.966, 0.996, hash21(floor(mm * 3.1 + 19.3)));
 		float kraft_fleck = smoothstep(0.960, 0.995, hash21(floor(mm * 2.3 + 71.7)));
 
-		vec3 chipboard = vec3(0.565, 0.550, 0.522);
+		vec3 chipboard = vec3(0.68, 0.65, 0.60);
 		chipboard += vec3(0.045, 0.040, 0.032) * pulp_cloud;
 		chipboard += vec3(0.048, 0.045, 0.042) * pulp_streak;
 		chipboard += vec3(0.046 * grain_fine + 0.024 * grain_micro);
@@ -158,7 +158,7 @@ void fragment() {
 	vec3 fringe_col = FRONT_FACING ? vec3(0.89, 0.87, 0.81) : vec3(0.77, 0.75, 0.70);
 	paper = mix(fringe_col, paper, fringe_blend);
 
-	ALBEDO = paper * 0.23;
-	EMISSION = paper * 0.846;
+	ALBEDO = paper * 0.48;
+	EMISSION = paper * 0.56;
 	ROUGHNESS = 0.93;
 }

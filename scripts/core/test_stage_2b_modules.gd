@@ -29,6 +29,7 @@ func _process(_delta: float) -> bool:
 	_test_cashout_tray_multi_voucher_stacking()
 	_test_main_scene_three_bay_round_trip_no_leaks()
 	_test_license_rack_and_removed_legacy_ui()
+	_test_cross_mode_pity_bowl_trash_pile_sync()
 
 	print("阶段 2B 单房间三槽模块化、通用凭证与右侧项目执照陈列架单元测试全部通过")
 	quit(0)
@@ -335,11 +336,12 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 	assert(shop.get_node_or_null("VaultInterior/ContractBay") == null, "VaultShop 应已彻底迁出 ContractBay")
 	_free_node_tree(shop)
 
-	# 2) SfxManager 包含机械换台音效 mode_switch
+	# 2) 换台时断电与合闸各有独立音效
 	var sfx_script: GDScript = ResourceLoader.load("res://scripts/audio/sfx_manager.gd") as GDScript
 	var sfx: Node = sfx_script.new() as Node
 	root.add_child(sfx)
-	assert(bool(sfx.call("has_sfx", "mode_switch")), "SfxManager 缺少机械换台音效 mode_switch")
+	assert(bool(sfx.call("has_sfx", "power_off")), "SfxManager 缺少断电音效 power_off")
+	assert(bool(sfx.call("has_sfx", "power_on")), "SfxManager 缺少合闸音效 power_on")
 	root.remove_child(sfx)
 	sfx.free()
 
@@ -464,6 +466,105 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_PULL_TAB)
 	assert(not bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SLOT_MACHINE)))
 	assert(lock1.visible, "reset_game 后未解锁项目锁扣应重新显示")
+
+	_free_node_tree(main_inst)
+	gs.call("reset_game", 100)
+
+
+func _test_cross_mode_pity_bowl_trash_pile_sync() -> void:
+	var gs: Node = root.get_node_or_null("GameState")
+	var eb: Node = root.get_node_or_null("EventBus")
+	assert(gs != null and eb != null)
+	gs.call("reset_game", 1000)
+	assert(bool(gs.call("unlock_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
+
+	var packed: PackedScene = ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	assert(packed != null)
+	var main_inst: Node3D = packed.instantiate() as Node3D
+	root.add_child(main_inst)
+
+	# 校验 5 个可导航区域静态代理碰撞体已挂载至专属碰撞层且不干扰 3D 控件拾取
+	var nav_layer: int = int(main_inst.get("NAV_PICK_COLLISION_LAYER"))
+	assert(nav_layer > 1, "导航代理应使用独立碰撞层")
+	for proxy_path: String in [
+		"VendingMachineRoot/NavProxy_machine",
+		"TearTableRoot/NavProxy_table",
+		"CashoutTrayRoot/NavProxy_cashout",
+		"CashoutTrayRoot/VaultDoorLeftPivot/NavProxy_vault_door_left",
+		"CashoutTrayRoot/VaultDoorRightPivot/NavProxy_vault_door_right",
+		"Room/RightShelf/NavProxy_license_rack",
+	]:
+		var proxy: StaticBody3D = main_inst.get_node_or_null(proxy_path) as StaticBody3D
+		assert(proxy != null, "缺少导航代理碰撞体: %s" % proxy_path)
+		assert(proxy.collision_layer == nav_layer, "%s 碰撞层不匹配" % proxy_path)
+		assert(proxy.collision_mask == 0 and not proxy.input_ray_pickable, "%s 不得干扰按钮与拉片拾取" % proxy_path)
+
+	var trash_pile: Node3D = main_inst.get_node_or_null("TearTableRoot/TableBay/ActiveTableModule/PullTabTableModule/TrashPile") as Node3D
+	var pity_bowl: Node3D = main_inst.get_node_or_null("TearTableRoot/PityBowl") as Node3D
+	assert(trash_pile != null and pity_bowl != null, "缺少 TrashPile 或 PityBowl")
+
+	# 场景 1：撕撕乐模式累计 40 张废票（含部分静态合批与部分活跃刚体）→ 切至老虎机领取保底碗 → 切回撕撕乐验证清空同步
+	for i: int in range(40):
+		eb.emit_signal("ticket_finished", _make_opened_ticket(9000 + i, 0))
+	var entries_40: Array = trash_pile.get("_entries") as Array
+	var active_40: Array = trash_pile.get("_active_entries") as Array
+	for i: int in range(20):
+		trash_pile.call("_freeze_record", entries_40[i])
+		active_40.erase(entries_40[i])
+	assert(int(trash_pile.call("get_trash_count")) == 40, "撕撕乐应累计 40 张废票，实际 %d" % int(trash_pile.call("get_trash_count")))
+	assert(int(gs.get("trash_count")) == 40, "GameState.trash_count 应为 40，实际 %d" % int(gs.get("trash_count")))
+	assert(int(trash_pile.call("get_batched_instance_count")) > 0, "冻结废票应已写入 MultiMesh 合批")
+
+	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
+	_finish_transitions(main_inst)
+	assert(not bool(trash_pile.get("_module_active")), "切入老虎机后 TrashPile 应休眠")
+
+	var payout_1: int = int(pity_bowl.call("try_claim_rebate"))
+	assert(payout_1 > 0, "老虎机模式下满 40 点应成功领取保底返现")
+	assert(int(gs.get("trash_count")) == 0, "领取保底后 GameState.trash_count 应扣减为 0")
+
+	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_PULL_TAB)))
+	_finish_transitions(main_inst)
+	assert(bool(trash_pile.get("_module_active")), "切回撕撕乐后 TrashPile 应重新激活")
+	assert(
+		int(trash_pile.call("get_trash_count")) == int(gs.get("trash_count")),
+		"切回撕撕乐后 TrashPile 废票数(%d)必须与 GameState.trash_count(%d)严格一致" % [int(trash_pile.call("get_trash_count")), int(gs.get("trash_count"))]
+	)
+	assert(int(trash_pile.call("get_trash_count")) == 0)
+	assert(int(trash_pile.call("get_active_physics_count")) == 0)
+	assert(int(trash_pile.call("get_batched_instance_count")) == 0)
+	assert(int(trash_pile.call("get_static_collider_count")) == 0)
+
+	# 场景 2：撕撕乐模式累计 45 张废票 → 切至老虎机领取 40 张保底（余 5）→ 切回撕撕乐验证余数精准对齐
+	for i: int in range(45):
+		eb.emit_signal("ticket_finished", _make_opened_ticket(9100 + i, 0))
+	var entries_45: Array = trash_pile.get("_entries") as Array
+	var active_45: Array = trash_pile.get("_active_entries") as Array
+	for i: int in range(25):
+		trash_pile.call("_freeze_record", entries_45[i])
+		active_45.erase(entries_45[i])
+	assert(int(trash_pile.call("get_trash_count")) == 45 and int(gs.get("trash_count")) == 45)
+
+	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
+	_finish_transitions(main_inst)
+	var payout_2: int = int(pity_bowl.call("try_claim_rebate"))
+	assert(payout_2 > 0 and int(gs.get("trash_count")) == 5)
+
+	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_PULL_TAB)))
+	_finish_transitions(main_inst)
+	assert(
+		int(trash_pile.call("get_trash_count")) == 5 and int(gs.get("trash_count")) == 5,
+		"余数场景切回撕撕乐后废票数应严格对齐为 5，实际 trash=%d, gs=%d" % [int(trash_pile.call("get_trash_count")), int(gs.get("trash_count"))]
+	)
+
+	# 场景 3：撕撕乐模式下正常领取保底，原废票飞入黄铜碗吸入动画不受影响
+	for i: int in range(35):
+		eb.emit_signal("ticket_finished", _make_opened_ticket(9200 + i, 0))
+	assert(int(trash_pile.call("get_trash_count")) == 40 and int(gs.get("trash_count")) == 40)
+	var payout_3: int = int(pity_bowl.call("try_claim_rebate"))
+	assert(payout_3 > 0 and int(gs.get("trash_count")) == 0 and int(trash_pile.call("get_trash_count")) == 0)
+	var fx_root: Node3D = trash_pile.get_node_or_null("ConsumeFxProxies") as Node3D
+	assert(fx_root != null and fx_root.get_child_count() > 0, "撕撕乐模式领取保底应正常播放废票吸入黄铜碗动画")
 
 	_free_node_tree(main_inst)
 	gs.call("reset_game", 100)

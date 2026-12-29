@@ -38,7 +38,7 @@ const ID_SLOT_HEAT_SENSOR: String = "slot_heat_sensor"
 const ID_SLOT_LUCKY_OIL: String = "slot_lucky_oil"
 
 const VIP_CASHOUT_THRESHOLD: int = 100
-const VIP_CASHOUT_BONUS_RATE: float = 0.15
+const VIP_CASHOUT_BONUS_RATE: float = 0.12
 const FORCE_RELOAD_COST: int = 5
 
 const SPEED_CUTTER_CRIT_MAX_PAYOUT: int = 25
@@ -46,11 +46,11 @@ const SPEED_CUTTER_CRIT_CHANCE: float = 0.35
 const SPEED_CUTTER_CRIT_MULTIPLIER: float = 1.5
 
 const HIGH_BILL_BONUS_THRESHOLD: int = 100
-const HIGH_BILL_BONUS_CREDIT: int = 15
+const HIGH_BILL_BONUS_CREDIT: int = 8
 
-const NEAR_MISS_TAPE_CRIT_CHANCE: float = 0.20
-const NEAR_MISS_TAPE_CRIT_PAYOUT: int = 40
-const NEAR_MISS_TAPE_BASE_PAYOUT: int = 12
+const NEAR_MISS_TAPE_CRIT_CHANCE: float = 0.25
+const NEAR_MISS_TAPE_CRIT_PAYOUT: int = 30
+const NEAR_MISS_TAPE_BASE_PAYOUT: int = 10
 
 const LUCKY_MAGNET_ADVANTAGE_LV1: float = 0.18
 const LUCKY_MAGNET_ADVANTAGE_LV2: float = 0.35
@@ -60,8 +60,8 @@ const COLD_STREAK_MAX_STACKS: int = 10
 const COLD_STREAK_BONUS_PER_STACK: float = 0.10
 
 const CASHOUT_DICE_WIN_CHANCE: float = 0.50
-const CASHOUT_DICE_WIN_MULTIPLIER: float = 2.0
-const CASHOUT_DICE_LOSE_MULTIPLIER: float = 0.5
+const CASHOUT_DICE_WIN_MULTIPLIER: float = 1.85
+const CASHOUT_DICE_LOSE_MULTIPLIER: float = 0.30
 
 const SLOT_TURBO_CRIT_CHANCE: float = 0.30
 const SLOT_TURBO_CRIT_MULTIPLIER: float = 1.5
@@ -256,11 +256,11 @@ static func is_item_maxed(item_id: String, current_level: int) -> bool:
 static func get_pity_bowl_spec(upgrade_level: int) -> Dictionary:
 	match upgrade_level:
 		1:
-			return {"tickets_required": 30, "rebate_amount": 12}
+			return {"tickets_required": 32, "rebate_amount": 6}
 		2:
-			return {"tickets_required": 20, "rebate_amount": 15}
+			return {"tickets_required": 25, "rebate_amount": 7}
 		_:
-			return {"tickets_required": 40, "rebate_amount": 10}
+			return {"tickets_required": 40, "rebate_amount": 5}
 
 
 static func get_lucky_magnet_chance(upgrade_level: int) -> float:
@@ -302,12 +302,12 @@ static func _ensure_initialized() -> void:
 			ID_VIP_CASHOUT_CARD,
 			"VIP 叠兑返利卡",
 			"VIP 返利卡",
-			"单次兑奖满 $100，额外多送总奖金的 15% 作为现金返利，零头向上取整。",
+			"单次兑奖满 $100，额外多送总奖金的 12% 作为现金返利，零头向上取整。",
 			TYPE_PERMANENT,
 			SCOPE_GLOBAL,
 			GAME_ID_ALL,
 			LABEL_SCOPE_GLOBAL,
-			[75],
+			[140],
 			1,
 			0,
 			"vip_card",
@@ -319,12 +319,12 @@ static func _ensure_initialized() -> void:
 			ID_CASHOUT_DICE,
 			"黑市翻倍骰",
 			"黑市翻倍骰",
-			"在兑奖台按 G 掷骰：把待兑奖金和 VIP 返利合并计算，50% 概率翻倍，否则减半，零头向上取整。",
+			"在兑奖台按 G 掷骰：把待兑奖金和 VIP 返利合并计算，50% 概率变为 1.85 倍，50% 概率变为 0.30 倍，零头向上取整。",
 			TYPE_PERMANENT,
 			SCOPE_GLOBAL,
 			GAME_ID_ALL,
 			LABEL_SCOPE_GLOBAL,
-			[60],
+			[95],
 			1,
 			0,
 			"cashout_dice",
@@ -341,7 +341,7 @@ static func _ensure_initialized() -> void:
 			SCOPE_GLOBAL,
 			GAME_ID_ALL,
 			LABEL_SCOPE_GLOBAL,
-			[35],
+			[75],
 			999,
 			3,
 			"double_stamp",
@@ -358,7 +358,7 @@ static func _ensure_initialized() -> void:
 			SCOPE_GLOBAL,
 			GAME_ID_ALL,
 			LABEL_SCOPE_GLOBAL,
-			[45],
+			[55],
 			1,
 			0,
 			"cold_streak_policy",
@@ -370,12 +370,12 @@ static func _ensure_initialized() -> void:
 			ID_HIGH_BILL_MODULE,
 			"大面额验钞模块",
 			"大面额验钞",
-			"解锁 $100 投钞键。每投一张 $100，机台额外多送 $15，共到账 $115 机台额度。",
+			"解锁 $100 投钞键。每投一张 $100，机台额外多送 $8，共到账 $108 机台额度。",
 			TYPE_PERMANENT,
 			SCOPE_GLOBAL,
 			GAME_ID_ALL,
 			LABEL_SCOPE_GLOBAL,
-			[65],
+			[120],
 			1,
 			0,
 			"high_bill",
@@ -393,7 +393,7 @@ static func _ensure_initialized() -> void:
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_PULL_TAB,
 			LABEL_SCOPE_PULL_TAB,
-			[50],
+			[45],
 			1,
 			0,
 			"scanner",
@@ -405,12 +405,12 @@ static func _ensure_initialized() -> void:
 			ID_PITY_BOWL_UPGRADE,
 			"回收碗扩容套件",
 			"回收碗升级",
-			"点回收碗把废票换成现金：未升级 40 张返 $10，Lv.1 降为 30 张返 $12，Lv.2 降为 20 张返 $15。",
+			"点回收碗把废票换成现金：未升级 40 张返 $5，Lv.1 降为 32 张返 $6，Lv.2 降为 25 张返 $7。",
 			TYPE_TIERED,
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_PULL_TAB,
 			LABEL_SCOPE_PULL_TAB,
-			[40, 85],
+			[50, 130],
 			2,
 			0,
 			"bowl_kit",
@@ -427,7 +427,7 @@ static func _ensure_initialized() -> void:
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_PULL_TAB,
 			LABEL_SCOPE_PULL_TAB,
-			[55],
+			[65],
 			1,
 			0,
 			"gold_cutter",
@@ -439,12 +439,12 @@ static func _ensure_initialized() -> void:
 			ID_NEAR_MISS_TAPE,
 			"老千补丁胶带",
 			"补丁胶带 +3",
-			"每卷 3 次充能（可叠加）。整张未中奖且某行差一格中奖（前两格同为头奖图案、第三格不同）时，自动消耗 1 次改判中奖：80% 得 $12，20% 得 $40。",
+			"每卷 3 次充能（可叠加）。整张未中奖且某行差一格中奖（前两格同为头奖图案、第三格不同）时，自动消耗 1 次改判中奖：75% 得 $10，25% 得 $30。",
 			TYPE_CONSUMABLE,
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_PULL_TAB,
 			LABEL_SCOPE_PULL_TAB,
-			[25],
+			[45],
 			999,
 			3,
 			"near_miss_tape",
@@ -461,7 +461,7 @@ static func _ensure_initialized() -> void:
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_PULL_TAB,
 			LABEL_SCOPE_PULL_TAB,
-			[45, 95],
+			[45, 110],
 			2,
 			0,
 			"lucky_magnet",
@@ -479,7 +479,7 @@ static func _ensure_initialized() -> void:
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_SLOT_MACHINE,
 			LABEL_SCOPE_SLOT_MACHINE,
-			[55],
+			[95],
 			1,
 			0,
 			"slot_turbo_motor",
@@ -496,7 +496,7 @@ static func _ensure_initialized() -> void:
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_SLOT_MACHINE,
 			LABEL_SCOPE_SLOT_MACHINE,
-			[65],
+			[125],
 			1,
 			0,
 			"slot_weighted_lever",
@@ -513,7 +513,7 @@ static func _ensure_initialized() -> void:
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_SLOT_MACHINE,
 			LABEL_SCOPE_SLOT_MACHINE,
-			[50, 105],
+			[90, 195],
 			2,
 			0,
 			"slot_magnetic_brake",
@@ -530,7 +530,7 @@ static func _ensure_initialized() -> void:
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_SLOT_MACHINE,
 			LABEL_SCOPE_SLOT_MACHINE,
-			[50],
+			[100],
 			1,
 			0,
 			"slot_heat_sensor",
@@ -547,7 +547,7 @@ static func _ensure_initialized() -> void:
 			SCOPE_GAME_SPECIFIC,
 			GAME_ID_SLOT_MACHINE,
 			LABEL_SCOPE_SLOT_MACHINE,
-			[30],
+			[55],
 			999,
 			3,
 			"slot_lucky_oil",

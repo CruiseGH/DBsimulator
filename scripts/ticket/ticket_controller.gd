@@ -19,6 +19,10 @@ const TAPE_BASE_ROT_Y: float = 0.24
 const CLOSEUP_DISTANCE: float = 0.375
 const AUTO_SETTLE_DELAY: float = 0.35
 const CHAIN_SETTLE_DELAY: float = 0.15
+const UPGRADE_SHOWCASE_DELAY: float = 0.45
+const UPGRADE_SHOWCASE_DELAY_CHAIN: float = 0.28
+const BIG_WIN_SHOWCASE_DELAY: float = 0.75
+const BIG_WIN_SHOWCASE_DELAY_CHAIN: float = 0.48
 const CHAIN_RIP_INTERVAL: float = 0.075
 const DEAL_FLIGHT_TIME: float = 0.24
 const CHAIN_DEAL_FLIGHT_TIME: float = 0.14
@@ -70,6 +74,7 @@ var _tape_prop: Node3D
 var _tape_prop_root: Node3D
 var _tape_crit: bool = false
 var _tape_fx_time: float = 0.0
+var _tape_slapped_for_active: bool = false
 var _stamp_prop: Node3D
 var _stamp_prop_root: Node3D
 var _stamp_fx_time: float = 0.0
@@ -153,8 +158,9 @@ func _process(delta: float) -> void:
 		_auto_settle_countdown -= delta
 		if _auto_settle_countdown <= 0.0:
 			_auto_settle_countdown = -1.0
-			if _active_ticket != null and _ticket_ready_to_settle and not _big_win_pause:
-				_settle_active_ticket(_is_chain_active())
+			if _active_ticket != null and _ticket_ready_to_settle:
+				var fast_settle: bool = _auto_tear_enabled or (_is_chain_rip_held() and not _chain_locked_until_space_release)
+				_settle_active_ticket(fast_settle)
 
 	if _is_chain_active():
 		_chain_rip_cooldown -= delta
@@ -163,7 +169,7 @@ func _process(delta: float) -> void:
 				if _active_ticket.has_available_strip():
 					_active_ticket.quick_tear_next()
 					_chain_rip_cooldown = _scaled_time(CHAIN_RIP_INTERVAL)
-				elif _ticket_ready_to_settle:
+				elif _ticket_ready_to_settle and _auto_settle_countdown <= 0.0:
 					_settle_active_ticket(true)
 					_chain_rip_cooldown = _scaled_time(0.08)
 			elif _active_ticket == null:
@@ -274,6 +280,7 @@ func _on_game_reset() -> void:
 	_trash_contact.visible = false
 	_ticket_flying = false
 	_ticket_ready_to_settle = false
+	_tape_slapped_for_active = false
 	_big_win_pause = false
 	_auto_settle_countdown = -1.0
 	_chain_rip_cooldown = 0.0
@@ -421,6 +428,7 @@ func _draw_next_ticket(fast: bool) -> void:
 	_active_ticket = ticket
 	_ticket_flying = true
 	_ticket_ready_to_settle = false
+	_tape_slapped_for_active = false
 	_big_win_pause = false
 	_auto_settle_countdown = -1.0
 
@@ -531,16 +539,50 @@ func _on_ticket_all_opened(data: TicketData) -> void:
 	if _active_ticket == null or _active_ticket.ticket_data != data:
 		return
 	_ticket_ready_to_settle = true
-	var total_win: int = data.recalculate_total_payout()
-	var is_big_win: bool = total_win >= data.price * 10
+	var base_payout: int = data.get_base_payout()
+	var big_threshold: int = maxi(1, data.price) * 10
+	var base_was_big_win: bool = base_payout >= big_threshold
+	var is_chain: bool = _is_chain_active()
+
+	var tape_patched_now: bool = false
+	if GameState.try_apply_near_miss_tape(data):
+		tape_patched_now = true
+		_tape_slapped_for_active = true
+		var is_tape_crit_now: bool = data.near_miss_tape_payout >= Catalog.NEAR_MISS_TAPE_CRIT_PAYOUT
+		_play_tape_patch_feedback(is_tape_crit_now)
+		_active_ticket.apply_near_miss_tape_patch(_get_tape_dispenser_nose_world_pos(), is_tape_crit_now, is_chain)
+
+	# 中奖票（含补丁胶带改判中奖）在特写阶段立即完成全部改件倍率结算，
+	# 让金刀/保险单/双倍印章特效与最终金额在飞离桌面前完整呈现；
+	# 最终 0 元废票延后到收票帧结算，避免 TrashPile 在手持票未离手前生成双份废票。
+	if (base_payout > 0 or tape_patched_now) and not data.is_registered:
+		GameState.register_finished_ticket(data)
+
+	var total_win: int = data.total_payout if data.is_registered else data.recalculate_total_payout()
+	var is_tape_crit: bool = data.is_near_miss_patched and data.near_miss_tape_payout >= Catalog.NEAR_MISS_TAPE_CRIT_PAYOUT
+	var has_multiplier_boost: bool = data.is_precision_cut or data.cold_streak_stacks > 0 or data.payout_multiplier > 1
+	var has_upgrade_boost: bool = tape_patched_now or has_multiplier_boost
+	var is_big_win: bool = total_win >= big_threshold or is_tape_crit
+	var crossed_into_big_win: bool = is_big_win and not base_was_big_win
+
+	if has_upgrade_boost and total_win > 0:
+		EventBus.sfx_requested.emit("multiplier_pop", randf_range(0.98, 1.08))
+		_active_ticket.play_win_pulse(is_big_win)
+		var win_fx: WinFxController = _find_scene_node("WinFxController") as WinFxController
+		if win_fx != null:
+			win_fx.trigger_ticket_upgrade_fx(data, total_win, is_big_win, crossed_into_big_win)
+
 	if is_big_win:
 		_big_win_pause = true
-		_auto_settle_countdown = -1.0
 		_chain_locked_until_space_release = true
-		EventBus.toast_requested.emit("大奖命中！赢得 $%d！按 Space 键继续" % total_win, "jackpot")
+		_auto_settle_countdown = BIG_WIN_SHOWCASE_DELAY_CHAIN if is_chain else BIG_WIN_SHOWCASE_DELAY
+		EventBus.toast_requested.emit("大奖命中！赢得 $%d！" % total_win, "jackpot")
+	elif has_upgrade_boost and total_win > 0:
+		_big_win_pause = false
+		_auto_settle_countdown = UPGRADE_SHOWCASE_DELAY_CHAIN if is_chain else UPGRADE_SHOWCASE_DELAY
 	else:
 		_big_win_pause = false
-		_auto_settle_countdown = _scaled_time(CHAIN_SETTLE_DELAY if _is_chain_active() else AUTO_SETTLE_DELAY)
+		_auto_settle_countdown = _scaled_time(CHAIN_SETTLE_DELAY if is_chain else AUTO_SETTLE_DELAY)
 		if total_win > 0:
 			EventBus.toast_requested.emit("中奖 +$%d！" % total_win, "win")
 	_sync_table_state()
@@ -561,8 +603,10 @@ func _settle_active_ticket(fast: bool) -> void:
 	_auto_settle_countdown = -1.0
 
 	ticket.set_interactive(false)
-	# GameState.register_finished_ticket also emits EventBus.ticket_finished.
-	GameState.register_finished_ticket(data)
+	# 中奖票已在特写展示阶段结算；废票（或兜底未结算票）在此统一结算，避免重复结算。
+	if not data.is_registered:
+		GameState.register_finished_ticket(data)
+	_tape_slapped_for_active = false
 
 	var is_winner: bool = data.total_payout > 0
 	var has_trash_pile: bool = get_parent() != null and get_parent().get_node_or_null("TrashPile") != null
@@ -820,6 +864,14 @@ func _play_speed_cutter_crit_feedback() -> void:
 	_cutter_crit_flash_time = 0.50
 
 
+func _get_tape_dispenser_nose_world_pos() -> Vector3:
+	if _tape_prop_root != null and _tape_prop_root.is_inside_tree():
+		return _tape_prop_root.to_global(Vector3(84.0, 65.0, 0.0))
+	if _tape_prop != null and _tape_prop.is_inside_tree():
+		return _tape_prop.to_global(Vector3(0.048, 0.038, 0.0))
+	return to_global(TAPE_BASE_POS + Vector3(0.04, 0.04, 0.0))
+
+
 func _play_tape_patch_feedback(is_crit: bool = false) -> void:
 	if _tape_prop == null:
 		return
@@ -832,7 +884,7 @@ func _play_tape_patch_feedback(is_crit: bool = false) -> void:
 func _on_stamp_settled(ticket: TicketData) -> void:
 	if not _module_active or ticket == null:
 		return
-	if ticket.is_near_miss_patched:
+	if ticket.is_near_miss_patched and not _tape_slapped_for_active:
 		_play_tape_patch_feedback(ticket.near_miss_tape_payout >= Catalog.NEAR_MISS_TAPE_CRIT_PAYOUT)
 	if ticket.is_precision_cut:
 		_play_speed_cutter_crit_feedback()

@@ -3639,6 +3639,9 @@ func _feedback(
 		ring = _part(fx, Vector3.ZERO, _geo.quad(Vector2(80, 80)), _radial_glow_mat(Color.WHITE, 0, true))
 	ring.name = "Pulse"
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var init_range: Vector2 = burst_cfg.get("ring_range", Vector2(0.45, 0.74)) as Vector2
+	ring.scale = Vector3(init_range.x, init_range.x, 1.0)
+	ring.rotation.x = -PI / 2.0 if bool(burst_cfg.get("flat", false)) else 0.0
 	var mark: Label3D = null
 	if not caption.is_empty():
 		mark = _mark_fitted(fx, Vector3.ZERO, caption, 24, 86, "ffe675")
@@ -3654,6 +3657,9 @@ func _feedback(
 		flake.name = "Fleck%d" % i
 		flake.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		fleck_nodes.append(flake)
+	if mark != null:
+		mark.visible = false
+	bits.visible = false
 	fx.hide()
 	fx.set_meta("at_rest", false)
 	fx.set_meta("burst_cfg", burst_cfg)
@@ -3771,6 +3777,121 @@ func build_bill_reward(parent: Node3D) -> Node3D:
 	return rig
 
 
+## 程序化构建贴于撕撕乐票面的 3D 半透明琥珀老千补丁胶带（米制尺寸，+Z 朝向观众）：
+## 左右两端带物理锯齿撕口、半透明琥珀胶带反光翼片，中央夹贴伪造补丁奖章图案。
+func build_ticket_patch_tape(width_m: float, height_m: float, is_crit: bool = false) -> Node3D:
+	var root: Node3D = Node3D.new()
+	root.name = "NearMissTicketTape"
+	var w: float = maxf(0.018, width_m)
+	var h: float = maxf(0.010, height_m)
+	var thickness: float = 0.00026
+
+	var tape_mat: StandardMaterial3D = StandardMaterial3D.new()
+	tape_mat.albedo_color = Color(1.0, 0.80, 0.28, 0.62) if is_crit else Color(0.97, 0.74, 0.16, 0.56)
+	tape_mat.roughness = 0.16
+	tape_mat.metallic = 0.06
+	tape_mat.metallic_specular = 0.88
+	tape_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tape_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	tape_mat.emission_enabled = true
+	tape_mat.emission = Color("e8a8ff") if is_crit else Color("e8a014")
+	tape_mat.emission_energy_multiplier = 0.24 if is_crit else 0.14
+
+	var tape_mesh: ArrayMesh = _serrated_tape_mesh(w, h, thickness, 7)
+	var tape_part: MeshInstance3D = MeshInstance3D.new()
+	tape_part.name = "AmberTapeBody"
+	tape_part.mesh = tape_mesh
+	tape_part.material_override = tape_mat
+	tape_part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(tape_part)
+
+	# 内嵌伪造中奖补丁贴纸（左右留出透明胶带翼边，呈现“手工胶带粘上假图案”的层次感）
+	var patch_w: float = w * 0.68
+	var patch_h: float = h * 0.82
+	var sticker_mat: StandardMaterial3D = StandardMaterial3D.new()
+	sticker_mat.albedo_texture = _counterfeit_patch_texture()
+	sticker_mat.albedo_color = Color(1.0, 0.96, 1.0, 0.96) if is_crit else Color(1.0, 1.0, 1.0, 0.95)
+	sticker_mat.roughness = 0.56
+	sticker_mat.metallic = 0.04
+	sticker_mat.metallic_specular = 0.24
+	sticker_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	sticker_mat.emission_enabled = true
+	sticker_mat.emission_texture = sticker_mat.albedo_texture
+	sticker_mat.emission = Color("e0b2ff") if is_crit else Color("f2d494")
+	sticker_mat.emission_energy_multiplier = 0.34 if is_crit else 0.18
+
+	var sticker_part: MeshInstance3D = MeshInstance3D.new()
+	sticker_part.name = "CounterfeitPatchSticker"
+	sticker_part.mesh = _geo.quad(Vector2(patch_w, patch_h))
+	sticker_part.material_override = sticker_mat
+	sticker_part.position = Vector3(0.0, 0.0, thickness * 0.5 + 0.00008)
+	sticker_part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(sticker_part)
+
+	# 表层斜向胶带高光膜片（增强半透明胶带压贴质感）
+	var sheen_mat: StandardMaterial3D = _soft_beam_mat(Color("fff0c2") if not is_crit else Color("f4d4ff"), 0.28)
+	var sheen_part: MeshInstance3D = MeshInstance3D.new()
+	sheen_part.name = "TapeSheen"
+	sheen_part.mesh = _geo.quad(Vector2(w * 0.78, h * 0.36))
+	sheen_part.material_override = sheen_mat
+	sheen_part.position = Vector3(0.0, h * 0.14, thickness * 0.5 + 0.00016)
+	sheen_part.rotation.z = -0.09
+	sheen_part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(sheen_part)
+
+	return root
+
+
+func _serrated_tape_mesh(width: float, height: float, thickness: float, teeth: int) -> ArrayMesh:
+	var cache_key: Array = [&"serrated_tape", snappedf(width, 0.0005), snappedf(height, 0.0005), teeth]
+	if _u_mesh_cache.has(cache_key):
+		return _u_mesh_cache[cache_key] as ArrayMesh
+	var hw: float = width * 0.5
+	var hh: float = height * 0.5
+	var tooth_depth: float = minf(width * 0.065, height * 0.16)
+	var half_t: float = thickness * 0.5
+	var segs: int = maxi(3, teeth) * 2
+
+	var left_pts: Array[Vector2] = []
+	var right_pts: Array[Vector2] = []
+	for i: int in range(segs + 1):
+		var v: float = float(i) / float(segs)
+		var y: float = lerpf(-hh, hh, v)
+		var indent: float = tooth_depth if (i % 2 == 1) else 0.0
+		left_pts.append(Vector2(-hw + indent, y))
+		right_pts.append(Vector2(hw - indent, y))
+
+	var tool: SurfaceTool = SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i: int in range(segs):
+		var l0: Vector2 = left_pts[i]
+		var l1: Vector2 = left_pts[i + 1]
+		var r0: Vector2 = right_pts[i]
+		var r1: Vector2 = right_pts[i + 1]
+		var v0: float = float(i) / float(segs)
+		var v1: float = float(i + 1) / float(segs)
+		# Front (+Z) face
+		var fl0: Vector3 = Vector3(l0.x, l0.y, half_t)
+		var fl1: Vector3 = Vector3(l1.x, l1.y, half_t)
+		var fr0: Vector3 = Vector3(r0.x, r0.y, half_t)
+		var fr1: Vector3 = Vector3(r1.x, r1.y, half_t)
+		_add_tri(tool, fl0, fr0, fr1, Vector2(0.0, v0), Vector2(1.0, v0), Vector2(1.0, v1), Vector3.BACK)
+		_add_tri(tool, fl0, fr1, fl1, Vector2(0.0, v0), Vector2(1.0, v1), Vector2(0.0, v1), Vector3.BACK)
+		# Subtle side rim along serrated edges so tape has crisp physical thickness
+		var bl0: Vector3 = Vector3(l0.x, l0.y, -half_t)
+		var bl1: Vector3 = Vector3(l1.x, l1.y, -half_t)
+		var br0: Vector3 = Vector3(r0.x, r0.y, -half_t)
+		var br1: Vector3 = Vector3(r1.x, r1.y, -half_t)
+		_add_tri(tool, bl0, fl0, fl1, Vector2(0.0, v0), Vector2(0.0, v0), Vector2(0.0, v1), Vector3.LEFT)
+		_add_tri(tool, bl0, fl1, bl1, Vector2(0.0, v0), Vector2(0.0, v1), Vector2(0.0, v1), Vector3.LEFT)
+		_add_tri(tool, fr0, br0, br1, Vector2(1.0, v0), Vector2(1.0, v0), Vector2(1.0, v1), Vector3.RIGHT)
+		_add_tri(tool, fr0, br1, fr1, Vector2(1.0, v0), Vector2(1.0, v1), Vector2(1.0, v1), Vector3.RIGHT)
+	tool.generate_normals()
+	var committed: ArrayMesh = tool.commit()
+	_u_mesh_cache[cache_key] = committed
+	return committed
+
+
 func _gold_notes(rig: Node3D) -> void:
 	var fx: Node3D = rig.get_meta("feedback_node") as Node3D
 	var flecks: Array = fx.get_meta("fleck_nodes") as Array
@@ -3792,6 +3913,10 @@ static func apply_transient_fade(root: Node3D, fade: float) -> void:
 
 static func live_phase(remaining: float, duration: float) -> float:
 	return Motion.live_phase(remaining, duration)
+
+
+static func sample_shelf_idle(root: Node3D, cycle: float, clock: float, hover_blend: float) -> void:
+	Motion.sample_shelf_idle(root, cycle, clock, hover_blend)
 
 
 static func sample_motion(root: Node3D, phase: float, clock: float = 0.0, crit: bool = false, ready: bool = false) -> void:
