@@ -94,7 +94,7 @@ static func _ensure_initialized() -> void:
 			"res://scripts/modules/slot_table_module.gd",
 			PayoutVoucher.VISUAL_TITO_SLIP,
 			"license_slot_machine",
-			"经典 3×3 五线机械滚轮老虎机：实体三轴滚筒与右侧可下拉摇杆、2X WILD 百搭翻倍、听牌第 3 轴减速悬念、TITO 条码凭条出票与 5 款专属黑市改机道具。",
+			"经典 3×3 五线机械滚轮老虎机：实体三轴滚筒与右侧可下拉摇杆、2X WILD 百搭翻倍、差一格中奖时第 3 轴减速悬念、TITO 条码凭条出票与 5 款专属黑市改机道具。",
 			true
 		),
 		GameModeConfig.new(

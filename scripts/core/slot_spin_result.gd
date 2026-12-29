@@ -77,5 +77,7 @@ func get_display_title() -> String:
 			if p > best_pay:
 				best_pay = p
 				best_sym = str(wl.get("symbol_id", ""))
+		if best_sym == SlotMachineConfig.SYM_WILD_2X:
+			return "老虎机·%dX百搭" % wild_multiplier_used
 		return "老虎机·%s" % SlotMachineConfig.get_symbol_label(best_sym)
 	return "3×3 老虎机"

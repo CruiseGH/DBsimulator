@@ -13,7 +13,6 @@ const Catalog = preload("res://scripts/core/shop_catalog.gd")
 const DEFAULT_BOWL_POS: Vector3 = Vector3(0.643, -0.004, -0.196)
 const LABEL_BASE_POS: Vector3 = Vector3(0.0, 0.094, 0.026)
 const SUCTION_MOUTH_OFFSET: Vector3 = Vector3(0.0, 0.026, 0.0)
-const BILL_SIZE: Vector3 = Vector3(0.112, 0.0020, 0.052)
 
 const COLOR_DIM_GOLD: Color = Color("#8f6f36")
 const COLOR_WARM_GOLD: Color = Color("#ffb83f")
@@ -22,9 +21,6 @@ const COLOR_READY_EMERALD: Color = Color("#5dff9e")
 const COLOR_LABEL_IDLE: Color = Color(0.84, 0.75, 0.58, 0.65)
 const COLOR_LABEL_PROGRESS: Color = Color("#ffd57a")
 const COLOR_LABEL_READY: Color = Color("#8affad")
-const COLOR_BILL_GREEN: Color = Color("#39a955")
-const COLOR_BILL_DARK: Color = Color("#17562a")
-const COLOR_BILL_BAND: Color = Color("#f0c84b")
 
 @export var tickets_per_rebate: int = 40
 @export var rebate_amount: int = 10
@@ -34,19 +30,13 @@ var _brass_mat: StandardMaterial3D
 var _glow_ring_mat: StandardMaterial3D
 var _inner_disc_mat: StandardMaterial3D
 var _halo_mat: StandardMaterial3D
-var _bill_mat: StandardMaterial3D
-var _bill_ink_mat: StandardMaterial3D
-var _bill_strap_mat: StandardMaterial3D
 var _coin_mat: StandardMaterial3D
 
-var _bill_mesh: BoxMesh
-var _bill_frame_mesh: BoxMesh
-var _bill_strap_mesh: BoxMesh
-var _coin_mesh: CylinderMesh
 var _font: SystemFont
 
 var _visual_root: Node3D
-var _fx_root: Node3D
+var _claim_rig: Node3D
+var _claim_remaining: float = 0.0
 var _ready_halo: MeshInstance3D
 var _bowl_light: OmniLight3D
 var _status_label: Label3D
@@ -56,9 +46,10 @@ var _upgrade_ring_lv2: Node3D
 var _crown_glow: StandardMaterial3D
 var _upgrade_brass_mat: StandardMaterial3D
 var _upgrade_level: int = 0
+var _bowl_coins: Array[MeshInstance3D] = []
+var _bowl_coin_mat: StandardMaterial3D
 
 var _scale_tween: Tween
-var _flash_tween: Tween
 
 var _trash_count: int = 0
 var _at_table: bool = false
@@ -97,42 +88,56 @@ func _exit_tree() -> void:
 
 
 func _process(delta: float) -> void:
+	if _claim_remaining > 0.0:
+		_claim_remaining = maxf(0.0, _claim_remaining - delta)
+		if _claim_remaining <= 0:
+			_stop_claim()
+			_refresh_visuals()
+		else:
+			_sample_claim(1 - _claim_remaining / 0.75)
 	var ready: bool = is_ready_to_claim()
-	if _upgrade_level < 2 and not ready and not _hovered and _flash_boost <= 0.001:
+
+	if _claim_remaining <= 0 and _upgrade_level < 1 and _trash_count <= 0 and not ready and not _hovered and _flash_boost <= 0.001:
 		return
 
 	_pulse_time += delta
-	var wave: float = 0.5 + 0.5 * sin(_pulse_time * 4.4)
+	var wave: float = 0.5 + 0.5 * sin(_pulse_time * (5.2 if ready else 3.4))
 	var hover_boost: float = 0.55 if _hovered else 0.0
+	var progress: float = clampf(float(_trash_count) / float(maxi(1, tickets_per_rebate)), 0.0, 1.0)
 
-	if _upgrade_level == 2:
-		_crown_glow.emission_energy_multiplier = 0.65 + wave * 0.9 + hover_boost + _flash_boost
+	if _upgrade_level >= 1 and _upgrade_brass_mat != null:
+		var base_u: float = 0.24 if _upgrade_level == 1 else 0.48
+		_upgrade_brass_mat.emission_energy_multiplier = base_u + progress * 0.65 + (wave * 0.85 if ready else wave * 0.22) + hover_boost * 0.5 + _flash_boost
+	if _upgrade_level >= 2 and _crown_glow != null:
+		_crown_glow.emission_energy_multiplier = 0.65 + progress * 0.75 + wave * (1.25 if ready else 0.55) + hover_boost + _flash_boost
+	if _bowl_coin_mat != null:
+		_bowl_coin_mat.emission_energy_multiplier = (0.18 + progress * 0.65 + (wave * 0.85 if ready else 0.12) + (0.28 if _upgrade_level >= 2 else 0.0)) + _flash_boost * 0.85
+
 	if ready:
 		var pulse_color: Color = COLOR_READY_GOLD.lerp(COLOR_READY_EMERALD, wave)
 		_glow_ring_mat.albedo_color = pulse_color
 		_glow_ring_mat.emission = pulse_color
-		_glow_ring_mat.emission_energy_multiplier = 1.45 + wave * 0.85 + hover_boost + _flash_boost
+		_glow_ring_mat.emission_energy_multiplier = 1.65 + wave * 1.15 + hover_boost + _flash_boost
 		_inner_disc_mat.emission = pulse_color
-		_inner_disc_mat.emission_energy_multiplier = 0.36 + wave * 0.28 + hover_boost * 0.25 + _flash_boost * 0.35
+		_inner_disc_mat.emission_energy_multiplier = 0.42 + wave * 0.36 + hover_boost * 0.25 + _flash_boost * 0.35
 		_bowl_light.light_color = pulse_color
-		_bowl_light.light_energy = 0.58 + wave * 0.38 + hover_boost * 0.35 + _flash_boost * 0.65
+		_bowl_light.light_energy = 0.68 + wave * 0.48 + hover_boost * 0.35 + _flash_boost * 0.65
 		if _ready_halo != null:
 			_ready_halo.visible = true
-			var halo_scale: float = 0.96 + wave * 0.14 + (0.08 if _hovered else 0.0)
+			var halo_scale: float = 1.00 + wave * 0.22 + (0.10 if _hovered else 0.0)
 			_ready_halo.scale = Vector3(halo_scale, 1.0, halo_scale)
 		if _status_label != null:
-			_status_label.position = LABEL_BASE_POS + Vector3(0.0, 0.0045 * sin(_pulse_time * 3.6), 0.0)
-			_status_label.modulate = Color.WHITE if _hovered else COLOR_LABEL_READY.lerp(COLOR_READY_GOLD, wave * 0.45)
+			_status_label.position = LABEL_BASE_POS + Vector3(0.0, 0.006 * sin(_pulse_time * 4.4), 0.0)
+			_status_label.modulate = Color.WHITE if _hovered else COLOR_LABEL_READY.lerp(COLOR_READY_GOLD, wave * 0.50)
 	else:
-		var progress: float = clampf(float(_trash_count) / float(maxi(1, tickets_per_rebate)), 0.0, 1.0)
 		var ring_color: Color = COLOR_DIM_GOLD.lerp(COLOR_WARM_GOLD, progress)
 		_glow_ring_mat.albedo_color = ring_color
 		_glow_ring_mat.emission = ring_color
-		_glow_ring_mat.emission_energy_multiplier = (0.24 + progress * 0.52) + hover_boost + _flash_boost
+		_glow_ring_mat.emission_energy_multiplier = (0.24 + progress * 0.68) + hover_boost + _flash_boost
 		_inner_disc_mat.emission = ring_color
-		_inner_disc_mat.emission_energy_multiplier = (0.05 + progress * 0.14) + hover_boost * 0.18 + _flash_boost * 0.25
+		_inner_disc_mat.emission_energy_multiplier = (0.05 + progress * 0.20) + hover_boost * 0.18 + _flash_boost * 0.25
 		_bowl_light.light_color = ring_color
-		_bowl_light.light_energy = (0.0 if _trash_count <= 0 else (0.12 + progress * 0.18)) + hover_boost * 0.22 + _flash_boost * 0.5
+		_bowl_light.light_energy = (0.0 if _trash_count <= 0 else (0.12 + progress * 0.24)) + hover_boost * 0.22 + _flash_boost * 0.5
 		if _ready_halo != null:
 			_ready_halo.visible = _flash_boost > 0.05
 		if _status_label != null:
@@ -228,6 +233,7 @@ func _on_upgrade_state_changed(item_id: String, value: int) -> void:
 
 
 func _on_game_mode_changed(_mode_id: String) -> void:
+	_stop_claim()
 	_refresh_visuals()
 
 
@@ -255,15 +261,7 @@ func _on_game_reset() -> void:
 	if _hovered:
 		_hovered = false
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
-	if _scale_tween != null and _scale_tween.is_valid():
-		_scale_tween.kill()
-	if _flash_tween != null and _flash_tween.is_valid():
-		_flash_tween.kill()
-	if _visual_root != null:
-		_visual_root.scale = Vector3.ONE
-	if _fx_root != null:
-		for child: Node in _fx_root.get_children():
-			child.queue_free()
+	_stop_claim()
 	_refresh_visuals()
 
 
@@ -310,6 +308,14 @@ func _refresh_visuals() -> void:
 		_status_label.position = LABEL_BASE_POS
 
 	var progress: float = clampf(float(_trash_count) / float(threshold), 0.0, 1.0)
+	var lit_coins: int = 0
+	if _upgrade_level >= 1 or _trash_count > 0:
+		lit_coins = clampi(ceili(progress * float(_bowl_coins.size())) + (_upgrade_level if progress > 0.0 else 0), 0, _bowl_coins.size())
+		if _upgrade_level >= 1 and lit_coins < _upgrade_level + 1:
+			lit_coins = mini(_bowl_coins.size(), _upgrade_level + 1)
+	for ci: int in range(_bowl_coins.size()):
+		if _bowl_coins[ci] != null:
+			_bowl_coins[ci].visible = _claim_remaining > 0 or ci < lit_coins
 	var hover_boost: float = 0.55 if _hovered else 0.0
 	if ready:
 		_glow_ring_mat.albedo_color = COLOR_READY_EMERALD
@@ -338,10 +344,6 @@ func _build_bowl_visuals() -> void:
 	_visual_root = Node3D.new()
 	_visual_root.name = "VisualRoot"
 	add_child(_visual_root)
-
-	_fx_root = Node3D.new()
-	_fx_root.name = "RewardFxRoot"
-	add_child(_fx_root)
 
 	var geo: Geometry = Geometry.new()
 
@@ -420,6 +422,30 @@ func _build_bowl_visuals() -> void:
 	_ready_halo.position = Vector3(0.0, 0.032, 0.0)
 	_ready_halo.visible = false
 	_visual_root.add_child(_ready_halo)
+
+	# 碗内随废票累计与升级逐级点亮的 6 枚鎏金硬币堆
+	_bowl_coin_mat = _coin_mat.duplicate() as StandardMaterial3D
+	var inner_coin_mesh: CylinderMesh = CylinderMesh.new()
+	inner_coin_mesh.top_radius = 0.0115
+	inner_coin_mesh.bottom_radius = 0.0115
+	inner_coin_mesh.height = 0.0028
+	inner_coin_mesh.radial_segments = 18
+	_bowl_coins.clear()
+	for ci: int in range(6):
+		var cmi: MeshInstance3D = MeshInstance3D.new()
+		cmi.name = "BowlCoin_%d" % ci
+		cmi.mesh = inner_coin_mesh
+		cmi.material_override = _bowl_coin_mat
+		var a: float = TAU * ci / 6.0
+		var cpos: Vector3 = Vector3(0.035 * cos(a), 0.0119, 0.035 * sin(a))
+		cmi.position = cpos
+		cmi.set_meta("rest_pos", cpos)
+		cmi.visible = false
+		_visual_root.add_child(cmi)
+		_bowl_coins.append(cmi)
+
+	# 兑换返现爆发时的金色硬币/光粒喷泉与扩圈金环脉冲（Lv2 层次更丰满）
+	_claim_rig = props.build_claim(_visual_root)
 
 	# 小范围点光源，照亮碗口与周边胡桃木桌面。
 	_bowl_light = OmniLight3D.new()
@@ -501,7 +527,7 @@ func _on_area_input_event(
 
 # Animate height only. The outer rim must stay at x >= 0.643 - 0.097 even on overshoot.
 func _tween_bowl_scale(target: Vector3, duration: float) -> void:
-	if _visual_root == null:
+	if _visual_root == null or DisplayServer.get_name() == "headless":
 		return
 	if _scale_tween != null and _scale_tween.is_valid():
 		_scale_tween.kill()
@@ -510,7 +536,7 @@ func _tween_bowl_scale(target: Vector3, duration: float) -> void:
 
 
 func _play_nudge_feedback() -> void:
-	if _visual_root == null:
+	if _visual_root == null or DisplayServer.get_name() == "headless":
 		return
 	if _scale_tween != null and _scale_tween.is_valid():
 		_scale_tween.kill()
@@ -520,171 +546,43 @@ func _play_nudge_feedback() -> void:
 	_scale_tween.tween_property(_visual_root, "scale", rest_scale, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
-func _play_claim_fx(payout: int, batches: int) -> void:
-	if _visual_root != null:
-		if _scale_tween != null and _scale_tween.is_valid():
-			_scale_tween.kill()
-		var rest_scale: Vector3 = Vector3(1.0, 1.045, 1.0) if _hovered else Vector3.ONE
-		_scale_tween = create_tween()
-		_scale_tween.tween_property(_visual_root, "scale", Vector3(1.0, 0.88, 1.0), 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		_scale_tween.tween_property(_visual_root, "scale", Vector3(1.0, 1.09, 1.0), 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		_scale_tween.tween_property(_visual_root, "scale", rest_scale, 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-
-	if _flash_tween != null and _flash_tween.is_valid():
-		_flash_tween.kill()
-	_flash_boost = 1.65
-	_flash_tween = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	_flash_tween.tween_method(func(v: float) -> void: _flash_boost = v, 1.65, 0.0, 0.45)
-
-	_spawn_floating_payout_label(payout)
-	_spawn_reward_bills_and_coins(batches)
-
-
-func _spawn_floating_payout_label(payout: int) -> void:
-	if _fx_root == null:
+func _play_claim_fx(payout: int, _batches: int) -> void:
+	_stop_claim()
+	if DisplayServer.get_name() == "headless":
 		return
-	var pop: Label3D = Label3D.new()
-	pop.name = "PayoutPop"
-	pop.font = _font
-	pop.font_size = 58
-	pop.pixel_size = 0.00068
-	pop.position = Vector3(0.0, 0.095, 0.015)
-	pop.rotation = Vector3(-0.92, -0.22, 0.0)
-	pop.modulate = COLOR_READY_EMERALD
-	pop.outline_size = 12
-	pop.outline_modulate = Color("#06180e")
-	pop.text = "+$%d" % payout
-	pop.scale = Vector3.ONE * 0.55
-	_fx_root.add_child(pop)
-
-	var tw: Tween = pop.create_tween()
-	tw.tween_property(pop, "scale", Vector3.ONE * 1.15, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tw.parallel().tween_property(pop, "position", Vector3(0.0, 0.21, 0.015), 0.68).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tw.tween_property(pop, "modulate:a", 0.0, 0.24).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	tw.tween_callback(pop.queue_free)
+	(_claim_rig.get_node(^"Feedback/Award") as Label3D).text = "+$%d" % payout
+	_claim_remaining = 0.75
+	_sample_claim(0)
 
 
-func _spawn_reward_bills_and_coins(batches: int) -> void:
-	if _fx_root == null:
-		return
-	var pocket_local: Vector3 = _compute_player_pocket_local_pos()
-	var bill_count: int = clampi(batches * 2 + 2, 4, 10)
-	var coin_count: int = clampi(batches * 3 + 2, 5, 12)
-
-	for i: int in range(bill_count):
-		var bill: Node3D = _build_bill_mesh()
-		bill.name = "RebateBill_%d" % i
-		_fx_root.add_child(bill)
-
-		var start_pos: Vector3 = Vector3(
-			randf_range(-0.025, 0.025),
-			0.032 + float(i) * 0.004,
-			randf_range(-0.025, 0.025)
-		)
-		var pop_pos: Vector3 = start_pos + Vector3(
-			randf_range(-0.055, 0.055),
-			0.115 + float(i) * 0.009,
-			randf_range(-0.02, 0.055)
-		)
-		var end_pos: Vector3 = pocket_local + Vector3(
-			randf_range(-0.06, 0.06),
-			randf_range(-0.03, 0.03),
-			randf_range(-0.03, 0.03)
-		)
-
-		bill.position = start_pos
-		bill.rotation = Vector3(0.0, randf_range(-0.4, 0.4), 0.0)
-		bill.scale = Vector3.ONE * 0.35
-
-		var delay: float = 0.06 + float(i) * 0.032
-		var tw: Tween = bill.create_tween()
-		tw.tween_interval(delay)
-		tw.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		tw.tween_property(bill, "position", pop_pos, 0.16)
-		tw.parallel().tween_property(bill, "scale", Vector3.ONE * 1.0, 0.16)
-		tw.parallel().tween_property(
-			bill,
-			"rotation",
-			Vector3(randf_range(-0.4, 0.4), randf_range(-0.9, 0.9), randf_range(-0.35, 0.35)),
-			0.16
-		)
-		tw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-		tw.tween_property(bill, "position", end_pos, 0.32)
-		tw.parallel().tween_property(
-			bill,
-			"rotation",
-			Vector3(randf_range(0.5, 1.0), randf_range(-1.2, 1.2), randf_range(-0.5, 0.5)),
-			0.32
-		)
-		tw.parallel().tween_property(bill, "scale", Vector3.ONE * 0.52, 0.32)
-		tw.tween_callback(bill.queue_free)
-
-	for j: int in range(coin_count):
-		var coin: MeshInstance3D = MeshInstance3D.new()
-		coin.name = "RebateCoin_%d" % j
-		coin.mesh = _coin_mesh
-		coin.material_override = _coin_mat
-		_fx_root.add_child(coin)
-
-		var angle: float = TAU * float(j) / float(coin_count) + randf_range(-0.2, 0.2)
-		var radial: float = randf_range(0.025, 0.065)
-		var start_pos: Vector3 = Vector3(cos(angle) * 0.02, 0.034, sin(angle) * 0.02)
-		var apex_pos: Vector3 = Vector3(cos(angle) * radial, 0.13 + randf_range(0.01, 0.06), sin(angle) * radial)
-		var end_pos: Vector3 = pocket_local + Vector3(randf_range(-0.04, 0.04), randf_range(-0.02, 0.02), 0.0)
-
-		coin.position = start_pos
-		coin.rotation = Vector3(randf_range(-0.6, 0.6), randf_range(0.0, TAU), randf_range(-0.6, 0.6))
-		coin.scale = Vector3.ONE * 0.4
-
-		var delay: float = 0.04 + float(j) * 0.024
-		var tw: Tween = coin.create_tween()
-		tw.tween_interval(delay)
-		tw.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		tw.tween_property(coin, "position", apex_pos, 0.15)
-		tw.parallel().tween_property(coin, "scale", Vector3.ONE, 0.15)
-		tw.parallel().tween_property(coin, "rotation", coin.rotation + Vector3(2.8, 3.6, 1.8), 0.15)
-		tw.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-		tw.tween_property(coin, "position", end_pos, 0.28)
-		tw.parallel().tween_property(coin, "rotation", coin.rotation + Vector3(6.2, 7.5, 4.0), 0.28)
-		tw.parallel().tween_property(coin, "scale", Vector3.ONE * 0.45, 0.28)
-		tw.tween_callback(coin.queue_free)
+func _sample_claim(p: float) -> void:
+	Props.swirl(_claim_rig, p, false)
+	var spin: float = smoothstep(0.1, 0.68, p)
+	_upgrade_ring_lv1.rotation.y = TAU * spin
+	_upgrade_ring_lv2.rotation.y = -TAU * spin
+	_flash_boost = 1.9 * (smoothstep(0.09, 0.39, p) - smoothstep(0.51, 1, p))
+	_status_label.visible = false
+	for i: int in range(_bowl_coins.size()):
+		var coin: MeshInstance3D = _bowl_coins[i]
+		var u: float = clampf((p - 0.37 - 0.03 * i) / 0.45, 0, 1)
+		coin.visible = true
+		coin.position.y = 0.0119 + (0.072 + 0.009 * (i % 3)) * 4 * u * (1 - u)
+		coin.rotation.x = TAU * smoothstep(0.11, 0.89, u)
 
 
-func _compute_player_pocket_local_pos() -> Vector3:
-	var vp: Viewport = get_viewport()
-	if vp != null:
-		var cam: Camera3D = vp.get_camera_3d()
-		if cam != null and cam.is_inside_tree():
-			var cam_xform: Transform3D = cam.global_transform
-			var pocket_world: Vector3 = (
-				cam_xform.origin
-				- cam_xform.basis.z * 0.38
-				- cam_xform.basis.y * 0.24
-			)
-			return global_transform.affine_inverse() * pocket_world
-	return Vector3(-0.35, 0.42, 0.48)
-
-
-func _build_bill_mesh() -> Node3D:
-	var bill: Node3D = Node3D.new()
-
-	var body: MeshInstance3D = MeshInstance3D.new()
-	body.mesh = _bill_mesh
-	body.material_override = _bill_mat
-	bill.add_child(body)
-
-	var frame: MeshInstance3D = MeshInstance3D.new()
-	frame.mesh = _bill_frame_mesh
-	frame.material_override = _bill_ink_mat
-	frame.position = Vector3(0.0, BILL_SIZE.y * 0.5 + 0.00015, 0.0)
-	bill.add_child(frame)
-
-	var strap: MeshInstance3D = MeshInstance3D.new()
-	strap.mesh = _bill_strap_mesh
-	strap.material_override = _bill_strap_mat
-	bill.add_child(strap)
-
-	return bill
+func _stop_claim() -> void:
+	_claim_remaining = 0
+	_flash_boost = 0
+	if _scale_tween != null and _scale_tween.is_valid():
+		_scale_tween.kill()
+	_visual_root.scale = Vector3.ONE
+	_upgrade_ring_lv1.rotation.y = 0
+	_upgrade_ring_lv2.rotation.y = 0
+	_status_label.visible = true
+	Props.swirl(_claim_rig, 0, false)
+	for coin: MeshInstance3D in _bowl_coins:
+		coin.position = coin.get_meta("rest_pos") as Vector3
+		coin.rotation = Vector3.ZERO
 
 
 func _init_resources() -> void:
@@ -740,39 +638,6 @@ func _init_resources() -> void:
 	_halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_halo_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_halo_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-
-	_bill_mesh = BoxMesh.new()
-	_bill_mesh.size = BILL_SIZE
-
-	_bill_frame_mesh = BoxMesh.new()
-	_bill_frame_mesh.size = Vector3(BILL_SIZE.x - 0.014, 0.0004, BILL_SIZE.z - 0.012)
-
-	_bill_strap_mesh = BoxMesh.new()
-	_bill_strap_mesh.size = Vector3(0.020, BILL_SIZE.y + 0.0012, BILL_SIZE.z + 0.002)
-
-	_coin_mesh = CylinderMesh.new()
-	_coin_mesh.top_radius = 0.013
-	_coin_mesh.bottom_radius = 0.013
-	_coin_mesh.height = 0.0032
-	_coin_mesh.radial_segments = 18
-
-	_bill_mat = StandardMaterial3D.new()
-	_bill_mat.albedo_color = COLOR_BILL_GREEN
-	_bill_mat.roughness = 0.66
-	_bill_mat.emission_enabled = true
-	_bill_mat.emission = Color("#48cc68")
-	_bill_mat.emission_energy_multiplier = 0.28
-
-	_bill_ink_mat = StandardMaterial3D.new()
-	_bill_ink_mat.albedo_color = COLOR_BILL_DARK
-	_bill_ink_mat.roughness = 0.76
-
-	_bill_strap_mat = StandardMaterial3D.new()
-	_bill_strap_mat.albedo_color = COLOR_BILL_BAND
-	_bill_strap_mat.roughness = 0.48
-	_bill_strap_mat.emission_enabled = true
-	_bill_strap_mat.emission = COLOR_BILL_BAND
-	_bill_strap_mat.emission_energy_multiplier = 0.25
 
 	_coin_mat = StandardMaterial3D.new()
 	_coin_mat.albedo_color = Color("#ffd54f")

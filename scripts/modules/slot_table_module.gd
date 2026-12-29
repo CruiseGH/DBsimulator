@@ -24,7 +24,13 @@ var _amber_lit: StandardMaterial3D
 
 var _stats_label: Label3D
 var _upgrade_summary_label: Label3D
+var _stamp_root: Node3D
+var _stamp_counter: Label3D
+var _stamp_fx_time: float = 0.0
+var _pulse_time: float = 0.0
 var _stamp_prop: Node3D
+var _pay_mat: StandardMaterial3D
+var _wild_print: int = 0
 var _active_bakers: Array[SubViewport] = []
 
 
@@ -99,7 +105,7 @@ func _build_table_props() -> void:
 	pay_mat.albedo_texture = ReelPrint.create_paytable_fallback_texture()
 	pay_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	pay_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	_bake_paytable(pay_mat)
+	_pay_mat = pay_mat
 
 	var pay_quad: MeshInstance3D = MeshInstance3D.new()
 	pay_quad.name = "PaytableArtwork"
@@ -130,15 +136,17 @@ func _build_table_props() -> void:
 	var guide: Label3D = _make_label(self, Vector3(0.02, 0.022, -0.225), "按 [2] 回到老虎机游玩 · 按 [3] 前往兑奖台兑换 TITO 凭条", 0.019, Color("#f2c882"))
 	guide.rotation.x = -PI * 0.5
 
-	# 5) 狂热双倍印章实体摆件（持有充能时亮出）
+	# 5) 狂热双倍印章实体摆件（持有充能时亮出，含红金充能呼吸与三拍重锤盖章高光）
 	var props: Props = Props.new()
 	_stamp_prop = Node3D.new()
 	_stamp_prop.name = "SlotTableDoubleStamp"
 	_stamp_prop.position = Vector3(-0.33, 0.002, -0.16)
 	_stamp_prop.rotation.y = 0.30
 	add_child(_stamp_prop)
-	props.build_stamp(_stamp_prop, true)
+	_stamp_root = props.build_stamp(_stamp_prop, true)
+	_stamp_counter = _stamp_root.get_node_or_null("InkCase/ChargePlate/Charges") as Label3D
 	_stamp_prop.visible = false
+
 
 
 func _bake_paytable(target_mat: StandardMaterial3D) -> void:
@@ -152,22 +160,24 @@ func _bake_paytable(target_mat: StandardMaterial3D) -> void:
 	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
 	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	var canvas: Control = ReelPrint.create_paytable_canvas()
+	var canvas: Control = ReelPrint.create_paytable_canvas(_wild_print)
 	canvas.position = Vector2.ZERO
 	canvas.size = Vector2(ReelPrint.PAYTABLE_TEX_SIZE)
 	vp.add_child(canvas)
 	add_child(vp)
 	_active_bakers.append(vp)
-	_finalize_paytable_bake(vp, target_mat)
+	_finalize_paytable_bake(vp, target_mat.get_instance_id())
 
 
-func _finalize_paytable_bake(vp: SubViewport, target_mat: StandardMaterial3D) -> void:
+func _finalize_paytable_bake(vp: SubViewport, material_id: int) -> void:
 	await RenderingServer.frame_post_draw
 	if not is_instance_valid(self) or not is_instance_valid(vp):
 		return
 	await RenderingServer.frame_post_draw
 	if not is_instance_valid(self) or not is_instance_valid(vp):
 		return
+	# Resolve after drawing so a pending bake cannot retain the material on teardown.
+	var target_mat: StandardMaterial3D = instance_from_id(material_id) as StandardMaterial3D
 	var vtex: ViewportTexture = vp.get_texture()
 	if vtex != null and target_mat != null:
 		var img: Image = vtex.get_image()
@@ -179,6 +189,10 @@ func _finalize_paytable_bake(vp: SubViewport, target_mat: StandardMaterial3D) ->
 
 
 func _refresh_stats() -> void:
+	var multiplier: int = 3 if GameState.has_upgrade(Catalog.ID_SLOT_WEIGHTED_LEVER) else 2
+	if multiplier != _wild_print:
+		_wild_print = multiplier
+		_bake_paytable(_pay_mat)
 	if _stats_label != null:
 		var hit_rate: float = (
 			float(GameState.slot_wins_count) / float(GameState.slot_spins_count) * 100.0
@@ -211,13 +225,50 @@ func _refresh_stats() -> void:
 		)
 
 
+func _process(delta: float) -> void:
+	if not is_mode_active:
+		return
+	if _stamp_prop == null or not _stamp_prop.visible:
+		return
+	_pulse_time += delta
+	_stamp_fx_time = maxf(0.0, _stamp_fx_time - delta)
+	Props.sample_motion(_stamp_root, Props.live_phase(_stamp_fx_time, 0.65), _pulse_time)
+	if _stamp_fx_time <= 0 and GameState.double_stamp_charges <= 0:
+		_stamp_prop.hide()
+
+
 func _sync_stamp() -> void:
+	var charges: int = GameState.double_stamp_charges
 	if _stamp_prop != null:
-		_stamp_prop.visible = GameState.double_stamp_charges > 0
+		if charges > 0:
+			_stamp_prop.visible = true
+		elif _stamp_fx_time <= 0 or DisplayServer.get_name() == "headless":
+			_stamp_prop.visible = false
+	if _stamp_counter != null:
+		_stamp_counter.text = "余 %d" % charges
+		_stamp_counter.pixel_size = minf(24.0 / 64.0, 86.0 / _stamp_counter.font.get_string_size(
+			_stamp_counter.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 64).x)
 
 
-func _on_slot_spin_finished(_result: SlotSpinResult) -> void:
+func _on_mode_deactivated() -> void:
+	_stop_press()
+
+
+func _stop_press() -> void:
+	_stamp_fx_time = 0.0
+	if _stamp_root != null:
+		Props.sample_motion(_stamp_root, 0)
+	_sync_stamp()
+
+
+func _on_slot_spin_finished(result: SlotSpinResult) -> void:
 	_refresh_stats()
+	if not is_mode_active or result == null or result.payout_multiplier != 2 or result.total_payout <= 0:
+		return
+	_stamp_fx_time = 0.65
+	_sync_stamp()
+	if DisplayServer.get_name() != "headless":
+		_stamp_prop.show()
 
 
 func _on_upgrade_state_changed(_item_id: String, _value: int) -> void:
@@ -231,7 +282,7 @@ func _on_trash_count_changed(_count: int) -> void:
 
 func _on_game_reset() -> void:
 	_refresh_stats()
-	_sync_stamp()
+	_stop_press()
 
 
 func _make_mat(hex: String, roughness: float, metallic: float, grain: StringName = &"") -> StandardMaterial3D:

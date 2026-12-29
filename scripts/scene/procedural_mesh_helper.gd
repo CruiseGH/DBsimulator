@@ -1,7 +1,18 @@
 extends RefCounted
 
-## 只按几何参数缓存，材质由实例指定。缓存寿命跟随主场景。
-var _meshes: Dictionary = {}
+## 只按几何参数缓存，材质由实例指定。跨模块共享同型程序化网格避免重复构建。
+static var _meshes: Dictionary = {}
+
+
+## Godot 4.3 的 dummy 渲染器在独占网格释放后仍查询其表面数。
+## 仅在销毁前解除实例绑定，切换工位或暂时离树时保留模型。
+static func prepare_for_deletion(branch: Node) -> void:
+	if DisplayServer.get_name() != "headless":
+		return
+	for visual: GeometryInstance3D in branch.find_children("*", "GeometryInstance3D", true, false):
+		visual.set_base(RID())
+	if branch is GeometryInstance3D:
+		(branch as GeometryInstance3D).set_base(RID())
 
 
 func box(size: Vector3, bevel: float) -> Mesh:
@@ -348,10 +359,11 @@ func _rounded_rect_loop(size: Vector2, radius: float, corner_segments: int) -> D
 	return {"points": points, "normals": normals}
 
 
-## 高平滑一体成型圆角街机按帽：大圆弧倒角 + 微凸透镜面 + 正面/侧壁 UV 严格分离。
+## 高平滑一体成型圆角街机按帽：大圆弧倒角 + 微凸透镜面或微内凹指腹弧面 + 正面/侧壁 UV 严格分离。
 func arcade_button_cap(size: Vector2, depth: float, corner_radius: float, front_bevel: float = 0.005,
-		dome_height: float = 0.0018, corner_segments: int = 6, bevel_segments: int = 4) -> ArrayMesh:
-	var key: Array = [&"arcade_button_cap", size, depth, corner_radius, front_bevel, dome_height, corner_segments, bevel_segments]
+		dome_height: float = 0.0018, corner_segments: int = 6, bevel_segments: int = 4,
+		concave_depth: float = 0.0) -> ArrayMesh:
+	var key: Array = [&"arcade_button_cap", size, depth, corner_radius, front_bevel, dome_height, corner_segments, bevel_segments, concave_depth]
 	if _meshes.has(key):
 		return _meshes[key] as ArrayMesh
 	var c_segs: int = maxi(corner_segments, 5)
@@ -376,21 +388,23 @@ func arcade_button_cap(size: Vector2, depth: float, corner_radius: float, front_
 	var inv_sx: float = 1.0 / maxf(0.0001, size.x)
 	var inv_sy: float = 1.0 / maxf(0.0001, size.y)
 	var dome_ref_span: float = maxf(0.020, minf(size.x, size.y) * 0.5 - bev)
-	var dome_edge_phi: float = atan2(2.0 * dome_height, dome_ref_span)
+	var eff_height: float = -concave_depth if concave_depth > 0.0 else dome_height
+	var dome_edge_phi: float = atan2(2.0 * eff_height, dome_ref_span)
 
-	# 1) 正面微凸透镜圆顶（中心点 + 3 圈同心环）与平滑前缘大倒角，统一映射至纹理正面区 v ∈ [0.015, 0.855]
+	# 1) 正面弧面（微凸透镜圆顶或微内凹指腹弧面）与平滑前缘大倒角，统一映射至纹理正面区 v ∈ [0.015, 0.855]
 	var center_idx: int = 0
 	tool.set_uv(Vector2(0.5, 0.015 + 0.5 * 0.840))
 	tool.set_normal(Vector3.BACK)
-	tool.add_vertex(Vector3(0.0, 0.0, z_front + dome_height))
+	tool.add_vertex(Vector3(0.0, 0.0, z_front + eff_height))
 
-	const DOME_RINGS: int = 3
+	var dome_rings: int = 4 if concave_depth > 0.0 else 3
 	var ring_starts: Array[int] = []
 	var next_vert: int = 1
-	for d: int in range(1, DOME_RINGS + 1):
-		var t: float = float(d) / float(DOME_RINGS)
-		var z_val: float = z_front + dome_height * (1.0 - t * t)
-		var phi: float = atan2(2.0 * dome_height * t, dome_ref_span)
+	var half_tx: float = maxf(0.010, size.x * 0.5 - bev)
+	var half_ty: float = maxf(0.010, size.y * 0.5 - bev)
+	for d: int in range(1, dome_rings + 1):
+		var t: float = float(d) / float(dome_rings)
+		var phi: float = atan2(2.0 * eff_height * t, dome_ref_span)
 		var sin_p: float = sin(phi)
 		var cos_p: float = cos(phi)
 		ring_starts.append(next_vert)
@@ -400,11 +414,22 @@ func arcade_button_cap(size: Vector2, depth: float, corner_radius: float, front_
 			var u: float = 0.015 + clampf(0.5 + p2.x * inv_sx, 0.0, 1.0) * 0.970
 			var v: float = 0.015 + clampf(0.5 - p2.y * inv_sy, 0.0, 1.0) * 0.840
 			tool.set_uv(Vector2(u, v))
-			tool.set_normal(Vector3(n2.x * sin_p, n2.y * sin_p, cos_p).normalized())
+			var z_val: float
+			if concave_depth > 0.0:
+				var nx_r: float = p2.x / half_tx
+				var ny_r: float = p2.y / half_ty
+				var r2_ell: float = minf(1.0, nx_r * nx_r + ny_r * ny_r)
+				z_val = z_front - concave_depth * (1.0 - r2_ell)
+				var dz_dx: float = 2.0 * concave_depth * p2.x / (half_tx * half_tx)
+				var dz_dy: float = 2.0 * concave_depth * p2.y / (half_ty * half_ty)
+				tool.set_normal(Vector3(-dz_dx, -dz_dy, 1.0).normalized())
+			else:
+				z_val = z_front + eff_height * (1.0 - t * t)
+				tool.set_normal(Vector3(n2.x * sin_p, n2.y * sin_p, cos_p).normalized())
 			tool.add_vertex(Vector3(p2.x, p2.y, z_val))
 		next_vert += ring_count
 
-	# 前缘大圆弧倒角（从 dome 外沿平滑过渡至垂直侧壁肩部）
+	# 前缘大圆弧倒角（从正面外沿平滑过渡至垂直侧壁肩部）
 	for b: int in range(1, b_segs + 1):
 		var frac: float = float(b) / float(b_segs)
 		var arc_a: float = frac * (PI * 0.5)
@@ -781,3 +806,224 @@ func _flat_quad_n(tool: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vect
 		tool.set_uv(Vector2(clampf(0.5 + p.x * inv_w, 0.0, 1.0), clampf(0.5 - p.y * inv_h, 0.0, 1.0)))
 		tool.set_normal(normal)
 		tool.add_vertex(p)
+
+
+## 多级斜切倒角精密窗框：按 2D 剖面点 PackedVector2Array(radial_out, z_offset) 绕内孔四边斜接挤出，
+## 每级斜面独立解析法线 + 均匀金属拉丝 UV，消除 90° 尖角内壁过曝泛白。
+func stepped_bezel_frame(inner: Vector2, profile: PackedVector2Array) -> ArrayMesh:
+	var key: Array = [&"stepped_bezel_frame", inner, profile]
+	if _meshes.has(key):
+		return _meshes[key] as ArrayMesh
+	var tool: SurfaceTool = SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hx: float = inner.x * 0.5
+	var hy: float = inner.y * 0.5
+	var pcount: int = profile.size()
+	if pcount < 2:
+		return tool.commit()
+
+	# 四条边（顶、右、底、左），从 +Z 视角看顺时针排列
+	var sx_signs: Array[float] = [-1.0, 1.0, 1.0, -1.0]
+	var sy_signs: Array[float] = [1.0, 1.0, -1.0, -1.0]
+	var edge_out_2d: Array[Vector2] = [
+		Vector2(0.0, 1.0),
+		Vector2(1.0, 0.0),
+		Vector2(0.0, -1.0),
+		Vector2(-1.0, 0.0),
+	]
+
+	for s: int in range(pcount - 1):
+		var pr0: Vector2 = profile[s]
+		var pr1: Vector2 = profile[s + 1]
+		var dr: float = pr1.x - pr0.x
+		var dz: float = pr1.y - pr0.y
+		var seg_len: float = sqrt(dr * dr + dz * dz)
+		if seg_len < 0.00001:
+			continue
+		# 剖面沿顺时针外环（从外背 -> 前面 -> 内孔壁）时，外法线垂直于 (dr, dz)
+		# 若剖面按“外侧 -> 前面 -> 内侧”顺序定义：dr < 0 时法线朝 +Z；dz > 0 且 dr = 0 时法线朝外 (+r)
+		var nr: float = dz / seg_len
+		var nz: float = -dr / seg_len
+
+		var v0: Array[Vector3] = []
+		var v1: Array[Vector3] = []
+		for c: int in range(4):
+			v0.append(Vector3(sx_signs[c] * (hx + pr0.x), sy_signs[c] * (hy + pr0.x), pr0.y))
+			v1.append(Vector3(sx_signs[c] * (hx + pr1.x), sy_signs[c] * (hy + pr1.x), pr1.y))
+
+		for e: int in range(4):
+			var nxt: int = (e + 1) % 4
+			var out_dir: Vector2 = edge_out_2d[e]
+			var n3: Vector3 = Vector3(out_dir.x * nr, out_dir.y * nr, nz).normalized()
+			var a: Vector3 = v0[e]
+			var b: Vector3 = v0[nxt]
+			var c_pt: Vector3 = v1[nxt]
+			var d: Vector3 = v1[e]
+			# 按边向映射拉丝金属 UV（沿边方向为 U，使拉丝纹理顺着框条走）
+			var along_x: bool = absf(out_dir.y) > 0.5
+			var pts: Array[Vector3] = [a, b, c_pt, a, c_pt, d]
+			for pt: Vector3 in pts:
+				var u_coord: float = (pt.x * 2.2 + 0.5) if along_x else (pt.y * 2.2 + 0.5)
+				var v_coord: float = (pt.y * 4.5 + 0.5) if along_x else (pt.x * 4.5 + 0.5)
+				tool.set_uv(Vector2(u_coord, v_coord))
+				tool.set_normal(n3)
+				tool.add_vertex(pt)
+
+	tool.generate_tangents()
+	_meshes[key] = tool.commit()
+	return _meshes[key] as ArrayMesh
+
+
+## 贴合圆柱滚筒表面的弧面薄片（中心在滚筒轴心原点，角度 theta = 0 朝向 +Z，+theta 朝 +Y）。
+func cylindrical_patch(radius: float, width: float, theta_min: float, theta_max: float, segments: int = 16) -> ArrayMesh:
+	var key: Array = [&"cylindrical_patch", radius, width, theta_min, theta_max, segments]
+	if _meshes.has(key):
+		return _meshes[key] as ArrayMesh
+	var segs: int = maxi(2, segments)
+	var hw: float = width * 0.5
+	var tool: SurfaceTool = SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i: int in range(segs):
+		var t0: float = float(i) / float(segs)
+		var t1: float = float(i + 1) / float(segs)
+		# v = 0 对应顶部 theta_max，v = 1 对应底部 theta_min
+		var a0: float = lerpf(theta_max, theta_min, t0)
+		var a1: float = lerpf(theta_max, theta_min, t1)
+		var n0: Vector3 = Vector3(0.0, sin(a0), cos(a0))
+		var n1: Vector3 = Vector3(0.0, sin(a1), cos(a1))
+		var l0: Vector3 = Vector3(-hw, radius * n0.y, radius * n0.z)
+		var r0: Vector3 = Vector3(hw, radius * n0.y, radius * n0.z)
+		var l1: Vector3 = Vector3(-hw, radius * n1.y, radius * n1.z)
+		var r1: Vector3 = Vector3(hw, radius * n1.y, radius * n1.z)
+		tool.set_normal(n0)
+		tool.set_uv(Vector2(0.0, t0))
+		tool.add_vertex(l0)
+		tool.set_normal(n0)
+		tool.set_uv(Vector2(1.0, t0))
+		tool.add_vertex(r0)
+		tool.set_normal(n1)
+		tool.set_uv(Vector2(1.0, t1))
+		tool.add_vertex(r1)
+		tool.set_normal(n0)
+		tool.set_uv(Vector2(0.0, t0))
+		tool.add_vertex(l0)
+		tool.set_normal(n1)
+		tool.set_uv(Vector2(1.0, t1))
+		tool.add_vertex(r1)
+		tool.set_normal(n1)
+		tool.set_uv(Vector2(0.0, t1))
+		tool.add_vertex(l1)
+	tool.generate_tangents()
+	_meshes[key] = tool.commit()
+	return _meshes[key] as ArrayMesh
+
+
+## 贴合圆柱滚筒曲面的竖向倒角隔条（沿 X 方向截面梯形收窄，沿 theta 弧线平滑弯曲入上下凹槽）。
+func curved_divider_rail(inner_r: float, outer_r: float, base_w: float, top_w: float,
+		theta_min: float, theta_max: float, segments: int = 24) -> ArrayMesh:
+	var key: Array = [&"curved_divider_rail", inner_r, outer_r, base_w, top_w, theta_min, theta_max, segments]
+	if _meshes.has(key):
+		return _meshes[key] as ArrayMesh
+	var segs: int = maxi(4, segments)
+	var hb: float = base_w * 0.5
+	var ht: float = top_w * 0.5
+	var tool: SurfaceTool = SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var dx: float = hb - ht
+	var dr: float = outer_r - inner_r
+	var slope_len: float = maxf(0.0001, sqrt(dx * dx + dr * dr))
+	var sn_x: float = dr / slope_len
+	var sn_r: float = dx / slope_len
+
+	for i: int in range(segs):
+		var t0: float = float(i) / float(segs)
+		var t1: float = float(i + 1) / float(segs)
+		var a0: float = lerpf(theta_max, theta_min, t0)
+		var a1: float = lerpf(theta_max, theta_min, t1)
+		var rdir0: Vector3 = Vector3(0.0, sin(a0), cos(a0))
+		var rdir1: Vector3 = Vector3(0.0, sin(a1), cos(a1))
+
+		var fl0: Vector3 = Vector3(-ht, outer_r * rdir0.y, outer_r * rdir0.z)
+		var fr0: Vector3 = Vector3(ht, outer_r * rdir0.y, outer_r * rdir0.z)
+		var fl1: Vector3 = Vector3(-ht, outer_r * rdir1.y, outer_r * rdir1.z)
+		var fr1: Vector3 = Vector3(ht, outer_r * rdir1.y, outer_r * rdir1.z)
+
+		var bl0: Vector3 = Vector3(-hb, inner_r * rdir0.y, inner_r * rdir0.z)
+		var br0: Vector3 = Vector3(hb, inner_r * rdir0.y, inner_r * rdir0.z)
+		var bl1: Vector3 = Vector3(-hb, inner_r * rdir1.y, inner_r * rdir1.z)
+		var br1: Vector3 = Vector3(hb, inner_r * rdir1.y, inner_r * rdir1.z)
+
+		# 1) 正面弧脊
+		_curved_quad(tool, fl0, fr0, fr1, fl1, rdir0, rdir1, t0, t1)
+		# 2) 右斜倒角壁
+		var nr0: Vector3 = Vector3(sn_x, rdir0.y * sn_r, rdir0.z * sn_r).normalized()
+		var nr1: Vector3 = Vector3(sn_x, rdir1.y * sn_r, rdir1.z * sn_r).normalized()
+		_curved_quad(tool, fr0, br0, br1, fr1, nr0, nr1, t0, t1)
+		# 3) 左斜倒角壁
+		var nl0: Vector3 = Vector3(-sn_x, rdir0.y * sn_r, rdir0.z * sn_r).normalized()
+		var nl1: Vector3 = Vector3(-sn_x, rdir1.y * sn_r, rdir1.z * sn_r).normalized()
+		_curved_quad(tool, bl0, fl0, fl1, bl1, nl0, nl1, t0, t1)
+
+	tool.generate_tangents()
+	_meshes[key] = tool.commit()
+	return _meshes[key] as ArrayMesh
+
+
+func _curved_quad(tool: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3,
+		n0: Vector3, n1: Vector3, t0: float, t1: float) -> void:
+	tool.set_normal(n0)
+	tool.set_uv(Vector2(0.0, t0))
+	tool.add_vertex(a)
+	tool.set_normal(n0)
+	tool.set_uv(Vector2(1.0, t0))
+	tool.add_vertex(b)
+	tool.set_normal(n1)
+	tool.set_uv(Vector2(1.0, t1))
+	tool.add_vertex(c)
+	tool.set_normal(n0)
+	tool.set_uv(Vector2(0.0, t0))
+	tool.add_vertex(a)
+	tool.set_normal(n1)
+	tool.set_uv(Vector2(1.0, t1))
+	tool.add_vertex(c)
+	tool.set_normal(n1)
+	tool.set_uv(Vector2(0.0, t1))
+	tool.add_vertex(d)
+
+
+## 贴合圆柱滚筒表面的空心中奖霓虹边框（四个贴弧边条无缝围合单格，零遮挡零穿模）。
+func curved_cell_border(radius: float, outer_w: float, stroke_w: float,
+		theta_min: float, theta_max: float, stroke_theta: float, segments: int = 10) -> ArrayMesh:
+	var key: Array = [&"curved_cell_border", radius, outer_w, stroke_w, theta_min, theta_max, stroke_theta, segments]
+	if _meshes.has(key):
+		return _meshes[key] as ArrayMesh
+	var tool: SurfaceTool = SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hw_out: float = outer_w * 0.5
+	var hw_in: float = maxf(0.002, hw_out - stroke_w)
+	var th_in_min: float = minf(theta_max - 0.002, theta_min + stroke_theta)
+	var th_in_max: float = maxf(theta_min + 0.002, theta_max - stroke_theta)
+	# 上横条、下横条、左竖条、右竖条
+	_append_cyl_strip(tool, radius, -hw_out, hw_out, th_in_max, theta_max, 2)
+	_append_cyl_strip(tool, radius, -hw_out, hw_out, theta_min, th_in_min, 2)
+	_append_cyl_strip(tool, radius, -hw_out, -hw_in, th_in_min, th_in_max, maxi(4, segments))
+	_append_cyl_strip(tool, radius, hw_in, hw_out, th_in_min, th_in_max, maxi(4, segments))
+	tool.generate_tangents()
+	_meshes[key] = tool.commit()
+	return _meshes[key] as ArrayMesh
+
+
+func _append_cyl_strip(tool: SurfaceTool, radius: float, x0: float, x1: float,
+		th_min: float, th_max: float, segs: int) -> void:
+	for i: int in range(segs):
+		var t0: float = float(i) / float(segs)
+		var t1: float = float(i + 1) / float(segs)
+		var a0: float = lerpf(th_max, th_min, t0)
+		var a1: float = lerpf(th_max, th_min, t1)
+		var n0: Vector3 = Vector3(0.0, sin(a0), cos(a0))
+		var n1: Vector3 = Vector3(0.0, sin(a1), cos(a1))
+		var l0: Vector3 = Vector3(x0, radius * n0.y, radius * n0.z)
+		var r0: Vector3 = Vector3(x1, radius * n0.y, radius * n0.z)
+		var l1: Vector3 = Vector3(x0, radius * n1.y, radius * n1.z)
+		var r1: Vector3 = Vector3(x1, radius * n1.y, radius * n1.z)
+		_curved_quad(tool, l0, r0, r1, l1, n0, n1, t0, t1)

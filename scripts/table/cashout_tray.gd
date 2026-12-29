@@ -99,8 +99,24 @@ var _winnings_label: Label3D
 var _prompt_label: Label3D
 var _vip_label: Label3D
 var _vip_card: Node3D
+var _vip_prop_root: Node3D
+var _vip_fx_time: float = 0.0
 var _dice_prop: Node3D
+var _dice_prop_root: Node3D
+var _dice_die1: Node3D
+var _dice_die2: Node3D
+var _dice_pip_gold_mat: StandardMaterial3D
+var _dice_pip_crimson_mat: StandardMaterial3D
+var _dice_tray_glow_mat: StandardMaterial3D
+var _dice_tray_aura_mat: StandardMaterial3D
+var _dice_ring_mesh: MeshInstance3D
+var _dice_ring_mat: StandardMaterial3D
+var _dice_light: OmniLight3D
+var _dice_win_particles: CPUParticles3D
+var _dice_lose_particles: CPUParticles3D
 var _dice_tween: Tween
+var _dice_fx_time: float = 0.0
+var _dice_fx_won: bool = true
 var _tray_light: OmniLight3D
 var _click_area: Area3D
 
@@ -123,6 +139,7 @@ func _ready() -> void:
 	EventBus.cashout_dice_requested.connect(_on_cashout_dice_requested)
 	EventBus.upgrade_state_changed.connect(_on_upgrade_state_changed)
 	EventBus.game_reset.connect(_on_game_reset)
+	EventBus.game_mode_changed.connect(_on_vip_mode_changed)
 
 	_sync_from_existing_pending()
 	_refresh_visuals()
@@ -135,7 +152,9 @@ func _exit_tree() -> void:
 
 
 func _process(delta: float) -> void:
-	if _pending_total <= 0 and not _hovered:
+	var has_vip_vis: bool = _vip_card != null and _vip_card.visible
+	var has_dice_vis: bool = _dice_prop != null and _dice_prop.visible
+	if _pending_total <= 0 and not _hovered and not has_vip_vis and not has_dice_vis and _vip_fx_time <= 0.0 and _dice_fx_time <= 0.0:
 		return
 	_pulse_time += delta
 	var wave: float = 0.5 + 0.5 * sin(_pulse_time * 4.2)
@@ -148,6 +167,58 @@ func _process(delta: float) -> void:
 		_rim_mat.emission_energy_multiplier = 0.55 + hover_boost
 		_pad_mat.emission_energy_multiplier = 0.30 + hover_boost * 0.28
 		_tray_light.light_energy = 0.42 + hover_boost * 0.2
+
+	if _vip_fx_time > 0.0:
+		_vip_fx_time = maxf(0.0, _vip_fx_time - delta)
+	if has_vip_vis:
+		_update_vip_card_fx()
+
+	if _dice_fx_time > 0.0:
+		_dice_fx_time = maxf(0.0, _dice_fx_time - delta)
+	if has_dice_vis:
+		_update_dice_fx()
+
+
+func _update_vip_card_fx() -> void:
+	var ready: bool = GameState.get_vip_cashout_bonus(_pending_total) > 0
+	Props.sample_motion(_vip_prop_root, Props.live_phase(_vip_fx_time, 0.65), _pulse_time, false, ready)
+
+
+func _update_dice_fx() -> void:
+	var t: float = _pulse_time
+	var burst: float = clampf(_dice_fx_time / 0.92, 0.0, 1.0)
+	var w_gold: float = 0.5 + 0.5 * sin(t * 3.4)
+	var w_crim: float = 0.5 - 0.5 * sin(t * 3.4)
+	if burst > 0.01:
+		var fx_col: Color = Color("#6effa8").lerp(Color("#ffe055"), 0.5 + 0.5 * sin(t * 18.0)) if _dice_fx_won else Color("#ff2448")
+		if _dice_tray_glow_mat != null:
+			_dice_tray_glow_mat.albedo_color = fx_col
+			_dice_tray_glow_mat.emission = fx_col
+			_dice_tray_glow_mat.emission_energy_multiplier = 0.95 + burst * (3.2 if _dice_fx_won else 2.8)
+		if _dice_tray_aura_mat != null:
+			_dice_tray_aura_mat.albedo_color = Color(fx_col.r, fx_col.g, fx_col.b, 0.22 + burst * 0.72)
+		if _dice_pip_gold_mat != null:
+			_dice_pip_gold_mat.emission_energy_multiplier = (1.2 + burst * 2.6) if _dice_fx_won else 0.45
+		if _dice_pip_crimson_mat != null:
+			_dice_pip_crimson_mat.emission_energy_multiplier = (1.2 + burst * 2.8) if not _dice_fx_won else 0.75
+		if _dice_light != null:
+			_dice_light.light_color = fx_col
+			_dice_light.light_energy = burst * (1.85 if _dice_fx_won else 1.45)
+	else:
+		var idle_col: Color = Color("#ffbe42")
+		if _dice_tray_glow_mat != null:
+			_dice_tray_glow_mat.albedo_color = idle_col
+			_dice_tray_glow_mat.emission = idle_col
+			_dice_tray_glow_mat.emission_energy_multiplier = 0.52 + w_gold * 0.55
+		if _dice_tray_aura_mat != null:
+			_dice_tray_aura_mat.albedo_color = Color(idle_col.r, idle_col.g, idle_col.b, 0.12 + w_gold * 0.14)
+		if _dice_pip_gold_mat != null:
+			_dice_pip_gold_mat.emission_energy_multiplier = 0.65 + w_gold * 0.65
+		if _dice_pip_crimson_mat != null:
+			_dice_pip_crimson_mat.emission_energy_multiplier = 0.72 + w_crim * 0.65
+		if _dice_light != null:
+			_dice_light.light_energy = 0.08 + w_gold * 0.08
+			_dice_light.light_color = idle_col
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -162,6 +233,23 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif key.keycode == KEY_G and GameState.has_upgrade(Catalog.ID_CASHOUT_DICE):
 		cash_out_with_dice()
 		get_viewport().set_input_as_handled()
+
+
+func _reset_card() -> void:
+	_vip_fx_time = 0
+	if _vip_prop_root != null:
+		Props.sample_motion(_vip_prop_root, 0)
+
+
+func _on_vip_mode_changed(_mode: String) -> void:
+	_reset_card()
+
+
+func _swipe_bonus() -> void:
+	if GameState.last_cashout_bonus <= 0 or _vip_card == null or not _vip_card.visible:
+		return
+	_reset_card()
+	_vip_fx_time = 0.65
 
 
 func cash_out() -> int:
@@ -188,6 +276,7 @@ func cash_out() -> int:
 	_play_bills_fly_animation(display_amount, maxi(stacked_count, 1), origin_top_y)
 
 	if display_amount > 0:
+		_swipe_bonus()
 		var bonus: int = GameState.last_cashout_bonus
 		var style: String = "jackpot" if (display_amount >= 50 or bonus > 0) else "win"
 		if bonus > 0:
@@ -222,31 +311,121 @@ func cash_out_with_dice() -> Dictionary:
 	if bool(result.get("ok", false)):
 		var final_amount: int = int(result.get("final_amount", 0))
 		var won: bool = bool(result.get("won", false))
+		_swipe_bonus()
 		_play_dice_roll_animation(won)
 		_play_bills_fly_animation(final_amount, maxi(stacked_count, 1), origin_top_y)
 		_add_camera_trauma(0.36 if won else 0.12)
 	return result
 
 
+func _reset_dice_pose() -> void:
+	if _dice_tween != null and _dice_tween.is_valid():
+		_dice_tween.kill()
+	_dice_fx_time = 0.0
+	if _dice_prop != null:
+		_dice_prop.position = Vector3(-0.558, 0.002, 0.245)
+		_dice_prop.rotation = Vector3.ZERO
+		_dice_prop.scale = Vector3.ONE
+	for die: Node3D in [_dice_die1, _dice_die2]:
+		if die != null:
+			die.position = die.get_meta("rest_pos", die.position) as Vector3
+			die.rotation = die.get_meta("rest_rot", die.rotation) as Vector3
+	if _dice_ring_mesh != null:
+		_dice_ring_mesh.visible = false
+		_dice_ring_mesh.scale = Vector3.ONE
+	if _dice_win_particles != null:
+		_dice_win_particles.emitting = false
+		_dice_win_particles.visible = false
+	if _dice_lose_particles != null:
+		_dice_lose_particles.emitting = false
+		_dice_lose_particles.visible = false
+	if _dice_light != null:
+		_dice_light.light_energy = 0.0
+
+
 func _play_dice_roll_animation(won: bool) -> void:
 	if _dice_prop == null or not _dice_prop.visible:
 		return
-	if _dice_tween != null and _dice_tween.is_valid():
-		_dice_tween.kill()
+	_reset_dice_pose()
+	_dice_fx_won = won
+	_dice_fx_time = 0.92
+	_update_dice_fx()
+	if DisplayServer.get_name() == "headless":
+		return
 	var base_pos: Vector3 = Vector3(-0.558, 0.002, 0.245)
-	_dice_prop.position = base_pos
-	_dice_prop.rotation = Vector3.ZERO
-	_dice_prop.scale = Vector3.ONE
 	_dice_tween = _dice_prop.create_tween()
-	_dice_tween.tween_property(_dice_prop, "position:y", base_pos.y + 0.032, 0.09).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_dice_tween.parallel().tween_property(_dice_prop, "rotation:y", TAU * (1.0 if won else 0.5), 0.24).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	_dice_tween.parallel().tween_property(_dice_prop, "scale", Vector3.ONE * (1.16 if won else 0.94), 0.10)
-	_dice_tween.tween_property(_dice_prop, "position:y", base_pos.y, 0.15).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
-	_dice_tween.parallel().tween_property(_dice_prop, "scale", Vector3.ONE, 0.15)
+	var d1_rest: Vector3 = _dice_die1.get_meta("rest_pos", Vector3(-26.5, 32.5, 14.5)) as Vector3 if _dice_die1 != null else Vector3.ZERO
+	var d1_rot: Vector3 = _dice_die1.get_meta("rest_rot", Vector3(0.0, 0.36, 0.0)) as Vector3 if _dice_die1 != null else Vector3.ZERO
+	var d2_rest: Vector3 = _dice_die2.get_meta("rest_pos", Vector3(25.0, 38.0, -13.5)) as Vector3 if _dice_die2 != null else Vector3.ZERO
+	var d2_rot: Vector3 = _dice_die2.get_meta("rest_rot", Vector3(2.04, -0.56, 0.28)) as Vector3 if _dice_die2 != null else Vector3.ZERO
+
+	# 双骰真实腾空高抛 + 多轴高速翻滚 + 落地两段微弹归稳
+	_dice_tween.tween_method(func(u: float) -> void:
+		if not is_instance_valid(_dice_prop):
+			return
+		# 主抛物线 [0..0.56] -> 一段回弹 [0.56..0.82] -> 二段微弹 [0.82..1.0]
+		var h1: float = 0.0
+		var h2: float = 0.0
+		if u < 0.56:
+			var p: float = u / 0.56
+			h1 = sin(p * PI) * 165.0
+			h2 = sin(clampf(p * 1.06, 0.0, 1.0) * PI) * 198.0
+		elif u < 0.82:
+			var p2: float = (u - 0.56) / 0.26
+			h1 = sin(p2 * PI) * 42.0
+			h2 = sin(p2 * PI) * 52.0
+		else:
+			var p3: float = (u - 0.82) / 0.18
+			h1 = sin(p3 * PI) * 13.0
+			h2 = sin(p3 * PI) * 16.0
+		var spread: float = sin(clampf(u / 0.82, 0.0, 1.0) * PI)
+		var spin_t: float = 1.0 - pow(1.0 - clampf(u / 0.90, 0.0, 1.0), 2.4)
+		if _dice_die1 != null:
+			_dice_die1.position = d1_rest + Vector3(-10.0 * spread, h1, 8.0 * spread)
+			_dice_die1.rotation = d1_rot + Vector3(TAU * 2.0, TAU * 3.0, TAU * 1.0) * spin_t
+		if _dice_die2 != null:
+			_dice_die2.position = d2_rest + Vector3(11.0 * spread, h2, -8.0 * spread)
+			_dice_die2.rotation = d2_rot + Vector3(-TAU * 2.0, -TAU * 3.0, TAU * 2.0) * spin_t
+		if not won and u >= 0.54:
+			var shake_t: float = clampf((u - 0.54) / 0.46, 0.0, 1.0)
+			var amp: float = (1.0 - shake_t) * 0.0065
+			_dice_prop.position.x = base_pos.x + sin(shake_t * 42.0) * amp
+	, 0.0, 1.0, 0.64)
 	_dice_tween.tween_callback(func() -> void:
 		if is_instance_valid(_dice_prop):
-			_dice_prop.rotation = Vector3.ZERO
+			_dice_prop.position = base_pos
+		if is_instance_valid(_dice_die1):
+			_dice_die1.position = d1_rest
+			_dice_die1.rotation = d1_rot
+		if is_instance_valid(_dice_die2):
+			_dice_die2.position = d2_rest
+			_dice_die2.rotation = d2_rot
 	)
+
+	# 爆发扩散光环 + 胜负分层粒子
+	if _dice_ring_mesh != null and _dice_ring_mat != null:
+		var rcol: Color = Color("#6bffa8") if won else Color("#ff2448")
+		_dice_ring_mat.albedo_color = Color(rcol.r, rcol.g, rcol.b, 0.88)
+		_dice_ring_mesh.visible = true
+		_dice_ring_mesh.position = Vector3(0.0, 0.015, 0.0)
+		_dice_ring_mesh.scale = Vector3.ONE * 0.55
+		var rtw: Tween = _dice_ring_mesh.create_tween()
+		rtw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		rtw.tween_property(_dice_ring_mesh, "scale", Vector3.ONE * (2.35 if won else 1.55), 0.46)
+		rtw.parallel().tween_property(_dice_ring_mesh, "position:y", 0.068 if won else 0.024, 0.46)
+		rtw.parallel().tween_property(_dice_ring_mat, "albedo_color:a", 0.0, 0.46)
+		rtw.tween_callback(func() -> void:
+			if is_instance_valid(_dice_ring_mesh):
+				_dice_ring_mesh.visible = false
+		)
+	if won and _dice_win_particles != null:
+		_dice_win_particles.visible = true
+		_dice_win_particles.restart()
+		_dice_win_particles.emitting = true
+	elif not won and _dice_lose_particles != null:
+		_dice_lose_particles.visible = true
+		_dice_lose_particles.restart()
+		_dice_lose_particles.emitting = true
 
 
 func get_stacked_count() -> int:
@@ -263,6 +442,8 @@ func get_winnings_text() -> String:
 
 func _on_station_changed(station_name: String) -> void:
 	_at_cashout = station_name == "cashout"
+	if not _at_cashout:
+		_reset_card()
 	if not _at_cashout and _hovered:
 		_on_area_mouse_exited()
 
@@ -281,12 +462,8 @@ func _on_upgrade_state_changed(item_id: String, _value: int) -> void:
 
 
 func _on_game_reset() -> void:
-	if _dice_tween != null and _dice_tween.is_valid():
-		_dice_tween.kill()
-	if _dice_prop != null:
-		_dice_prop.position = Vector3(-0.558, 0.002, 0.245)
-		_dice_prop.rotation = Vector3.ZERO
-		_dice_prop.scale = Vector3.ONE
+	_reset_card()
+	_reset_dice_pose()
 	_clear_ticket_stack()
 	if _bills_root != null:
 		for child: Node in _bills_root.get_children():
@@ -988,13 +1165,103 @@ func _build_tray_visuals() -> void:
 	_vip_card.position = Vector3(0.328, 0.057, 0.459)
 	add_child(_vip_card)
 	props.build_card(_vip_card, false)
+	if _vip_card.get_child_count() > 0:
+		_vip_prop_root = _vip_card.get_child(0) as Node3D
 
 	_dice_prop = Node3D.new()
 	_dice_prop.name = "CashoutDiceProp"
 	_dice_prop.position = Vector3(-0.558, 0.002, 0.245)
 	_dice_prop.visible = false
 	add_child(_dice_prop)
-	props.build_dice_set(_dice_prop, false)
+	_dice_prop_root = props.build_dice_set(_dice_prop, false)
+	if _dice_prop_root != null:
+		_dice_die1 = _dice_prop_root.get_node_or_null("DicePair/Die1") as Node3D
+		_dice_die2 = _dice_prop_root.get_node_or_null("DicePair/Die2") as Node3D
+		_dice_pip_gold_mat = _dice_prop_root.get_meta("pip_gold_mat", null) as StandardMaterial3D
+		_dice_pip_crimson_mat = _dice_prop_root.get_meta("pip_crimson_mat", null) as StandardMaterial3D
+		_dice_tray_glow_mat = _dice_prop_root.get_meta("tray_glow_mat", null) as StandardMaterial3D
+		_dice_tray_aura_mat = _dice_prop_root.get_meta("tray_aura_mat", null) as StandardMaterial3D
+	# 翻倍骰胜负扩散光环 + 局部灯光 + 胜/负分层粒子
+	var ring_path: PackedVector3Array = PackedVector3Array()
+	for ri: int in range(33):
+		var a: float = TAU * float(ri) / 32.0
+		ring_path.append(Vector3(cos(a) * 0.044, 0.0, sin(a) * 0.044))
+	_dice_ring_mat = StandardMaterial3D.new()
+	_dice_ring_mat.albedo_color = Color(0.42, 1.0, 0.66, 0.0)
+	_dice_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_dice_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_dice_ring_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_dice_ring_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_dice_ring_mesh = MeshInstance3D.new()
+	_dice_ring_mesh.name = "DiceBurstRing"
+	_dice_ring_mesh.mesh = _geo.tube(ring_path, 0.0026)
+	_dice_ring_mesh.material_override = _dice_ring_mat
+	_dice_ring_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_dice_ring_mesh.visible = false
+	_dice_prop.add_child(_dice_ring_mesh)
+
+	_dice_light = OmniLight3D.new()
+	_dice_light.name = "DiceFxLight"
+	_dice_light.position = Vector3(0.0, 0.082, 0.0)
+	_dice_light.light_color = Color("#ffbe42")
+	_dice_light.light_energy = 0.0
+	_dice_light.omni_range = 0.36
+	_dice_light.shadow_enabled = false
+	_dice_prop.add_child(_dice_light)
+
+	var win_p_mesh: BoxMesh = BoxMesh.new()
+	win_p_mesh.size = Vector3(0.0065, 0.0065, 0.0065)
+	var win_p_mat: StandardMaterial3D = StandardMaterial3D.new()
+	win_p_mat.albedo_color = Color("#88ffba")
+	win_p_mat.emission_enabled = true
+	win_p_mat.emission = Color("#ffe055")
+	win_p_mat.emission_energy_multiplier = 2.8
+	win_p_mesh.material = win_p_mat
+	_dice_win_particles = CPUParticles3D.new()
+	_dice_win_particles.name = "DiceWinParticles"
+	_dice_win_particles.position = Vector3(0.0, 0.025, 0.0)
+	_dice_win_particles.mesh = win_p_mesh
+	_dice_win_particles.amount = 24
+	_dice_win_particles.lifetime = 0.72
+	_dice_win_particles.one_shot = true
+	_dice_win_particles.explosiveness = 0.78
+	_dice_win_particles.emitting = false
+	_dice_win_particles.visible = false
+	_dice_win_particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_dice_win_particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	_dice_win_particles.emission_sphere_radius = 0.032
+	_dice_win_particles.direction = Vector3(0.0, 1.0, 0.0)
+	_dice_win_particles.spread = 34.0
+	_dice_win_particles.gravity = Vector3(0.0, 0.10, 0.0)
+	_dice_win_particles.initial_velocity_min = 0.16
+	_dice_win_particles.initial_velocity_max = 0.36
+	_dice_prop.add_child(_dice_win_particles)
+
+	var lose_p_mesh: BoxMesh = BoxMesh.new()
+	lose_p_mesh.size = Vector3(0.0055, 0.0055, 0.0055)
+	var lose_p_mat: StandardMaterial3D = StandardMaterial3D.new()
+	lose_p_mat.albedo_color = Color("#ff3b5c")
+	lose_p_mat.emission_enabled = true
+	lose_p_mat.emission = Color("#d91432")
+	lose_p_mat.emission_energy_multiplier = 2.4
+	lose_p_mesh.material = lose_p_mat
+	_dice_lose_particles = CPUParticles3D.new()
+	_dice_lose_particles.name = "DiceLoseParticles"
+	_dice_lose_particles.position = Vector3(0.0, 0.020, 0.0)
+	_dice_lose_particles.mesh = lose_p_mesh
+	_dice_lose_particles.amount = 14
+	_dice_lose_particles.lifetime = 0.45
+	_dice_lose_particles.one_shot = true
+	_dice_lose_particles.explosiveness = 0.85
+	_dice_lose_particles.emitting = false
+	_dice_lose_particles.visible = false
+	_dice_lose_particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_dice_lose_particles.direction = Vector3(0.0, 0.7, 0.0)
+	_dice_lose_particles.spread = 65.0
+	_dice_lose_particles.gravity = Vector3(0.0, -1.2, 0.0)
+	_dice_lose_particles.initial_velocity_min = 0.10
+	_dice_lose_particles.initial_velocity_max = 0.22
+	_dice_prop.add_child(_dice_lose_particles)
 
 
 func _build_click_area() -> void:

@@ -66,6 +66,11 @@ signal slot_spin_started(bet_amount: int)
 signal slot_reel_stopped(reel_index: int, is_near_miss_active: bool)
 signal slot_spin_finished(result: SlotSpinResult)
 signal slot_state_changed(state: Dictionary)
+## normal, big_win, jackpot, near_miss
+signal room_celebration_requested(tier: String)
 
 ## 隐藏测试模式状态同步
 signal test_mode_changed(enabled: bool)
+
+signal plaque_clicked(index: int)
+signal display_item_clicked(index: int)

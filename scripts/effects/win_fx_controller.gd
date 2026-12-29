@@ -15,12 +15,18 @@ const COLOR_BIG_WIN_VIGNETTE: Color = Color("#ffbe3b")
 const COLOR_BIG_WIN_LIGHT: Color = Color("#ffd554")
 
 var _fx_anchor: Node3D
+var _slot_fx_anchor: Node3D
 var _flash_light: OmniLight3D
 var _small_sparkle_left: CPUParticles3D
 var _small_sparkle_right: CPUParticles3D
 var _big_confetti_left: CPUParticles3D
 var _big_confetti_right: CPUParticles3D
 var _big_confetti_top: CPUParticles3D
+var _slot_sparkle_left: CPUParticles3D
+var _slot_sparkle_right: CPUParticles3D
+var _slot_confetti_left: CPUParticles3D
+var _slot_confetti_right: CPUParticles3D
+var _slot_confetti_top: CPUParticles3D
 
 var _overlay_layer: CanvasLayer
 var _vignette_rect: TextureRect
@@ -61,6 +67,11 @@ func clear_fx() -> void:
 		_big_confetti_left,
 		_big_confetti_right,
 		_big_confetti_top,
+		_slot_sparkle_left,
+		_slot_sparkle_right,
+		_slot_confetti_left,
+		_slot_confetti_right,
+		_slot_confetti_top,
 	]:
 		if emitter != null:
 			emitter.emitting = false
@@ -102,17 +113,42 @@ func _on_slot_spin_finished(result: SlotSpinResult) -> void:
 	_align_anchor_to_slot_machine()
 	if result.is_jackpot or result.total_payout >= 250:
 		EventBus.sfx_requested.emit("slot_jackpot", 1.0)
-		trigger_tiered_win_fx(maxi(1000, result.total_payout), false)
+		_add_camera_trauma(0.68)
+		_pulse_light_jackpot(Color("#ffe56b"), 2.9)
+		_pulse_vignette_jackpot(Color("#ff2e63").lerp(COLOR_BIG_WIN_VIGNETTE, 0.65), 0.72)
+		_fire_slot_big_emitters(true)
 	elif result.is_big_win() or result.total_payout >= 100:
 		EventBus.sfx_requested.emit("slot_win_big", randf_range(0.98, 1.04))
-		trigger_tiered_win_fx(maxi(100, result.total_payout), false)
+		_add_camera_trauma(0.40)
+		_pulse_light_jackpot(COLOR_BIG_WIN_LIGHT, 2.2)
+		_pulse_vignette_jackpot(COLOR_BIG_WIN_VIGNETTE, 0.54)
+		_fire_slot_big_emitters(false)
 	else:
 		EventBus.sfx_requested.emit("slot_win_small", randf_range(0.97, 1.05))
 		_add_camera_trauma(0.14)
-		_pulse_light(Color("#ff9f1c").lerp(COLOR_BIG_WIN_LIGHT, 0.5), 1.35, 0.04, 0.30)
-		_pulse_vignette(Color("#ff2e63").lerp(COLOR_BIG_WIN_VIGNETTE, 0.55), 0.32, 0.04, 0.30)
-		_fire_emitter(_small_sparkle_left)
-		_fire_emitter(_small_sparkle_right)
+		_pulse_light(Color("#ff9f1c").lerp(COLOR_BIG_WIN_LIGHT, 0.5), 1.25, 0.04, 0.30)
+		_pulse_vignette(Color("#ff2e63").lerp(COLOR_BIG_WIN_VIGNETTE, 0.55), 0.30, 0.04, 0.30)
+		_fire_emitter(_slot_sparkle_left)
+		_fire_emitter(_slot_sparkle_right)
+
+
+func _fire_slot_big_emitters(second_wave: bool) -> void:
+	_fire_emitter(_slot_confetti_left)
+	_fire_emitter(_slot_confetti_right)
+	_fire_emitter(_slot_confetti_top)
+	_fire_emitter(_slot_sparkle_left)
+	_fire_emitter(_slot_sparkle_right)
+	if second_wave and DisplayServer.get_name() != "headless" and is_inside_tree():
+		var wave2: Tween = create_tween()
+		wave2.tween_interval(0.32)
+		wave2.tween_callback(func() -> void:
+			if not is_instance_valid(self):
+				return
+			_fire_emitter(_slot_confetti_left)
+			_fire_emitter(_slot_confetti_right)
+			_fire_emitter(_slot_confetti_top)
+			_add_camera_trauma(0.32)
+		)
 
 
 ## 统一分级胜利特效入口（$100+ 大奖 / $1,000+ 超级头奖多波次爆发）。
@@ -448,6 +484,53 @@ func _build_3d_fx() -> void:
 		fade_ramp
 	)
 
+	# 老虎机中远景比例庆祝粒子（锚定在机柜左右立柱与冠顶两侧向外喷涌，极具量感且绝不糊住 3×3 滚筒）
+	_slot_fx_anchor = Node3D.new()
+	_slot_fx_anchor.name = "SlotCabinetFxAnchor"
+	_slot_fx_anchor.position = Vector3(0.0, 0.0, 0.0)
+	add_child(_slot_fx_anchor)
+
+	var slot_sparkle_mesh: QuadMesh = _make_particle_quad(Vector2(0.018, 0.018))
+	var slot_confetti_mesh: QuadMesh = _make_particle_quad(Vector2(0.026, 0.017))
+	var slot_colors: Gradient = _make_gradient([
+		[0.0, Color("#ffd84d")],
+		[0.24, Color("#ff3b72")],
+		[0.50, Color("#ffae2b")],
+		[0.74, Color("#4bf0ff")],
+		[1.0, Color("#fff2a8")],
+	])
+
+	_slot_sparkle_left = _make_emitter_on(
+		_slot_fx_anchor, "SlotSmallSparklesLeft", slot_sparkle_mesh,
+		18, 0.82, Vector3(-0.62, 1.40, 0.50), Vector3(0.03, 0.24, 0.03),
+		Vector3(-0.85, 0.62, 0.22), 34.0, 0.85, 1.75, Vector3(0.0, -2.4, 0.0),
+		0.80, 1.35, sparkle_colors, fade_ramp
+	)
+	_slot_sparkle_right = _make_emitter_on(
+		_slot_fx_anchor, "SlotSmallSparklesRight", slot_sparkle_mesh,
+		18, 0.82, Vector3(0.62, 1.40, 0.50), Vector3(0.03, 0.24, 0.03),
+		Vector3(0.85, 0.62, 0.22), 34.0, 0.85, 1.75, Vector3(0.0, -2.4, 0.0),
+		0.80, 1.35, sparkle_colors, fade_ramp
+	)
+	_slot_confetti_left = _make_emitter_on(
+		_slot_fx_anchor, "SlotBigConfettiLeft", slot_confetti_mesh,
+		34, 1.35, Vector3(-0.64, 1.48, 0.52), Vector3(0.04, 0.30, 0.04),
+		Vector3(-0.82, 0.85, 0.28), 36.0, 1.15, 2.35, Vector3(0.0, -2.6, 0.0),
+		0.75, 1.35, slot_colors, fade_ramp
+	)
+	_slot_confetti_right = _make_emitter_on(
+		_slot_fx_anchor, "SlotBigConfettiRight", slot_confetti_mesh,
+		34, 1.35, Vector3(0.64, 1.48, 0.52), Vector3(0.04, 0.30, 0.04),
+		Vector3(0.82, 0.85, 0.28), 36.0, 1.15, 2.35, Vector3(0.0, -2.6, 0.0),
+		0.75, 1.35, slot_colors, fade_ramp
+	)
+	_slot_confetti_top = _make_emitter_on(
+		_slot_fx_anchor, "SlotBigConfettiTop", slot_confetti_mesh,
+		28, 1.30, Vector3(0.0, 2.02, 0.44), Vector3(0.46, 0.03, 0.04),
+		Vector3(0.0, 0.92, 0.32), 48.0, 0.95, 2.05, Vector3(0.0, -2.5, 0.0),
+		0.75, 1.35, slot_colors, fade_ramp
+	)
+
 
 func _make_particle_quad(quad_size: Vector2) -> QuadMesh:
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
@@ -464,6 +547,31 @@ func _make_particle_quad(quad_size: Vector2) -> QuadMesh:
 
 
 func _make_emitter(
+	node_name: String,
+	particle_mesh: Mesh,
+	amount: int,
+	lifetime: float,
+	local_pos: Vector3,
+	box_extents: Vector3,
+	emit_dir: Vector3,
+	spread_deg: float,
+	vel_min: float,
+	vel_max: float,
+	gravity_vec: Vector3,
+	scale_min: float,
+	scale_max: float,
+	initial_colors: Gradient,
+	alpha_ramp: Gradient
+) -> CPUParticles3D:
+	return _make_emitter_on(
+		_fx_anchor, node_name, particle_mesh, amount, lifetime, local_pos, box_extents,
+		emit_dir, spread_deg, vel_min, vel_max, gravity_vec, scale_min, scale_max,
+		initial_colors, alpha_ramp
+	)
+
+
+func _make_emitter_on(
+	parent_node: Node3D,
 	node_name: String,
 	particle_mesh: Mesh,
 	amount: int,
@@ -513,7 +621,7 @@ func _make_emitter(
 	emitter.color_initial_ramp = initial_colors
 	emitter.color_ramp = alpha_ramp
 
-	_fx_anchor.add_child(emitter)
+	parent_node.add_child(emitter)
 	return emitter
 
 

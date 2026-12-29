@@ -50,6 +50,12 @@ const CANONICAL_SOUNDS: Array[StringName] = [
 	&"slot_jackpot",
 	&"tito_print",
 	&"lucky_oil",
+	&"slot_button_heavy",
+	&"slot_count_tick",
+	&"slot_near_miss_tick",
+	&"lever_ratchet_tick",
+	&"power_off",
+	&"power_on",
 ]
 
 const ALIASES: Dictionary = {
@@ -256,13 +262,25 @@ func _default_volume_db(kind: StringName) -> float:
 			return -8.0
 		&"lucky_oil":
 			return -6.0
+		&"slot_button_heavy":
+			return -7.5
+		&"slot_count_tick":
+			return -10.5
+		&"slot_near_miss_tick":
+			return -7.0
+		&"lever_ratchet_tick":
+			return -8.5
+		&"power_off":
+			return -5.5
+		&"power_on":
+			return -5.0
 		_:
 			return -6.0
 
 
 func _default_polyphony(kind: StringName) -> int:
 	match kind:
-		&"dispense_clack", &"ticket_deal", &"win_small", &"reel_tick", &"reel_stop":
+		&"dispense_clack", &"ticket_deal", &"win_small", &"reel_tick", &"reel_stop", &"slot_count_tick", &"slot_near_miss_tick", &"lever_ratchet_tick":
 			return 6
 		&"trash_clear":
 			return 2
@@ -348,6 +366,18 @@ func _sound_length(kind: StringName) -> float:
 			return 0.26
 		&"lucky_oil":
 			return 0.36
+		&"slot_button_heavy":
+			return 0.095
+		&"slot_count_tick":
+			return 0.036
+		&"slot_near_miss_tick":
+			return 0.082
+		&"lever_ratchet_tick":
+			return 0.044
+		&"power_off":
+			return 0.26
+		&"power_on":
+			return 0.34
 		_:
 			return 0.14
 
@@ -825,6 +855,52 @@ func _synthesize_stream(kind: StringName) -> AudioStreamWAV:
 					var ct2: float = t - 0.12
 					chime = exp(-9.0 * ct2) * (0.34 * sin(TAU * 1174.66 * ct2) + 0.22 * sin(TAU * 1760.0 * ct2))
 				sample = glide + chime
+
+			&"slot_button_heavy":
+				# 重型街机微动开关双段机械声：按压清脆击发 + 工程塑料腔共振 + 回弹释锁咔嗒
+				var hit_snap: float = exp(-310.0 * t) * (0.34 * hp_fast + 0.28 * sin(TAU * 2180.0 * t))
+				var body_thump: float = exp(-72.0 * t) * (0.42 * sin(TAU * lerpf(310.0, 185.0, u) * t) + 0.14 * bp)
+				var release_click: float = 0.0
+				if t >= BUTTON_PRESS_TIME:
+					var rt: float = t - BUTTON_PRESS_TIME
+					release_click = exp(-260.0 * rt) * (0.24 * hp_mid + 0.22 * sin(TAU * 1640.0 * rt))
+					release_click += exp(-95.0 * rt) * 0.18 * sin(TAU * 480.0 * rt)
+				sample = hit_snap + body_thump + release_click
+
+			&"slot_count_tick":
+				# VFD 赢钱数字滚动计分音：清脆玻璃感电子短鸣（配合递增 pitch）
+				var env_c: float = smoothstep(0.0, 0.0025, t) * exp(-92.0 * t)
+				sample = env_c * (0.44 * sin(TAU * 1180.0 * t) + 0.22 * sin(TAU * 2360.0 * t) + 0.10 * hp_fast)
+
+			&"slot_near_miss_tick":
+				# 第 3 轴听牌跨格心跳张力滴答：低频沉稳心跳 + 清亮上扬悬念鸣响
+				var heart: float = exp(-38.0 * t) * 0.46 * sin(TAU * lerpf(96.0, 56.0, u) * t)
+				var ping: float = exp(-48.0 * t) * (0.30 * sin(TAU * 780.0 * t) + 0.16 * sin(TAU * 1560.0 * t) + 0.14 * hp_fast)
+				sample = heart + ping
+
+			&"lever_ratchet_tick":
+				# 机械摇杆多档棘轮过齿咔嗒声
+				var tooth: float = exp(-220.0 * t) * (0.36 * hp_fast + 0.30 * sin(TAU * 2120.0 * t))
+				var brass_ring: float = exp(-95.0 * t) * (0.24 * sin(TAU * 580.0 * t) + 0.10 * sin(TAU * 1160.0 * t))
+				sample = tooth + brass_ring
+
+			&"power_off":
+				# 电闸断电咔哒 + 房间霓虹镇流器短促失电低频衰减
+				var breaker_cut: float = exp(-195.0 * t) * (0.48 * hp_fast + 0.32 * sin(TAU * 1350.0 * t))
+				var relay_thud: float = exp(-54.0 * t) * 0.42 * sin(TAU * lerpf(160.0, 52.0, u) * t)
+				var power_down: float = exp(-11.0 * t) * 0.16 * sin(TAU * lerpf(120.0, 48.0, u) * t)
+				sample = breaker_cut + relay_thud + power_down
+
+			&"power_on":
+				# 电闸合闸重脆落锁 + 霓虹/日光灯启辉双闪点火嗡鸣
+				var breaker_in: float = exp(-180.0 * t) * (0.46 * hp_fast + 0.34 * sin(TAU * 1680.0 * t))
+				var thud_in: float = exp(-48.0 * t) * 0.38 * sin(TAU * lerpf(110.0, 175.0, minf(1.0, u * 3.0)) * t)
+				var spark: float = 0.0
+				if t >= 0.055 and t <= 0.135:
+					var st: float = t - 0.055
+					spark = exp(-68.0 * st) * (0.26 * hp_mid + 0.22 * sin(TAU * 2420.0 * st))
+				var hum: float = smoothstep(0.04, 0.14, t) * exp(-5.2 * maxf(0.0, t - 0.10)) * (0.20 * sin(TAU * 120.0 * t) + 0.10 * sin(TAU * 240.0 * t))
+				sample = breaker_in + thud_in + spark + hum
 
 		prev_n2 = prev_n1
 		prev_n1 = n

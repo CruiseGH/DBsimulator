@@ -34,8 +34,10 @@ func _process(_delta: float) -> bool:
 	_test_full_combo_pipeline_and_reset()
 	_test_dynamic_slots_and_refresh()
 	_test_all_10_prop_models_and_vault_shop_3d()
+	_test_motion_envelopes()
 	_test_sfx_bank()
 	_test_vault_scene_nodes_in_packed_scene()
+	_test_redesigned_10_prop_fx_and_guards()
 
 	print("黑市商店、10 款道具机制与双层作用域货架单元测试全部通过")
 	quit(0)
@@ -152,6 +154,26 @@ func _test_catalog() -> void:
 		else:
 			assert(false, "未知作用域: %s (%s)" % [item.scope, item.item_id])
 	assert(global_count == 5 and pull_specific_count == 5 and slot_specific_count == 5)
+
+	# 15 款道具通俗化文案与旧晦涩术语禁含校验
+	var banned_terms: Array[String] = ["连黑", "听牌", "抱闸", "预计返奖率"]
+	for item: Catalog.ShopItemData in items:
+		var combined: String = "%s %s %s" % [item.display_name, item.short_label, item.description]
+		for bad: String in banned_terms:
+			assert(not combined.contains(bad), "道具 %s 文案仍含旧晦涩术语「%s」: %s" % [item.item_id, bad, combined])
+	assert(Catalog.get_item(Catalog.ID_DEAL_SCANNER).description.contains("本盒剩余返还率"))
+	assert(Catalog.get_item(Catalog.ID_DEAL_SCANNER).description.contains("95%"))
+	assert(Catalog.get_item(Catalog.ID_PITY_BOWL_UPGRADE).description.contains("40 张返 $10"))
+	assert(Catalog.get_item(Catalog.ID_SPEED_CUTTER).description.contains("≤$25"))
+	assert(Catalog.get_item(Catalog.ID_SLOT_WEIGHTED_LEVER).description.contains("2×→3×"))
+	assert(Catalog.get_item(Catalog.ID_SLOT_WEIGHTED_LEVER).description.contains("115×"))
+	assert(Catalog.get_item(Catalog.ID_SLOT_WEIGHTED_LEVER).description.contains("不乘 27"))
+	assert(Catalog.get_item(Catalog.ID_SLOT_MAGNETIC_BRAKE).description.contains("磁刹择高"))
+	assert(Catalog.get_item(Catalog.ID_SLOT_MAGNETIC_BRAKE).description.contains("手动急停"))
+	assert(Catalog.get_item(Catalog.ID_SLOT_HEAT_SENSOR).description.contains("三选一加抽"))
+	assert(Catalog.get_item(Catalog.ID_NEAR_MISS_TAPE).description.contains("差一格中奖"))
+	assert(Catalog.get_item(Catalog.ID_SLOT_LUCKY_OIL).description.contains("差一格中奖"))
+	assert(Catalog.get_item(Catalog.ID_COLD_STREAK_POLICY).display_name.contains("连输"))
 
 
 func _test_deal_pool_rtp() -> void:
@@ -381,40 +403,38 @@ func _test_lucky_magnet_conservation_and_advantage() -> void:
 	assert(not gs.call("purchase_shop_item", Catalog.ID_LUCKY_MAGNET), "Lv2 后不可继续购买")
 	assert(int(gs.get("cash")) == 360)
 
-	# 在 advantage_chance = 1.0 下抽空整盒：前半盒收益显著高于后半盒，且整盒总派奖与余票 100% 守恒
+	# 单盒大奖可能落在后半盒。逐抽核对择高与退回的票，再验证整盒守恒。
 	var themes: Array[TicketThemeData] = DefaultThemes.create_all()
 	for theme: TicketThemeData in themes:
 		var pool: Pool = Pool.new(theme)
+		pool._rng.seed = 20261229
+		pool.reset_box()
+		var probe: RandomNumberGenerator = RandomNumberGenerator.new()
 		var expected_total_payout: int = 0
-		var expected_prizes: Dictionary = {}
-		var expected_jackpots: int = 0
 		for tier: PrizeTier in theme.prize_tiers:
 			expected_total_payout += tier.ticket_count * tier.payout
-			expected_prizes[tier.tier_name] = tier.ticket_count
-			if tier.is_jackpot:
-				expected_jackpots += tier.ticket_count
-
-		var half_count: int = theme.total_tickets / 2
-		var first_half: Array[TicketData] = pool.draw_tickets(half_count, 1.0)
-		var first_half_payout: int = 0
-		for t: TicketData in first_half:
-			first_half_payout += t.total_payout
-		assert(pool.get_remaining_count() == theme.total_tickets - half_count)
-
-		var second_half: Array[TicketData] = pool.draw_tickets(theme.total_tickets - half_count, 1.0)
-		var second_half_payout: int = 0
-		for t: TicketData in second_half:
-			second_half_payout += t.total_payout
-
-		assert(first_half.size() + second_half.size() == theme.total_tickets)
-		assert(first_half_payout + second_half_payout == expected_total_payout, "吸金磁铁抽空整盒后总派奖必须 100%% 守恒")
-		assert(first_half_payout > second_half_payout, "advantage_chance=1.0 下前半盒派奖 ($%d) 应明显高于后半盒 ($%d)" % [first_half_payout, second_half_payout])
+		var paid: int = 0
+		for remaining: int in range(theme.total_tickets, 1, -1):
+			probe.state = pool._rng.state
+			var index: int = probe.randi_range(0, remaining - 2)
+			var top: TicketData = pool._tickets.back()
+			var other: TicketData = pool._tickets[index]
+			var kept: TicketData = pool.draw_tickets(1, 1.0)[0]
+			assert(kept.magnet_compared and kept.total_payout == maxi(top.total_payout, other.total_payout))
+			assert(kept == top or kept == other)
+			assert(pool._tickets[index] == (other if kept == top else top))
+			assert(pool.get_remaining_count() == remaining - 1)
+			paid += kept.total_payout
+		var last: TicketData = pool.draw_tickets(1, 1.0)[0]
+		assert(not last.magnet_compared)
+		assert(paid + last.total_payout == expected_total_payout, "吸金磁铁抽空整盒后总派奖必须守恒")
 		assert(pool.get_remaining_count() == 0)
 		assert(pool.get_remaining_jackpot_count() == 0)
 		assert(pool.get_remaining_expected_rtp() == 0.0)
 		var rem_summary: Dictionary = pool.get_remaining_prizes_summary()
-		for k: Variant in expected_prizes.keys():
-			assert(int(rem_summary.get(k, -1)) == 0, "抽空整盒后奖项 %s 余数应为 0" % str(k))
+		for tier: PrizeTier in theme.prize_tiers:
+			var key: String = tier.tier_name if not tier.tier_name.is_empty() else tier.symbol_id
+			assert(int(rem_summary.get(key, -1)) == 0, "抽空整盒后奖项 %s 余数应为 0" % key)
 
 
 func _test_cold_streak_policy() -> void:
@@ -966,3 +986,479 @@ func _test_vault_scene_nodes_in_packed_scene() -> void:
 	var cam: Node = main_inst.get_node_or_null("StationCamera")
 	assert(cam != null and cam.get("vault_shop_marker") != null, "StationCamera 未绑定 vault_shop_marker")
 	_free_node_tree(main_inst)
+
+
+func _test_redesigned_10_prop_fx_and_guards() -> void:
+	var builder: Props = Props.new()
+
+	# 1) 验证 10 款重设计道具的动态子件与材质元数据完整
+	var h: Node3D = Node3D.new()
+	builder.build_display(h, "gold_cutter")
+	var n_cut: Node3D = h.get_child(0) as Node3D
+	assert(n_cut != null and n_cut.find_child("EdgeGlint", true, false) != null, "拆票刀缺少 EdgeGlint")
+	assert(n_cut.get_meta("edge_glint_mat", null) != null and n_cut.get_meta("trim_glow_mat", null) != null)
+	_free_node_tree(h)
+
+	h = Node3D.new()
+	builder.build_display(h, "double_stamp")
+	var n_st: Node3D = h.get_child(0) as Node3D
+	assert(n_st != null and n_st.find_child("PadGlowRim", true, false) != null and n_st.find_child("StampGlowRing", true, false) != null)
+	assert(n_st.get_meta("pad_glow_mat", null) != null and n_st.get_meta("stamp_glow_mat", null) != null)
+	_free_node_tree(h)
+
+	h = Node3D.new()
+	builder.build_display(h, "bowl_kit")
+	var n_bw: Node3D = h.get_child(0) as Node3D
+	assert(n_bw != null and n_bw.find_child("DisplayCoin0", true, false) != null and n_bw.find_child("RimFlowPivot", true, false) != null)
+	assert((n_bw.get_meta("coin_nodes", []) as Array).size() >= 6)
+	_free_node_tree(h)
+
+	h = Node3D.new()
+	builder.build_display(h, "scanner")
+	var n_sc: Node3D = h.get_child(0) as Node3D
+	assert(n_sc != null and n_sc.find_child("SpecBar0", true, false) != null and n_sc.find_child("HoverLaserBeam", true, false) != null and n_sc.find_child("HoverLaserCore", true, false) != null)
+	assert((n_sc.get_meta("spec_bars", []) as Array).size() >= 10)
+	_free_node_tree(h)
+
+	h = Node3D.new()
+	builder.build_display(h, "vip_card")
+	var n_cd: Node3D = h.get_child(0) as Node3D
+	assert(n_cd != null and n_cd.find_child("ShimmerBar", true, false) != null and n_cd.find_child("ChipCore", true, false) != null and n_cd.find_child("ReaderLed", true, false) != null)
+	assert(n_cd.get_meta("shimmer_mat", null) != null and n_cd.get_meta("chip_glow_mat", null) != null)
+	_free_node_tree(h)
+
+	h = Node3D.new()
+	builder.build_display(h, "high_bill")
+	var n_hb: Node3D = h.get_child(0) as Node3D
+	assert(n_hb != null and n_hb.find_child("BeaconL", true, false) != null and n_hb.find_child("BeaconR", true, false) != null and n_hb.find_child("UvScanBeam", true, false) != null)
+	assert(n_hb.get_meta("led_l_mat", null) != null and n_hb.get_meta("led_r_mat", null) != null and n_hb.get_meta("uv_scan_mat", null) != null)
+	_free_node_tree(h)
+
+	h = Node3D.new()
+	builder.build_display(h, "near_miss_tape")
+	var n_tp: Node3D = h.get_child(0) as Node3D
+	assert(n_tp != null and n_tp.find_child("TapeRollPivot", true, false) != null and n_tp.find_child("DispenseLightBar", true, false) != null)
+	assert(n_tp.get_meta("tape_mid_mat", null) != null and n_tp.get_meta("dispense_glow_mat", null) != null)
+	_free_node_tree(h)
+
+	h = Node3D.new()
+	var n_m1: Node3D = builder.build_magnet(h, true, 1)
+	assert(n_m1 != null and n_m1.find_child("GoldChip0", true, false) != null and n_m1.find_child("FieldArc0", true, false) != null)
+	_free_node_tree(h)
+
+	h = Node3D.new()
+	var n_m2: Node3D = builder.build_magnet(h, true, 2)
+	assert(n_m2 != null and n_m2.find_child("FieldArc2", true, false) != null and n_m2.get_meta("coil_glow_mat", null) != null)
+	_free_node_tree(h)
+
+	h = Node3D.new()
+	builder.build_display(h, "cold_streak_policy")
+	var n_pl: Node3D = h.get_child(0) as Node3D
+	assert(n_pl != null and n_pl.find_child("FrameGlowTrim", true, false) != null and n_pl.find_child("PolicySweepBeam", true, false) != null and n_pl.find_child("WaxSealHalo", true, false) != null)
+	assert((n_pl.get_meta("tier_tick_mats", []) as Array).size() == 10)
+	_free_node_tree(h)
+
+	h = Node3D.new()
+	builder.build_display(h, "cashout_dice")
+	var n_dc: Node3D = h.get_child(0) as Node3D
+	assert(n_dc != null and n_dc.find_child("TrayGlowRing", true, false) != null and n_dc.find_child("TrayAuraDisc", true, false) != null)
+	assert(n_dc.get_meta("tray_glow_mat", null) != null and n_dc.get_meta("tray_aura_mat", null) != null)
+	_free_node_tree(h)
+
+	# 2) 验证 VaultShop 悬停过渡驱动稳定且无 NaN/越界
+	var gs: Node = root.get_node_or_null("GameState")
+	var eb: Node = root.get_node_or_null("EventBus")
+	assert(gs != null and eb != null)
+	gs.call("reset_game", 5000)
+
+	var vault_script: GDScript = ResourceLoader.load("res://scripts/table/vault_shop.gd") as GDScript
+	var shop: Node3D = vault_script.new() as Node3D
+	shop.call("_ready")
+	gs.set("current_station", "vault_shop")
+	shop.set("_is_open", true)
+	for s_idx: int in range(Catalog.SHOP_SLOT_COUNT):
+		shop.call("_on_slot_mouse_entered", s_idx)
+		for _step: int in range(6):
+			shop.call("_process", 0.06)
+		var slots_arr: Array = shop.get("_slots") as Array
+		var slot_dict: Dictionary = slots_arr[s_idx] as Dictionary
+		assert(float(slot_dict.get("hover_blend", 0.0)) > 0.25, "黑市槽位 %d 悬停过渡未生效" % s_idx)
+	shop.call("_clear_item_hover")
+	for _step2: int in range(10):
+		shop.call("_process", 0.06)
+	_verify_vault_interruptions(shop)
+	gs.set("current_station", "machine")
+	_free_node_tree(shop)
+
+	# 3) 验证实机 10 款道具触发、负向守卫、跨模式与 reset_game 干净复位
+	var packed: PackedScene = ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	var main_inst: Node3D = packed.instantiate() as Node3D
+	root.add_child(main_inst)
+
+	var tray: Node3D = main_inst.find_child("CashoutTray", true, false) as Node3D
+	var bowl: Node3D = main_inst.find_child("PityBowl", true, false) as Node3D
+	var policy_prop: Node3D = main_inst.find_child("ColdStreakPolicyProp", true, false) as Node3D
+	var tc: Node3D = main_inst.find_child("TicketController", true, false) as Node3D
+	var vm: Node3D = main_inst.find_child("VendingMachine", true, false) as Node3D
+	assert(tray != null and bowl != null and policy_prop != null and tc != null and vm != null)
+
+	gs.call("reset_game", 5000)
+	assert(not policy_prop.visible, "未购买保险单时 3D 保单应隐藏")
+	gs.call("debug_max_all_upgrades")
+	assert(policy_prop.visible, "购买保险单后 3D 保单应常驻显示")
+
+	# VIP 卡：< $100 不触发，>= $100 触发
+	gs.call("create_payout_voucher", PayoutVoucher.MODE_PULL_TAB, PayoutVoucher.VISUAL_PULL_TAB_TICKET, 50, 1, "Small", false)
+	tray.call("cash_out")
+	assert(float(tray.get("_vip_fx_time")) <= 0.001, "VIP 返利卡低于 $100 不应触发刷卡高光")
+	gs.call("create_payout_voucher", PayoutVoucher.MODE_PULL_TAB, PayoutVoucher.VISUAL_PULL_TAB_TICKET, 120, 1, "Big", true)
+	tray.call("cash_out")
+	assert(float(tray.get("_vip_fx_time")) > 0.5, "VIP 返利卡满 $100 必须触发刷卡高光")
+
+	# 翻倍骰：空托盘不触发，有待兑凭证时触发
+	var empty_dice: Dictionary = tray.call("cash_out_with_dice") as Dictionary
+	assert(not bool(empty_dice.get("ok", false)) and float(tray.get("_dice_fx_time")) <= 0.001, "空托盘按翻倍骰不应触发动画")
+	gs.call("create_payout_voucher", PayoutVoucher.MODE_PULL_TAB, PayoutVoucher.VISUAL_PULL_TAB_TICKET, 100, 1, "DiceWin", true)
+	gs.call("set_cashout_dice_roll_override", 0.1)
+	tray.call("cash_out_with_dice")
+	assert(float(tray.get("_dice_fx_time")) > 0.5, "有待兑凭证时翻倍骰必须触发抛掷动画")
+	gs.call("set_cashout_dice_roll_override", -1.0)
+
+	# 狂热双倍印章 / 镀金拆票刀 / 老千补丁胶带 / 连输加奖保险单
+	gs.call("set_speed_cutter_crit_roll_override", 0.99)
+	gs.call("set_near_miss_tape_roll_override", 0.99)
+	gs.call("register_finished_ticket", _make_opened_ticket(9801, 0, false))
+	assert(float(tc.get("_stamp_fx_time")) <= 0.001, "未中奖不应触发双倍印章盖章")
+	assert(float(tc.get("_tape_fx_time")) <= 0.001, "普通未中奖不应触发补丁胶带")
+
+	gs.call("register_finished_ticket", _make_opened_ticket(9802, 50, false))
+	assert(float(tc.get("_stamp_fx_time")) > 0.4, "中奖必须触发双倍印章盖章")
+	assert(not bool(policy_prop.call("is_claim_fx_active")), "0 层连输不应触发保险单赔付高光")
+
+	gs.call("set_speed_cutter_crit_roll_override", 0.0)
+	gs.call("register_finished_ticket", _make_opened_ticket(9803, 100, false))
+	assert(float(tc.get("_cutter_crit_flash_time")) <= 0.001, "高于 $25 奖金不应触发拆票刀暴击刀光")
+	gs.call("register_finished_ticket", _make_opened_ticket(9804, 20, false))
+	assert(float(tc.get("_cutter_crit_flash_time")) > 0.3, "$20 小奖暴击必须触发拆票刀斜劈刀光")
+	gs.call("set_speed_cutter_crit_roll_override", -1.0)
+
+	gs.call("set_near_miss_tape_roll_override", 0.60)
+	gs.call("register_finished_ticket", _make_opened_ticket(9805, 0, true))
+	assert(float(tc.get("_tape_fx_time")) > 0.4, "差一格未中奖必须触发补丁胶带救援动画")
+	gs.call("set_near_miss_tape_roll_override", -1.0)
+
+	# 保险单层数递进与赔付触发
+	for li: int in range(70):
+		gs.call("register_finished_ticket", _make_opened_ticket(9900 + li, 0, false))
+	assert(int(policy_prop.call("get_display_stacks")) == 7, "70 连输时保险单应显示 7 层")
+	gs.call("register_finished_ticket", _make_opened_ticket(9980, 40, false))
+	assert(bool(policy_prop.call("is_claim_fx_active")), "7 层连输中奖时保险单必须触发赔付高光")
+	assert((policy_prop.get_node(^"ColdStreakPolicy/Feedback/Award") as Label3D).text == "+70%")
+
+	# 回收碗 Lv2 兑换返现
+	gs.call("set_trash_count", 20)
+	bowl.call("try_claim_rebate")
+	assert(int(gs.get("trash_count")) == 0, "回收碗兑换返现后废票数应清零")
+
+	# 撕撕乐机台：大面额验钞 $50 守卫 vs $100 触发，吸金磁铁 compared=false 守卫 vs true 触发
+	vm.call("_insert", 50)
+	assert(float(vm.get("_high_bill_bonus_fx_time")) <= 0.001, "撕撕乐投入 $50 不应触发大面额验钞高光")
+	vm.call("_insert", 100)
+	assert(float(vm.get("_high_bill_bonus_fx_time")) > 0.5, "撕撕乐投入 $100 必须触发大面额验钞高光")
+	vm.call("_show_draw", 0, false)
+	assert(float(vm.get("_magnet_fx_time")) <= 0.001, "吸金磁铁未触发择高时不应误亮")
+	vm.call("_show_draw", 0, true)
+	assert(float(vm.get("_magnet_fx_time")) > 0.5, "吸金磁铁触发择高时必须播放磁波光效")
+
+	# Exercise the very last charge and advance visual poses directly, even when
+	# live_phase is gated in headless mode. Switch while every effect is visible.
+	gs.set("near_miss_tape_charges", 1)
+	gs.set("double_stamp_charges", 1)
+	gs.call("register_finished_ticket", _make_opened_ticket(9981, 0, true))
+	assert(int(gs.get("near_miss_tape_charges")) == 0 and int(gs.get("double_stamp_charges")) == 0)
+	tc.call("_update_table_props_fx", 0.86)
+	assert(not (tc.get("_stamp_prop") as Node3D).visible and not (tc.get("_tape_prop") as Node3D).visible)
+	assert(bool(gs.call("purchase_shop_item", Catalog.ID_DOUBLE_STAMP)))
+	assert(bool(gs.call("purchase_shop_item", Catalog.ID_NEAR_MISS_TAPE)))
+	var live: Array[Node3D] = [
+		tray.get("_vip_prop_root") as Node3D, tc.get("_stamp_prop_root") as Node3D,
+		tc.get("_cutter_prop_root") as Node3D, tc.get("_tape_prop_root") as Node3D,
+		vm.get("_magnet_prop_lv2") as Node3D, policy_prop.get("_policy_root") as Node3D
+	]
+	_verify_live_motion(live, vm, bowl)
+	var peaks: Array[float] = [0.55, 0.74, 0.55, 0.78, 0.57, 0.68]
+	for i: int in range(live.size()):
+		Props.sample_motion(live[i], peaks[i], 1.0, true)
+		assert((live[i].find_child("Feedback", true, false) as Node3D).visible)
+	vm.call("_update_bill_fx", 0.68)
+	var reward: Node3D = vm.get("_high_bill_reward") as Node3D
+	assert((reward.get_node(^"Feedback") as Node3D).visible)
+	bowl.call("_sample_claim", 0.55)
+	var claim: Node3D = bowl.get("_claim_rig") as Node3D
+	assert((claim.get_node(^"Feedback") as Node3D).visible)
+
+	# 跨模式老虎机验证：大面额验钞 + 双倍印章 + 保险单 + 切回撕撕乐与 reset_game 复位
+	assert(bool(gs.call("unlock_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
+	assert(bool(main_inst.call("switch_game_mode_immediate", GameModeRegistry.MODE_SLOT_MACHINE)))
+	for prop: Node3D in live:
+		_assert_transients_hidden(prop)
+	assert(not (reward.get_node(^"Feedback") as Node3D).visible)
+	assert(not (claim.get_node(^"Feedback") as Node3D).visible)
+	assert(is_zero_approx((bowl.get("_upgrade_ring_lv1") as Node3D).rotation.y))
+	assert(is_zero_approx((bowl.get("_upgrade_ring_lv2") as Node3D).rotation.y))
+	for coin: MeshInstance3D in bowl.get("_bowl_coins"):
+		assert(coin.position.is_equal_approx(coin.get_meta("rest_pos") as Vector3))
+	var slot_m: Node3D = main_inst.call("get_active_machine_module") as Node3D
+	var slot_t: Node3D = main_inst.call("get_active_table_module") as Node3D
+	assert(slot_m != null and slot_t != null)
+	Signal(eb, &"station_changed").emit("machine")
+	slot_m.call("_insert_bill", 50)
+	assert(float(slot_m.get("_high_bill_bonus_fx_time")) <= 0.001, "老虎机投入 $50 不应触发大面额验钞高光")
+	slot_m.call("_clear_note")
+	slot_m.call("_insert_bill", 100)
+	assert(float(slot_m.get("_high_bill_bonus_fx_time")) > 0.5, "老虎机投入 $100 必须触发大面额验钞高光")
+
+	Signal(eb, &"station_changed").emit("table")
+	var sr: SlotSpinResult = SlotSpinResult.new(9991, 5)
+	sr.base_payout = 20
+	gs.call("register_finished_slot_spin", sr)
+	assert(float(slot_t.get("_stamp_fx_time")) > 0.3, "老虎机桌面中奖必须触发双倍印章盖章")
+	var slot_stamp: Node3D = slot_t.get("_stamp_root") as Node3D
+	Props.sample_motion(slot_stamp, 0.74)
+	assert((slot_stamp.get_node(^"Feedback") as Node3D).visible)
+
+	assert(bool(main_inst.call("switch_game_mode_immediate", GameModeRegistry.MODE_PULL_TAB)))
+	_assert_transients_hidden(slot_stamp)
+	for i: int in range(live.size()):
+		Props.sample_motion(live[i], peaks[i])
+	gs.call("reset_game", 100)
+	for prop: Node3D in live:
+		_assert_transients_hidden(prop)
+	assert(not policy_prop.visible and not bool(policy_prop.call("is_claim_fx_active")), "reset_game 后保险单应隐藏并复位")
+	assert(float(tray.get("_vip_fx_time")) <= 0.001 and float(tray.get("_dice_fx_time")) <= 0.001, "reset_game 后兑奖区动效计时器应清零")
+	assert(float(vm.get("_high_bill_bonus_fx_time")) <= 0.001 and float(vm.get("_magnet_fx_time")) <= 0.001, "reset_game 后机台动效计时器应清零")
+	assert(float(slot_m.get("_high_bill_bonus_fx_time")) <= 0.001, "reset_game 后老虎机验钞动效计时器应清零")
+
+	root.remove_child(main_inst)
+	_free_node_tree(main_inst)
+
+
+func _assert_transients_hidden(prop: Node3D) -> void:
+	for part: Node3D in prop.get_meta("transients"):
+		assert(not part.visible, "%s retained %s" % [prop.name, part.name])
+
+
+func _verify_vault_interruptions(shop: Node3D) -> void:
+	var items: Array[String] = [Catalog.ID_VIP_CASHOUT_CARD, Catalog.ID_DOUBLE_STAMP, Catalog.ID_COLD_STREAK_POLICY,
+			Catalog.ID_NEAR_MISS_TAPE, Catalog.ID_LUCKY_MAGNET, Catalog.ID_SPEED_CUTTER]
+	shop.call("_apply_slots", items, false)
+	var slots: Array = shop.get("_slots") as Array
+	var magnet_holder: Node3D = slots[4]["model_root"] as Node3D
+	var first: Node3D = magnet_holder.get_child(0) as Node3D
+	shop.call("_on_slot_mouse_entered", 4)
+	shop.call("_process", 1.48)
+	assert((first.get_node(^"Horseshoe/Feedback") as Node3D).visible)
+	shop.call("_on_display_clicked", 4)
+	_assert_transients_hidden(first)
+	assert(magnet_holder.get_child(0).name == &"LuckyMagnetLv2")
+	shop.call("_process", 0.6)
+	assert(float(slots[4]["preview_cycle_time"]) == 0)
+	shop.call("_on_slot_mouse_entered", 3)
+	var tape: Node3D = (slots[3]["model_root"] as Node3D).get_child(0) as Node3D
+	for cycle: int in range(3):
+		shop.call("_process", 2.02 if cycle == 0 else 2.6)
+		assert((tape.get_node(^"Feedback/Award") as Label3D).text == ("$40" if cycle == 2 else "$12"))
+		assert((tape.get_node(^"Feedback") as Node3D).visible)
+	items[3] = Catalog.ID_HIGH_BILL_MODULE
+	shop.call("_apply_slots", items, false)
+	_assert_transients_hidden(tape)
+	var reader: Node3D = (slots[3]["model_root"] as Node3D).get_child(0) as Node3D
+	shop.call("_process", 1.65)
+	assert((reader.get_node(^"Feedback") as Node3D).visible)
+	shop.call("close_vault", false)
+	_assert_transients_hidden(reader)
+	assert((reader.get_node(^"HalfFedNote") as Node3D).visible)
+
+
+# Measure only rendered parts, including badge outlines. Keep the transform in
+# millimetres so clearances can be compared directly to the builder dimensions.
+func _motion_bounds(node: Node3D, parent: Transform3D, envelope: AABB) -> AABB:
+	if not node.visible:
+		return envelope
+	var xf: Transform3D = parent * node.transform
+	if node is MeshInstance3D:
+		envelope = envelope.merge(xf * (node as MeshInstance3D).mesh.get_aabb())
+	elif node is Label3D:
+		var label: Label3D = node as Label3D
+		var size: Vector2 = label.font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.font_size)
+		size = (size + Vector2.ONE * label.outline_size * 2) * label.pixel_size
+		var rect: Vector3 = Vector3(size.x, size.y, 0)
+		envelope = envelope.merge(xf * AABB(-rect * 0.5, rect))
+	for child: Node in node.get_children():
+		if child is Node3D:
+			envelope = _motion_bounds(child as Node3D, xf, envelope)
+	return envelope
+
+
+func _test_motion_envelopes() -> void:
+	var builder: Props = Props.new()
+	var shop_script: GDScript = load("res://scripts/table/vault_shop.gd") as GDScript
+	var shop: Node3D = shop_script.new() as Node3D
+	for kind: String in ["vip_card", "double_stamp", "cold_streak_policy", "high_bill", "near_miss_tape", "bowl_kit", "lucky_magnet", "magnet_lv2", "gold_cutter"]:
+		var holder: Node3D = Node3D.new()
+		if kind == "magnet_lv2":
+			builder.build_magnet(holder, true, 2)
+		else:
+			builder.build_display(holder, kind)
+		var prop: Node3D = holder.get_child(0) as Node3D
+		var slot: Dictionary = {"model_root": holder, "base_y": 0.045}
+		shop.call("_reset_preview", slot)
+		var bounds: AABB = AABB()
+		var badge: Node3D = prop.find_child("Feedback", true, false) as Node3D
+		var saw_feedback: bool = false
+		for frame: int in range(201):
+			var p: float = frame / 200.0
+			Props.sample_motion(prop, p, p * 2.6, true)
+			saw_feedback = saw_feedback or badge.visible
+			bounds = _motion_bounds(prop, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 1000), Vector3.ZERO), bounds)
+			_verify_mechanism(prop, p)
+		print("Motion ", kind, " mm ", bounds.position, " .. ", bounds.end)
+		assert(saw_feedback and not badge.visible)
+		assert(bounds.position.x >= -155 and bounds.end.x <= 155, kind)
+		assert(bounds.position.y >= -0.001 and bounds.end.y <= 235, kind)
+		assert(bounds.position.z >= -220 and bounds.end.z <= 190, kind)
+		for step: int in range(1, 20):
+			var elapsed: float = step * 0.13
+			shop.call("_advance_preview", slot, prop, true, elapsed)
+			for j: int in range(16):
+				shop.call("_advance_preview", slot, prop, false, 0.017)
+				_assert_transients_hidden(prop)
+			assert(float(slot["preview_cycle_time"]) == 0 and not badge.visible, kind)
+			_verify_mechanism(prop, 0)
+			shop.call("_advance_preview", slot, prop, true, elapsed)
+			shop.call("_reset_preview", slot)
+			assert(not badge.visible and holder.scale == Vector3.ONE)
+			_verify_mechanism(prop, 0)
+		_free_node_tree(holder)
+	shop.free()
+
+
+func _verify_live_motion(live: Array[Node3D], vm: Node3D, bowl: Node3D) -> void:
+	var reward: Node3D = vm.get("_high_bill_reward") as Node3D
+	var bounds: AABB = AABB(reward.position, Vector3.ZERO)
+	var card: Node3D = live[0].get_node(^"Titanium") as Node3D
+	var knife: Node3D = live[2].get_node(^"Cutter") as Node3D
+	var patch: Node3D = live[3].get_node(^"DispenserBody/PatchCarrier") as Node3D
+	for frame: int in range(201):
+		var p: float = frame / 200.0
+		for prop: Node3D in live:
+			if prop.name == &"ColdStreakPolicy":
+				Props.policy_pose(prop, 10, p, p * 0.8, true)
+			else:
+				Props.sample_motion(prop, p, p, true)
+		_verify_mechanism(live[1], p)
+		_verify_mechanism(live[4], p)
+		_verify_mechanism(live[5], p)
+		var card_box: AABB = card.transform * AABB(Vector3(-112, -66.5, -5), Vector3(224, 133, 10))
+		assert(card_box.position.z >= -5.001)
+		assert(knife.position.y >= 22.699)
+		if absf(knife.rotation.x + PI / 2) > 0.001:
+			assert(knife.position.y >= 49.69)
+		else:
+			# Grip radius above the velvet, blade half-thickness at the brass block.
+			assert(knife.position.y - 18 * 0.65 >= 10.999)
+			assert(knife.position.y - 4.2 * (1 - 0.04 * 14 / 32) >= 18.569)
+		var ext: AABB = patch.transform * AABB(Vector3(0, -0.375, -18.1), Vector3(44, 0.75, 36.2))
+		assert(ext.position.y >= 64.124 or ext.position.x > 95)
+		bowl.call("_sample_claim", p)
+		for coin: MeshInstance3D in bowl.get("_bowl_coins"):
+			var h: float = 0.0014 * absf(coin.basis.y.y) + 0.0115 * absf(coin.basis.z.y)
+			assert(coin.position.y - h >= 0.010499)
+			assert(Vector2(coin.position.x, coin.position.z).length() + 0.012 < 0.063)
+		vm.call("_update_bill_fx", p)
+		bounds = _motion_bounds(reward, Transform3D.IDENTITY, bounds)
+	# Stay in the gap between the bill buttons and credit display.
+	assert(bounds.position.y > 0.56 and bounds.end.y < 0.716, str(bounds))
+	bowl.call("_stop_claim")
+
+
+func _verify_mechanism(prop: Node3D, p: float) -> void:
+	match prop.name:
+		&"VipCard":
+			var card: Node3D = prop.get_node(^"Titanium") as Node3D
+			var box: AABB = card.transform * AABB(Vector3(-112, -66.5, -5), Vector3(224, 133, 10))
+			if absf(card.rotation.x + 0.24) > 0.0001 or absf(card.rotation.y) > 0.0001:
+				assert(box.position.y >= 43)
+			elif box.position.y <= 37:
+				assert(box.end.z < 21.6)
+				var inset: AABB = card.transform * AABB(Vector3(-109, -63.5, 1.5), Vector3(218, 127, 5))
+				assert(inset.end.z < 21.6)
+			var back: Vector3 = Vector3(0, 56.6, -1.4)
+			var n: Vector3 = Basis(Vector3.RIGHT, -0.24).z
+			var projected: float = absf(n.dot(card.basis.x)) * 112 + absf(n.dot(card.basis.y)) * 66.5 + absf(n.dot(card.basis.z)) * 5
+			assert((card.position - back).dot(n) - projected > 5.5)
+			if p == 0:
+				assert(card.position.is_equal_approx(Vector3(0, 96, 0)))
+		&"SealSet":
+			var press: Node3D = prop.get_node(^"Press") as Node3D
+			var pad: Node3D = prop.get_node(^"InkCase") as Node3D
+			if press.position.x < 63.499 and press.position.x > -59.999:
+				assert(press.position.y >= 63.99)
+			if press.position.x <= -59.999:
+				assert(press.position.y >= 27 * pad.scale.y - 0.001)
+				assert(press.scale.z * 47 < 41)
+			if p == 0:
+				assert(press.position.is_equal_approx(Vector3(63.5, 0, 0)))
+		&"ColdStreakPolicy":
+			_verify_policy_easel_no_front_clip(prop)
+			var board: Node3D = prop.get_node(^"ContractBoard") as Node3D
+			assert(absf(board.position.x) <= 0.551)
+			if p == 0:
+				assert(not (board.get_node(^"PolicySweepBeam") as Node3D).visible)
+		&"BillValidator":
+			var note: Node3D = prop.get_node(^"HalfFedNote") as Node3D
+			assert((note.transform * Vector3(0, 36, 0)).is_equal_approx(Vector3(0, 48, 53)))
+			if p > 0.35 and p < 0.75:
+				assert(not note.visible)
+			if p == 0:
+				assert(note.visible and note.scale.is_equal_approx(Vector3.ONE))
+		&"NearMissTapeDispenser":
+			var bridge: Node3D = prop.get_node(^"DispenserBody/CutterBridge") as Node3D
+			var tip: Vector3 = bridge.transform * Vector3(4.4, -0.34, 0)
+			assert(tip.is_equal_approx(Vector3(82, 64.125, 0)))
+			var patch: Node3D = prop.get_node(^"DispenserBody/PatchCarrier") as Node3D
+			var ext: AABB = patch.transform * AABB(Vector3(0, -0.375, -18.1), Vector3(44, 0.75, 36.2))
+			assert(ext.position.y >= 64.124 or ext.position.z > 40)
+			if p == 0:
+				assert(not patch.visible)
+		&"ReinforcedBowl":
+			var bowl: Node3D = prop.get_node(^"Tilt") as Node3D
+			var flow: Node3D = bowl.get_node(^"RimFlowPivot") as Node3D
+			assert(flow.get_child_count() == 13 and flow.rotation == Vector3.ZERO)
+			for coin: Node3D in prop.get_meta("coin_nodes"):
+				var h: float = 1.6 * absf(coin.basis.y.y) + 13.5 * absf(coin.basis.z.y)
+				assert(coin.position.y - h >= 11.999)
+				var r: float = Vector2(coin.position.x, coin.position.z).length()
+				assert(r - 13.6 > 18 and r + 13.6 < 50)
+				if p == 0:
+					assert(coin.position.is_equal_approx(coin.get_meta("rest_pos") as Vector3))
+			if p == 0:
+				assert(not (bowl.get_node(^"Scraps") as Node3D).visible)
+		&"LuckyMagnetLv1", &"LuckyMagnetLv2":
+			var chip: Node3D = prop.get_node(^"Horseshoe/GoldChip0") as Node3D
+			var gap: float = chip.position.y - 150.6 - absf(chip.basis.y.y) * 2.6 - absf(chip.basis.z.y) * 16.32
+			assert(gap >= -0.001)
+			if (prop.get_node(^"Horseshoe/Feedback") as Node3D).visible:
+				assert(absf(gap) < 0.001 and absf(chip.position.z) < 0.001)
+			if p == 0:
+				assert(not (prop.get_node(^"Horseshoe/RejectedChip") as Node3D).visible)
+		&"LetterOpener":
+			var knife: Node3D = prop.get_node(^"Cutter") as Node3D
+			if absf(knife.rotation.z - deg_to_rad(21)) > 0.0001:
+				assert(knife.position.y >= 138.99)
+			if p == 0:
+				assert(not (prop.get_node(^"TicketStrip") as Node3D).visible)
+				var grip: Vector3 = knife.transform.affine_inverse() * (prop.get_node(^"GripSeat") as Node3D).position
+				var blade: Vector3 = knife.transform.affine_inverse() * (prop.get_node(^"BladeSeat") as Node3D).position
+				assert(absf(grip.y + 17 - (grip.x + 113) / 8) < 0.001)
+				assert(absf(blade.y + 17 - (blade.x - 42) * 0.7 / 32) < 0.001)

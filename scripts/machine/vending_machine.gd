@@ -17,6 +17,8 @@ const STACK_LIMIT: int = 24
 const CHUTE_STACK_BOTTOM_Y: float = 1.025
 const CHUTE_STACK_MAX_H: float = 0.226
 const KARROTS_MAGAZINE_SIZE: int = 200
+# 最窄票仓玻璃宽 140 mm，光幕半宽 22 mm，两侧各留 2 mm。
+const SCANNER_TRAVEL: float = 0.046
 const RELOAD_SLIDE_TIME: float = 0.44
 const MINT: Color = Color("65ffbe")
 const WARM: Color = Color("ffde87")
@@ -81,18 +83,35 @@ var _cap_push_tweens: Dictionary = {}
 var _sample_holders: Array[Node3D] = []
 var _reload_cover: Node3D
 var _reload_caption: Label3D
+var _scan_motion: Tween
+var _fx_time: float = 0.0
 var _scanner_roots: Array[Node3D] = []
 var _scanner_labels: Array[Label3D] = []
 var _scanner_led_mats: Array[StandardMaterial3D] = []
+var _scanner_heads: Array[Node3D] = []
+var _scanner_curtain_mats: Array[StandardMaterial3D] = []
+var _scanner_mini_bars: Array[Array] = []
+var _scanner_sweep_times: Array[float] = []
 var _force_reload_root: Node3D
 var _bill_buttons_default: Node3D
 var _bill_buttons_upgraded: Node3D
+var _high_bill_fx_rig: Node3D
 var _high_bill_led_mat: StandardMaterial3D
+var _high_bill_led_b_mat: StandardMaterial3D
 var _high_bill_led_halo: MeshInstance3D
-var _high_bill_led_tween: Tween
+var _high_bill_uv_bar_mat: StandardMaterial3D
+var _high_bill_uv_sweep: MeshInstance3D
+var _high_bill_uv_sweep_mat: StandardMaterial3D
+var _high_bill_reward: Node3D
+var _feeding_bill: MeshInstance3D
+var _bill_slide: Tween
+var _high_bill_bonus_fx_time: float = 0.0
 var _magnet_root: Node3D
 var _magnet_lv1: Node3D
 var _magnet_lv2: Node3D
+var _magnet_prop_lv1: Node3D
+var _magnet_prop_lv2: Node3D
+var _magnet_fx_time: float = 0.0
 
 
 func _ready() -> void:
@@ -426,12 +445,47 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 	var led_mat: StandardMaterial3D = _material(MINT, 1.45)
 	_rod(scanner_root, Vector3(-0.146, 0, 0.009), Vector3(-0.146, 0, 0.012), 0.009, _gold)
 	_mesh(scanner_root, Vector3(-0.146, 0, 0.012), _geo.dome(0.006, 0.005), led_mat).rotation.x = PI * 0.5
-	var scan_lbl: Label3D = _label(scanner_root, Vector3(0.010, 0, 0.011), "", 0.026, MINT)
+	var scan_lbl: Label3D = _label(scanner_root, Vector3(-0.016, 0, 0.011), "", 0.025, MINT)
 	scan_lbl.outline_size = 6
 	scan_lbl.outline_modulate = Color("#061014")
+	# 右侧 5 根迷你 3D 实时频谱柱（不与读数文字重叠）
+	var mini_bars: Array = []
+	for bi: int in range(5):
+		var bmat: StandardMaterial3D = _material(MINT, 1.25)
+		var bar: MeshInstance3D = _box(scanner_root, Vector3(0.114 + float(bi) * 0.010, -0.008, 0.011), Vector3(0.006, 0.016, 0.002), bmat, 0.0)
+		bar.name = "MiniSpec%d" % bi
+		mini_bars.append(bar)
+	# 可往复巡航的激光读头 + 下垂半透明青绿激光扫描幕（仅扫过下方票仓玻璃，不遮文字）
+	var read_head: MeshInstance3D = _box(scanner_root, Vector3(-SCANNER_TRAVEL, -0.015, 0.014), Vector3(0.042, 0.003, 0.003), led_mat, 0)
+	read_head.name = "ReadHead"
+	var curtain_grad: Gradient = Gradient.new()
+	curtain_grad.colors = PackedColorArray([Color(1, 1, 1, 0.9), Color(1, 1, 1, 0.42), Color(1, 1, 1, 0)])
+	curtain_grad.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
+	var curtain_tex: GradientTexture2D = GradientTexture2D.new()
+	curtain_tex.gradient = curtain_grad
+	curtain_tex.width = 32
+	curtain_tex.height = 16
+	curtain_tex.fill = GradientTexture2D.FILL_RADIAL
+	curtain_tex.fill_from = Vector2(0.5, 0.5)
+	curtain_tex.fill_to = Vector2(1.0, 0.5)
+	var curtain_mat: StandardMaterial3D = StandardMaterial3D.new()
+	curtain_mat.albedo_texture = curtain_tex
+	curtain_mat.albedo_color = Color(0.28, 1.0, 0.78, 0.14)
+	curtain_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	curtain_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	curtain_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	curtain_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	curtain_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	var curtain: MeshInstance3D = _mesh(read_head, Vector3(0.0, -0.132, -0.021), _geo.quad(Vector2(0.044, 0.215)), curtain_mat)
+	curtain.name = "LaserCurtain"
+	curtain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_scanner_roots.append(scanner_root)
 	_scanner_labels.append(scan_lbl)
 	_scanner_led_mats.append(led_mat)
+	_scanner_heads.append(read_head)
+	_scanner_curtain_mats.append(curtain_mat)
+	_scanner_mini_bars.append(mini_bars)
+	_scanner_sweep_times.append(0.0)
 	_refresh_scanner_display(index)
 
 
@@ -580,13 +634,22 @@ func _build_controls() -> void:
 				_geo.dome(0.0040, 0.0038, 12, 4), _green_led if led_i == 0 else _amber_led)
 		led_dome.rotation.x = PI * 0.5
 
-	# 大面额验钞模块专属金色状态灯（购买 high_bill_module 后点亮）
+	# 大面额验钞模块专属双黄巡检灯 + 紫外青绿导光扫描束 + $100 赠额金粒组件（独立挂于 HighBillFxRig 避免静态合批）
+	_high_bill_fx_rig = Node3D.new()
+	_high_bill_fx_rig.name = "HighBillFxRig"
+	add_child(_high_bill_fx_rig)
 	_high_bill_led_mat = _material(Color("5c481c"), 0.0)
-	_rod(self, Vector3(0.602, 0.678, 0.071), Vector3(0.602, 0.678, 0.076), 0.0068, _gold)
-	var gold_led: MeshInstance3D = _mesh(self, Vector3(0.602, 0.678, 0.076),
+	_high_bill_led_b_mat = _material(Color("5c481c"), 0.0)
+	_rod(_high_bill_fx_rig, Vector3(0.602, 0.678, 0.071), Vector3(0.602, 0.678, 0.076), 0.0068, _gold)
+	var gold_led: MeshInstance3D = _mesh(_high_bill_fx_rig, Vector3(0.602, 0.678, 0.076),
 			_geo.dome(0.0046, 0.0044, 12, 4), _high_bill_led_mat)
 	gold_led.name = "HighBillGoldLed"
 	gold_led.rotation.x = PI * 0.5
+	_rod(_high_bill_fx_rig, Vector3(0.205, 0.678, 0.071), Vector3(0.205, 0.678, 0.076), 0.0068, _gold)
+	var gold_led_b: MeshInstance3D = _mesh(_high_bill_fx_rig, Vector3(0.205, 0.678, 0.076),
+			_geo.dome(0.0046, 0.0044, 12, 4), _high_bill_led_b_mat)
+	gold_led_b.name = "HighBillGoldLedB"
+	gold_led_b.rotation.x = PI * 0.5
 	var gold_ramp: Gradient = Gradient.new()
 	gold_ramp.colors = PackedColorArray([Color(Color("ffcf48"), 0.72), Color(Color("ffcf48"), 0.0)])
 	var gold_tex: GradientTexture2D = GradientTexture2D.new()
@@ -599,9 +662,42 @@ func _build_controls() -> void:
 	gold_halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	gold_halo_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	gold_halo_mat.albedo_texture = gold_tex
-	_high_bill_led_halo = _mesh(self, Vector3(0.602, 0.678, 0.083), _geo.quad(Vector2(0.036, 0.036)), gold_halo_mat)
+	_high_bill_led_halo = _mesh(_high_bill_fx_rig, Vector3(0.602, 0.678, 0.083), _geo.quad(Vector2(0.036, 0.036)), gold_halo_mat)
 	_high_bill_led_halo.name = "HighBillGoldHalo"
 	_high_bill_led_halo.visible = false
+
+	# 进钞口紫外/青绿验钞光条与触发高速横扫光束
+	_high_bill_uv_bar_mat = _material(Color("45f7d4"), 0.0)
+	var uv_bar: MeshInstance3D = _box(_high_bill_fx_rig, Vector3(0.404, 0.642, 0.085), Vector3(0.324, 0.005, 0.004), _high_bill_uv_bar_mat, 0.001)
+	uv_bar.name = "HighBillUvBar"
+	uv_bar.visible = false
+	var uv_grad: Gradient = Gradient.new()
+	uv_grad.colors = PackedColorArray([Color(1, 1, 1, 0.95), Color(1, 1, 1, 0.42), Color(1, 1, 1, 0)])
+	uv_grad.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
+	var uv_tex: GradientTexture2D = GradientTexture2D.new()
+	uv_tex.gradient = uv_grad
+	uv_tex.width = 32
+	uv_tex.height = 16
+	uv_tex.fill = GradientTexture2D.FILL_RADIAL
+	uv_tex.fill_from = Vector2(0.5, 0.5)
+	uv_tex.fill_to = Vector2(1.0, 0.5)
+	_high_bill_uv_sweep_mat = StandardMaterial3D.new()
+	_high_bill_uv_sweep_mat.albedo_texture = uv_tex
+	_high_bill_uv_sweep_mat.albedo_color = Color(0.30, 1.0, 0.85, 0.0)
+	_high_bill_uv_sweep_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_high_bill_uv_sweep_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_high_bill_uv_sweep_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_high_bill_uv_sweep_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_high_bill_uv_sweep_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_high_bill_uv_sweep = _mesh(_high_bill_fx_rig, Vector3(0.404, 0.624, 0.092), _geo.quad(Vector2(0.072, 0.044)), _high_bill_uv_sweep_mat)
+	_high_bill_uv_sweep.name = "HighBillUvSweep"
+	_high_bill_uv_sweep.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_high_bill_uv_sweep.visible = false
+
+	_high_bill_reward = Props.new().build_bill_reward(_high_bill_fx_rig)
+	# Confine the award to the fascia below the credit window (bottom y=0.716).
+	_high_bill_reward.position = Vector3(0.404, 0.634, 0.118)
+	_high_bill_reward.scale = Vector3.ONE * 0.00123
 
 	# 紧凑内嵌倒角漏斗进钞框（无厚重下垂黑杠，彻底释放与下方 $10/$20/$50 的视觉间距）
 	_mesh(self, Vector3(0.404, 0.614, 0.078),
@@ -820,13 +916,13 @@ func _build_lucky_magnet_mount() -> void:
 	_magnet_lv1.name = "MagnetLv1"
 	_magnet_lv1.visible = false
 	mag_holder.add_child(_magnet_lv1)
-	props.build_magnet(_magnet_lv1, false, 1)
+	_magnet_prop_lv1 = props.build_magnet(_magnet_lv1, false, 1)
 
 	_magnet_lv2 = Node3D.new()
 	_magnet_lv2.name = "MagnetLv2"
 	_magnet_lv2.visible = false
 	mag_holder.add_child(_magnet_lv2)
-	props.build_magnet(_magnet_lv2, false, 2)
+	_magnet_prop_lv2 = props.build_magnet(_magnet_lv2, false, 2)
 
 
 func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption: String,
@@ -1179,6 +1275,7 @@ func _batch_static_parts(root: Node3D) -> void:
 				and cname != &"ReloadBlankingPlate"
 				and cname != &"BillButtonsDefault"
 				and cname != &"BillButtonsUpgraded"
+				and cname != &"HighBillFxRig"
 				and cname != &"LuckyMagnetMount"
 				and not (child is Area3D)
 			):
@@ -1287,6 +1384,7 @@ func set_module_active(active: bool) -> void:
 		return
 	_module_active = active
 	if not active:
+		_reset_readers()
 		_at_machine = false
 		_leave(_hovered)
 		_leave_chute()
@@ -1376,6 +1474,7 @@ func _change_station(station: String) -> void:
 		return
 	_at_machine = station == "machine"
 	if not _at_machine:
+		_reset_readers()
 		_leave(_hovered)
 		_leave_chute()
 	elif not _dispensing and not _stack.is_empty() and GameState.unopened_tickets.is_empty():
@@ -1450,6 +1549,10 @@ func _sync_machine_upgrades() -> void:
 	_set_button_group_enabled(_force_reload_root, has_scanner)
 
 	var magnet_level: int = GameState.get_upgrade_level(Catalog.ID_LUCKY_MAGNET)
+	if _magnet_lv2 != null and _magnet_lv2.visible != (magnet_level >= 2):
+		_magnet_fx_time = 0
+		Props.sample_motion(_magnet_prop_lv1, 0)
+		Props.sample_motion(_magnet_prop_lv2, 0)
 	if _magnet_root != null:
 		_magnet_root.visible = magnet_level > 0
 		if _magnet_lv1 != null:
@@ -1460,16 +1563,30 @@ func _sync_machine_upgrades() -> void:
 	var has_high_bill: bool = GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE)
 	_set_button_group_enabled(_bill_buttons_default, not has_high_bill)
 	_set_button_group_enabled(_bill_buttons_upgraded, has_high_bill)
+	if _high_bill_fx_rig != null:
+		var uv_bar: Node3D = _high_bill_fx_rig.get_node_or_null("HighBillUvBar") as Node3D
+		if uv_bar != null:
+			uv_bar.visible = has_high_bill
 	if _high_bill_led_mat != null:
 		if has_high_bill:
 			_high_bill_led_mat.albedo_color = Color("ffd559")
 			_high_bill_led_mat.emission_enabled = true
 			_high_bill_led_mat.emission = Color("ffbe3b")
-			_high_bill_led_mat.emission_energy_multiplier = 2.0
+			_high_bill_led_mat.emission_energy_multiplier = 1.65
 		else:
 			_high_bill_led_mat.albedo_color = Color("3c3322")
 			_high_bill_led_mat.emission_enabled = false
 			_high_bill_led_mat.emission_energy_multiplier = 0.0
+	if _high_bill_led_b_mat != null:
+		if has_high_bill:
+			_high_bill_led_b_mat.albedo_color = Color("ffd559")
+			_high_bill_led_b_mat.emission_enabled = true
+			_high_bill_led_b_mat.emission = Color("ffbe3b")
+			_high_bill_led_b_mat.emission_energy_multiplier = 0.65
+		else:
+			_high_bill_led_b_mat.albedo_color = Color("3c3322")
+			_high_bill_led_b_mat.emission_enabled = false
+			_high_bill_led_b_mat.emission_energy_multiplier = 0.0
 	if _high_bill_led_halo != null:
 		_high_bill_led_halo.visible = has_high_bill
 
@@ -1509,6 +1626,8 @@ func _on_force_reload_column_requested(column_index: int) -> void:
 	_leave_chute()
 	_pools[column_index].reset_box()
 	_box_numbers[column_index] += 1
+	if column_index < _scanner_sweep_times.size():
+		_scanner_sweep_times[column_index] = 1.15
 	await _play_reload_animation(column_index)
 	_set_dispensing(false)
 	_show_stock(column_index)
@@ -1667,25 +1786,93 @@ func _affordable_count() -> int:
 	return floori(float(GameState.machine_credit) / _themes[_selected].price)
 
 
-func _pulse_high_bill_gold_led() -> void:
-	if _high_bill_led_mat == null:
+func _process(delta: float) -> void:
+	if not _module_active:
 		return
-	if _high_bill_led_tween != null and _high_bill_led_tween.is_valid():
-		_high_bill_led_tween.kill()
-	_high_bill_led_mat.emission_enabled = true
-	_high_bill_led_mat.albedo_color = Color("fff2a8")
-	_high_bill_led_mat.emission = Color("ffd859")
-	_high_bill_led_mat.emission_energy_multiplier = 4.6
-	if _high_bill_led_halo != null:
-		_high_bill_led_halo.visible = true
-		_high_bill_led_halo.scale = Vector3.ONE * 1.55
-	_high_bill_led_tween = create_tween()
-	_high_bill_led_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_high_bill_led_tween.tween_property(_high_bill_led_mat, "emission_energy_multiplier", 2.0, 0.42)
-	_high_bill_led_tween.parallel().tween_property(_high_bill_led_mat, "albedo_color", Color("ffd559"), 0.42)
-	_high_bill_led_tween.parallel().tween_property(_high_bill_led_mat, "emission", Color("ffbe3b"), 0.42)
-	if _high_bill_led_halo != null:
-		_high_bill_led_tween.parallel().tween_property(_high_bill_led_halo, "scale", Vector3.ONE, 0.42)
+	_fx_time += delta
+	var t: float = _fx_time
+
+	if GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE):
+		_high_bill_bonus_fx_time = maxf(0, _high_bill_bonus_fx_time - delta)
+		_update_bill_fx(Props.live_phase(_high_bill_bonus_fx_time, 0.70))
+
+	# 2) 票仓扫描仪：常态读头平稳巡航 + 迷你 3D 频谱跳动 + 大奖抽空红警急闪 + 购票/换盒高速激光扫幕
+	for ci: int in range(_scanner_roots.size()):
+		var sroot: Node3D = _scanner_roots[ci]
+		if not sroot.visible:
+			continue
+		if _scanner_sweep_times[ci] > 0.0:
+			_scanner_sweep_times[ci] = maxf(0.0, _scanner_sweep_times[ci] - delta)
+		var sw_f: float = clampf(_scanner_sweep_times[ci] / 0.65, 0.0, 1.0)
+		var depleted: bool = ci < _pools.size() and _pools[ci].get_remaining_jackpot_count() <= 0
+		var head: Node3D = _scanner_heads[ci]
+		var cmat: StandardMaterial3D = _scanner_curtain_mats[ci]
+		var lmat: StandardMaterial3D = _scanner_led_mats[ci]
+		if head != null:
+			var speed_h: float = 11.0 if sw_f > 0.01 else (3.6 if depleted else 1.55)
+			head.position.x = sin(t * speed_h + float(ci) * 1.6) * SCANNER_TRAVEL
+		var alert_blink: float = 0.5 + 0.5 * sin(t * (14.0 if sw_f > 0.01 else (10.5 if depleted else 3.2)) + float(ci))
+		if lmat != null:
+			var base_e: float = 1.65 if depleted else 1.15
+			lmat.emission_energy_multiplier = base_e + alert_blink * (1.65 if depleted else 0.65) + sw_f * 2.1
+		if cmat != null:
+			var beam_col: Color = Color(1.0, 0.22, 0.36) if depleted else Color(0.28, 1.0, 0.78)
+			var beam_a: float = clampf((0.18 if depleted else 0.13) + sw_f * 0.68, 0.0, 0.85)
+			cmat.albedo_color = Color(beam_col.r, beam_col.g, beam_col.b, beam_a)
+		var mbars: Array = _scanner_mini_bars[ci]
+		for bi: int in range(mbars.size()):
+			var bmesh: MeshInstance3D = mbars[bi] as MeshInstance3D
+			if bmesh == null:
+				continue
+			var bw: float = 0.5 + 0.5 * sin(t * (5.4 + float(bi) * 0.8 + sw_f * 10.0) + float(ci) * 1.3 + float(bi) * 0.9)
+			var sy: float = clampf(0.35 + bw * (1.15 + sw_f * 0.75), 0.25, 1.95)
+			bmesh.scale.y = sy
+			bmesh.position.y = -0.012 + sy * 0.008
+			var bmat: StandardMaterial3D = bmesh.material_override as StandardMaterial3D
+			if bmat != null:
+				var bcol: Color = Color("#ff3355") if depleted else (MINT.lerp(WARM, clampf(bw * 0.6 + sw_f * 0.6, 0.0, 1.0)))
+				bmat.albedo_color = bcol.darkened(0.36)
+				bmat.emission = bcol
+				bmat.emission_energy_multiplier = (0.50 if depleted else 0.32) + bw * 0.21 + sw_f * 0.36
+
+	if _magnet_root.visible:
+		_magnet_fx_time = maxf(0, _magnet_fx_time - delta)
+		var magnet: Node3D = _magnet_prop_lv2 if _magnet_lv2.visible else _magnet_prop_lv1
+		Props.sample_motion(magnet, Props.live_phase(_magnet_fx_time, 0.65), t)
+
+
+func _update_bill_fx(phase: float) -> void:
+	var scan: float = smoothstep(0.22, 0.53, phase)
+	var flash: float = smoothstep(0.48, 0.54, phase) - smoothstep(0.68, 0.94, phase)
+	var tint: Color = Color("ffbc32").lerp(Color("29ff91"), flash).lerp(Color("ffda49"), smoothstep(0.62, 0.74, phase))
+	var power: float = 0.74 + 0.21 * sin(_fx_time * 2.2) + 3 * flash
+	_high_bill_led_mat.albedo_color = tint
+	_high_bill_led_mat.emission = tint
+	_high_bill_led_mat.emission_energy_multiplier = power
+	_high_bill_led_b_mat.albedo_color = tint
+	_high_bill_led_b_mat.emission = tint
+	_high_bill_led_b_mat.emission_energy_multiplier = power
+	_high_bill_led_halo.scale = Vector3.ONE * (1 + 0.5 * flash)
+	_high_bill_uv_bar_mat.emission_enabled = true
+	_high_bill_uv_bar_mat.emission = Color("56d7fa").lerp(Color("b4ff48"), flash)
+	_high_bill_uv_bar_mat.emission_energy_multiplier = 0.65 + flash * 2.4
+	_high_bill_uv_sweep.visible = scan > 0 and scan < 1
+	_high_bill_uv_sweep.position.x = 0.404 - cos(TAU * scan) * 0.125
+	_high_bill_uv_sweep_mat.albedo_color = Color(0.5, 0.65, 1, sin(PI * scan))
+	Props.bill_reward(_high_bill_reward, phase)
+
+
+func _pulse_high_bill_gold_led() -> void:
+	_high_bill_bonus_fx_time = 0.70
+
+
+func _clear_feeding_bill() -> void:
+	if _bill_slide != null and _bill_slide.is_valid():
+		_bill_slide.kill()
+	if is_instance_valid(_feeding_bill):
+		_feeding_bill.hide()
+		_feeding_bill.queue_free()
+	_feeding_bill = null
 
 
 func _insert(amount: int) -> void:
@@ -1698,8 +1885,12 @@ func _insert(amount: int) -> void:
 	if GameState.last_bill_bonus_credit > 0:
 		_pulse_high_bill_gold_led()
 	EventBus.sfx_requested.emit("bill_insert", 1.0)
+	if DisplayServer.get_name() == "headless":
+		return
+	_clear_feeding_bill()
 	var bill: MeshInstance3D = _box(self, NOTE_SLOT + Vector3(0, -0.046, 0.27),
-			Vector3(0.337, 0.002, 0.155), _material(Color("96da86"), 0.54), 0)
+			Vector3(0.312, 0.002, 0.155), _material(Color("96da86"), 0.54), 0)
+	_feeding_bill = bill
 	bill.rotation.x = 0.32
 	var ink: StandardMaterial3D = _material(Color("185539"))
 	_box(bill, Vector3(0, 0.002, 0), Vector3(0.303, 0.001, 0.124), ink, 0)
@@ -1707,18 +1898,16 @@ func _insert(amount: int) -> void:
 	var bill_text: String = "$%d" % amount
 	var letter_size: float = 0.09 if bill_text.length() <= 3 else (0.068 if bill_text.length() == 4 else 0.052)
 	_mesh(bill, Vector3(0, 0.006, 0), _geo.lettering(bill_text, letter_size), ink).rotation.x = -PI / 2
-	var slide: Tween = bill.create_tween()
-	slide.tween_property(bill, "position", NOTE_SLOT + Vector3.BACK * 0.107, 0.19)
-	slide.parallel().tween_property(bill, "rotation:x", 0.0, 0.19)
-	slide.tween_property(bill, "position:z", 0.017, 0.18)
-	slide.tween_callback(bill.queue_free)
+	_bill_slide = bill.create_tween()
+	_bill_slide.tween_property(bill, "position", NOTE_SLOT + Vector3.BACK * 0.084, 0.19)
+	_bill_slide.parallel().tween_property(bill, "rotation:x", 0.0, 0.19)
+	_bill_slide.tween_property(bill, "position:z", NOTE_SLOT.z + 0.0065, 0.18)
+	_bill_slide.parallel().tween_property(bill, "scale:z", 0.001, 0.18)
+	_bill_slide.tween_callback(bill.queue_free)
 
 
 func _on_game_reset() -> void:
-	if _high_bill_led_tween != null and _high_bill_led_tween.is_valid():
-		_high_bill_led_tween.kill()
-	if _high_bill_led_halo != null:
-		_high_bill_led_halo.scale = Vector3.ONE
+	_reset_readers()
 	_leave(_hovered)
 	_leave_chute()
 	_clear_stack_immediately()
@@ -1781,7 +1970,7 @@ func _buy(all_credit: bool) -> void:
 			if k > 0:
 				feed.tween_interval(FEED_INTERVAL)
 			var visual_remaining: int = remaining_in_mag - (k + 1)
-			feed.tween_callback(_eject.bind(ejected + k, drawn.size(), col_index, visual_remaining))
+			feed.tween_callback(_eject.bind(ejected + k, drawn.size(), col_index, visual_remaining, drawn[ejected + k].magnet_compared))
 		await feed.finished
 		ejected += chunk
 		remaining_in_mag -= chunk
@@ -1870,7 +2059,40 @@ func _collect_chute_tickets() -> void:
 	EventBus.station_changed.emit("table")
 
 
-func _eject(index: int, count: int, col_index: int, visual_remaining: int) -> void:
+func _reset_readers() -> void:
+	if _scan_motion != null and _scan_motion.is_valid():
+		_scan_motion.kill()
+	_clear_feeding_bill()
+	_high_bill_bonus_fx_time = 0.0
+	_magnet_fx_time = 0.0
+	for i: int in range(_scanner_sweep_times.size()):
+		_scanner_sweep_times[i] = 0.0
+	for scanner: Node3D in _scanner_roots:
+		var head: Node3D = scanner.get_node_or_null("ReadHead") as Node3D
+		if head != null:
+			head.position.x = -0.14
+	Props.sample_motion(_magnet_prop_lv1, 0)
+	Props.sample_motion(_magnet_prop_lv2, 0)
+	if GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE):
+		_update_bill_fx(0)
+	else:
+		_high_bill_uv_sweep.hide()
+		Props.bill_reward(_high_bill_reward, 0)
+
+
+func _show_draw(index: int, compared: bool) -> void:
+	if not _module_active:
+		return
+	var scanner: Node3D = _scanner_roots[index]
+	if scanner.visible:
+		if index < _scanner_sweep_times.size():
+			_scanner_sweep_times[index] = 0.68
+	if compared and _magnet_root.visible:
+		_magnet_fx_time = 0.65
+
+
+func _eject(index: int, count: int, col_index: int, visual_remaining: int, compared: bool = false) -> void:
+	_show_draw(col_index, compared)
 	_status.text = "出票 %d/%d" % [index + 1, count]
 	_show_stock(col_index, visual_remaining)
 	_set_stack_ratio(col_index, _magazine_ratio(col_index, visual_remaining), true)

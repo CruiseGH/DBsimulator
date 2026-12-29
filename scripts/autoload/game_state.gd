@@ -15,6 +15,10 @@ var pending_win_tickets: Array[TicketData] = []
 var pending_vouchers: Array[PayoutVoucher] = []
 var _next_voucher_id: int = 1
 
+var navigation_cancelled: bool = false
+var _navigation_start: Vector2
+var _navigation_target: String = ""
+var is_station_moving: bool = false
 var current_station: String = "machine"
 var has_active_ticket: bool = false
 var is_dispensing: bool = false
@@ -111,6 +115,50 @@ func _roll_cashout_dice() -> float:
 	return rng.randf()
 
 
+# HUD 和 3D 拾取共用同一次按下，换目标、拖拽和双击均不触发导航。
+func track_navigation_pointer(event: InputEvent) -> void:
+	var mouse: InputEventMouseButton = event as InputEventMouseButton
+	if mouse != null and mouse.button_index == MOUSE_BUTTON_LEFT and mouse.pressed:
+		_navigation_start = mouse.position
+		_navigation_target = ""
+		navigation_cancelled = mouse.double_click or is_station_moving or is_mode_switching
+	var motion: InputEventMouseMotion = event as InputEventMouseMotion
+	if motion != null and motion.button_mask & MOUSE_BUTTON_MASK_LEFT and motion.position.distance_to(_navigation_start) > 8.0:
+		navigation_cancelled = true
+
+
+func accept_navigation_click(mouse: InputEventMouseButton, target: String) -> bool:
+	if mouse.pressed:
+		_navigation_target = target
+		return false
+	var same_target: bool = _navigation_target == target
+	_navigation_target = ""
+	return same_target and not navigation_cancelled and mouse.position.distance_to(_navigation_start) <= 8.0
+
+
+func can_request_station(target: String) -> bool:
+	if target == current_station or target not in ["table", "machine", "cashout", "license_rack", "vault_shop"]:
+		return false
+	if is_station_moving or is_mode_switching or is_slot_spinning or is_dispensing:
+		return false
+	if bool(table_state.get("ticket_flying", false)):
+		return false
+	if _mode_switch_guard.is_valid() and not bool(_mode_switch_guard.call()):
+		return false
+	return true
+
+
+func request_station(target: String) -> void:
+	if not can_request_station(target):
+		return
+	if target == "license_rack":
+		EventBus.license_rack_toggle_requested.emit(true)
+	elif target == "vault_shop":
+		EventBus.vault_shop_toggle_requested.emit(true)
+	else:
+		EventBus.station_changed.emit(target)
+
+
 func _on_station_changed(station_name: String) -> void:
 	current_station = station_name
 
@@ -146,7 +194,7 @@ func insert_bill(amount: int) -> bool:
 	if bonus_credit > 0:
 		EventBus.sfx_requested.emit("high_bill_bonus", 1.0)
 		EventBus.toast_requested.emit(
-			"黑市验钞改机生效！投入 $%d → 到账 $%d（赠 +$%d）" % [amount, total_added, bonus_credit],
+			"投入 $%d，到账 $%d（含赠额 $%d）" % [amount, total_added, bonus_credit],
 			"win"
 		)
 	return true
@@ -179,21 +227,19 @@ func pop_next_ticket() -> TicketData:
 
 
 ## 3×3 机械老虎机下注扣费（从 machine_credit 扣除并累加 total_spent）。
-func spend_slot_bet(bet_amount: int) -> bool:
-	if bet_amount <= 0 or machine_credit < bet_amount:
+func spend_slot_bet(bet_amount: int, anneal: bool = false) -> bool:
+	var fee: int = Catalog.SLOT_HEAT_ANNEAL_COST if anneal else 0
+	if bet_amount <= 0 or machine_credit < bet_amount or cash < fee:
 		return false
+	if anneal and not has_upgrade(Catalog.ID_SLOT_HEAT_SENSOR):
+		return false
+	# 下注与退火分别取款，两个余额都更新后才通知监听器。
 	machine_credit -= bet_amount
-	total_spent += bet_amount
+	cash -= fee
+	total_spent += bet_amount + fee
 	EventBus.machine_credit_changed.emit(machine_credit)
-	return true
-
-
-func pay_slot_heat_anneal(cost: int = Catalog.SLOT_HEAT_ANNEAL_COST) -> bool:
-	if cost <= 0 or cash < cost:
-		return false
-	cash -= cost
-	total_spent += cost
-	EventBus.money_changed.emit(cash, -cost)
+	if fee > 0:
+		EventBus.money_changed.emit(cash, -fee)
 	return true
 
 
@@ -260,7 +306,7 @@ func register_finished_slot_spin(result: SlotSpinResult) -> void:
 				result.recalculate_total_payout()
 				EventBus.sfx_requested.emit("insurance_claim", randf_range(0.98, 1.05))
 				EventBus.toast_requested.emit(
-					"连黑保底理赔！%d 层怨气 → 老虎机奖金 +%d%% → $%d" % [stacks, stacks * 10, result.total_payout],
+					"保险赔付 %d 层，奖金加 %d%% 至 $%d" % [stacks, stacks * 10, result.total_payout],
 					"jackpot" if stacks >= 5 else "win"
 				)
 
@@ -275,7 +321,7 @@ func register_finished_slot_spin(result: SlotSpinResult) -> void:
 			result.recalculate_total_payout()
 			EventBus.upgrade_state_changed.emit(Catalog.ID_DOUBLE_STAMP, double_stamp_charges)
 			EventBus.toast_requested.emit(
-				"狂热双倍印章生效！TITO 奖金 ×2 → $%d（剩余 %d 次）" % [result.total_payout, double_stamp_charges],
+				"印章翻倍至 $%d，余 %d 次" % [result.total_payout, double_stamp_charges],
 				"jackpot"
 			)
 
@@ -332,12 +378,12 @@ func register_finished_ticket(ticket: TicketData) -> void:
 		EventBus.sfx_requested.emit("tape_patch", 1.12 if tape_crit else randf_range(0.96, 1.04))
 		if tape_crit:
 			EventBus.toast_requested.emit(
-				"补丁胶带以假乱真！听牌大暴击 $%d（剩余 %d 次）" % [patched_payout, near_miss_tape_charges],
+				"胶带补出大奖 $%d，余 %d 次" % [patched_payout, near_miss_tape_charges],
 				"jackpot"
 			)
 		else:
 			EventBus.toast_requested.emit(
-				"老千补丁胶带生效！听牌贴出 $%d 安慰奖（剩余 %d 次）" % [patched_payout, near_miss_tape_charges],
+				"胶带补出 $%d，余 %d 次" % [patched_payout, near_miss_tape_charges],
 				"win"
 			)
 
@@ -356,7 +402,7 @@ func register_finished_ticket(ticket: TicketData) -> void:
 		ticket.recalculate_total_payout()
 		EventBus.sfx_requested.emit("precision_cut", randf_range(0.98, 1.05))
 		EventBus.toast_requested.emit(
-			"金刃精密切割！小奖暴击 → $%d" % ticket.total_payout,
+			"金刀加奖至 $%d" % ticket.total_payout,
 			"win"
 		)
 
@@ -371,7 +417,7 @@ func register_finished_ticket(ticket: TicketData) -> void:
 				ticket.recalculate_total_payout()
 				EventBus.sfx_requested.emit("insurance_claim", randf_range(0.98, 1.05))
 				EventBus.toast_requested.emit(
-					"连黑保底理赔！%d 层怨气 → 奖金 +%d%% → $%d" % [stacks, stacks * 10, ticket.total_payout],
+					"保险赔付 %d 层，奖金加 %d%% 至 $%d" % [stacks, stacks * 10, ticket.total_payout],
 					"jackpot" if stacks >= 5 else "win"
 				)
 
@@ -386,12 +432,12 @@ func register_finished_ticket(ticket: TicketData) -> void:
 			EventBus.upgrade_state_changed.emit(Catalog.ID_DOUBLE_STAMP, double_stamp_charges)
 			if crit_triggered or ticket.cold_streak_stacks > 0 or tape_triggered:
 				EventBus.toast_requested.emit(
-					"狂热双倍印章叠加暴击！总奖金 ×2 → $%d（剩余 %d 次）" % [ticket.total_payout, double_stamp_charges],
+					"印章叠加翻倍至 $%d，余 %d 次" % [ticket.total_payout, double_stamp_charges],
 					"jackpot"
 				)
 			else:
 				EventBus.toast_requested.emit(
-					"狂热双倍印章生效！奖金 ×2 → $%d（剩余 %d 次）" % [ticket.total_payout, double_stamp_charges],
+					"印章翻倍至 $%d，余 %d 次" % [ticket.total_payout, double_stamp_charges],
 					"jackpot"
 				)
 
@@ -544,18 +590,18 @@ func cash_out_with_dice() -> Dictionary:
 		EventBus.sfx_requested.emit("dice_win", randf_range(0.98, 1.05))
 		if vip_bonus > 0:
 			EventBus.toast_requested.emit(
-				"黑市翻倍骰大胜！($%d +$%d VIP) ×2 → 狂收 +$%d！" % [base_total, vip_bonus, final_amount],
+				"掷骰赢了，奖金 $%d 加返利 $%d 翻倍至 $%d" % [base_total, vip_bonus, final_amount],
 				"jackpot"
 			)
 		else:
 			EventBus.toast_requested.emit(
-				"黑市翻倍骰大胜！$%d ×2 → 狂收 +$%d！" % [subtotal, final_amount],
+				"掷骰赢了，$%d 翻倍至 $%d" % [subtotal, final_amount],
 				"jackpot"
 			)
 	else:
 		EventBus.sfx_requested.emit("dice_lose", randf_range(0.96, 1.04))
 		EventBus.toast_requested.emit(
-			"翻倍骰失手！$%d 保底收回 ×0.5 → +$%d" % [subtotal, final_amount],
+			"掷骰输了，$%d 减半得 $%d" % [subtotal, final_amount],
 			"meme"
 		)
 	return result
@@ -701,7 +747,7 @@ func check_switch_game_mode(mode_id: String) -> Dictionary:
 		return {"ok": false, "reason": "未知的博彩项目"}
 	if normalized == active_game_mode:
 		return {"ok": false, "reason": ""}
-	if is_mode_switching:
+	if is_mode_switching or is_station_moving:
 		return {"ok": false, "reason": "正在切换项目中，请稍候"}
 	if not is_game_mode_unlocked(normalized):
 		var cfg: GameModeConfig = GameModeRegistry.get_mode(normalized)

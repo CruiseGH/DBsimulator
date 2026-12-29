@@ -1,8 +1,117 @@
 extends RefCounted
 
-## 同类表面共用三张纹理。像素值在启动时一次性写入，首次绘制前生成 mipmaps。
-var _maps: Dictionary = {}
-var _overlays: Dictionary = {}
+## 同类表面共用三张纹理。像素值一次性写入后在全场景共享，首次绘制前生成 mipmaps。
+static var _maps: Dictionary = {}
+static var _overlays: Dictionary = {}
+
+
+static func clear_shared_cache() -> void:
+	_maps.clear()
+	_overlays.clear()
+
+
+static func get_missing_slot_texture_specs() -> Dictionary:
+	var missing_maps: Array[StringName] = []
+	for kind: StringName in [
+		&"slot_powder",
+		&"brushed",
+		&"chrome",
+		&"slot_brass_fine",
+		&"polymer",
+		&"rubber_rib",
+		&"slot_leather",
+	]:
+		if not _maps.has(kind):
+			missing_maps.append(kind)
+
+	var wanted_overlays: Array[Array] = [
+		[&"slot_button_cap_texture_v1", Vector2i(256, 256)],
+		[&"win_cell_aura", Vector2i(128, 128)],
+		[&"button_under_glow", Vector2i(128, 64)],
+		[&"reel_drum_depth_vignette_v1", Vector2i(256, 256)],
+		[&"reel_glass_sheen_v1", Vector2i(256, 160)],
+		[&"vfd_backdrop", Vector2i(512, 160)],
+		[&"vfd_backdrop", Vector2i(256, 192)],
+		[&"acrylic_sheen", Vector2i(256, 96), 0.11, 0.05],
+		[&"acrylic_sheen", Vector2i(256, 96), 0.10, 0.06],
+		[&"tito_slip_texture", Vector2i(256, 128)],
+	]
+	var missing_overlays: Array[Array] = []
+	for key: Array in wanted_overlays:
+		if not _overlays.has(key):
+			missing_overlays.append(key)
+
+	return {
+		"maps": missing_maps,
+		"overlays": missing_overlays,
+	}
+
+
+## 纯 CPU 离主线程预计算（仅生成 Image 与 mipmaps，绝不访问 RenderingServer）。
+static func precompute_slot_images_cpu(specs: Dictionary) -> Dictionary:
+	var maps_out: Array[Array] = []
+	for kind_v: Variant in (specs.get("maps", []) as Array):
+		var kind: StringName = kind_v as StringName
+		maps_out.append([kind, _generate_images(kind)])
+
+	var overlays_out: Array[Array] = []
+	for key_v: Variant in (specs.get("overlays", []) as Array):
+		var key: Array = key_v as Array
+		var tag: StringName = key[0] as StringName
+		var sz: Vector2i = key[1] as Vector2i
+		var img: Image = null
+		match tag:
+			&"slot_button_cap_texture_v1":
+				img = _build_slot_button_cap_image(sz)
+			&"win_cell_aura":
+				img = _build_win_cell_aura_image(sz)
+			&"button_under_glow":
+				img = _build_button_under_glow_image(sz)
+			&"reel_drum_depth_vignette_v1":
+				img = _build_reel_drum_depth_vignette_image(sz)
+			&"reel_glass_sheen_v1":
+				img = _build_reel_glass_sheen_image(sz)
+			&"vfd_backdrop":
+				img = _build_vfd_backdrop_image(sz)
+			&"acrylic_sheen":
+				img = _build_acrylic_sheen_image(sz, float(key[2]), float(key[3]))
+			&"tito_slip_texture":
+				img = _build_tito_slip_image(sz)
+		if img != null:
+			img.generate_mipmaps()
+			overlays_out.append([key, img])
+
+	return {
+		"maps": maps_out,
+		"overlays": overlays_out,
+	}
+
+
+## 主线程按帧限量将预计算的 CPU Image 封装为 ImageTexture 并写入共享缓存；全部上传完毕返回 true。
+static func upload_precomputed_images(batch: Dictionary, max_items: int = -1) -> bool:
+	var maps_q: Array = batch.get("maps", []) as Array
+	var overlays_q: Array = batch.get("overlays", []) as Array
+	var done: int = 0
+	while not maps_q.is_empty() and (max_items < 0 or done < max_items):
+		var entry: Array = maps_q.pop_back() as Array
+		var kind: StringName = entry[0] as StringName
+		var imgs: Array = entry[1] as Array
+		if not _maps.has(kind) and imgs.size() == 3:
+			var textures: Array[ImageTexture] = [
+				ImageTexture.create_from_image(imgs[0] as Image),
+				ImageTexture.create_from_image(imgs[1] as Image),
+				ImageTexture.create_from_image(imgs[2] as Image),
+			]
+			_maps[kind] = textures
+		done += 1
+	while not overlays_q.is_empty() and (max_items < 0 or done < max_items):
+		var entry: Array = overlays_q.pop_back() as Array
+		var key: Array = entry[0] as Array
+		var img: Image = entry[1] as Image
+		if not _overlays.has(key) and img != null:
+			_overlays[key] = ImageTexture.create_from_image(img)
+		done += 1
+	return maps_q.is_empty() and overlays_q.is_empty()
 
 
 func apply(material: StandardMaterial3D, kind: StringName, strength: float) -> void:
@@ -24,6 +133,12 @@ func acrylic_sheen(size: Vector2i = Vector2i(128, 256), diagonal_strength: float
 	var key: Array = [&"acrylic_sheen", size, diagonal_strength, edge_bevel]
 	if _overlays.has(key):
 		return _overlays[key] as ImageTexture
+	var tex: ImageTexture = _texture(_build_acrylic_sheen_image(size, diagonal_strength, edge_bevel))
+	_overlays[key] = tex
+	return tex
+
+
+static func _build_acrylic_sheen_image(size: Vector2i, diagonal_strength: float, edge_bevel: float) -> Image:
 	var img: Image = Image.create(size.x, size.y, false, Image.FORMAT_RGBA8)
 	var inv_x: float = 1.0 / float(maxi(1, size.x - 1))
 	var inv_y: float = 1.0 / float(maxi(1, size.y - 1))
@@ -40,9 +155,7 @@ func acrylic_sheen(size: Vector2i = Vector2i(128, 256), diagonal_strength: float
 			var top_glare: float = exp(-v * 9.0) * 0.06
 			var alpha: float = clampf(0.045 + band_a + band_b + band_c + edge_hi + top_glare, 0.0, 0.34)
 			img.set_pixel(x, y, Color(0.88, 0.94, 1.0, alpha))
-	var tex: ImageTexture = _texture(img)
-	_overlays[key] = tex
-	return tex
+	return img
 
 
 ## 复古街机透光亚克力按帽纹理（双区防拉伸布局）：
@@ -116,6 +229,71 @@ func button_cap_gradient(size: Vector2i = Vector2i(256, 256)) -> ImageTexture:
 	return tex
 
 
+## 老虎机专用高清晰度透光街机按帽纹理（双区防拉伸布局）：
+## - 正面区 v ∈ [0.0, 0.875]：均匀饱满的中心字符底色（消除过曝白斑）、清晰的顶/左内倒角高光棱线、
+##   底部微压暗立体深度与微距内嵌刻度框线，保证 720p/1080p 正常游玩视角下字标与键帽倒角轮廓同时锐利；
+## - 侧壁区 v ∈ [0.875, 1.0]：独立透光侧壁垂向渐变，顶肩抓光、底座沉入暗槽，强化键帽 3D 凸起层次。
+func slot_button_cap_texture(size: Vector2i = Vector2i(256, 256)) -> ImageTexture:
+	var key: Array = [&"slot_button_cap_texture_v1", size]
+	if _overlays.has(key):
+		return _overlays[key] as ImageTexture
+	var tex: ImageTexture = _texture(_build_slot_button_cap_image(size))
+	_overlays[key] = tex
+	return tex
+
+
+static func _build_slot_button_cap_image(size: Vector2i) -> Image:
+	var img: Image = Image.create(size.x, size.y, false, Image.FORMAT_RGB8)
+	var inv_x: float = 1.0 / float(maxi(1, size.x - 1))
+	var inv_y: float = 1.0 / float(maxi(1, size.y - 1))
+	for y: int in range(size.y):
+		var v_tex: float = float(y) * inv_y
+		if v_tex >= 0.875:
+			var t_wall: float = clampf((v_tex - 0.895) / 0.090, 0.0, 1.0)
+			var wall_grad: float = lerpf(0.84, 0.36, smoothstep(0.0, 1.0, t_wall))
+			var shoulder_hi: float = exp(-pow((t_wall - 0.05) * 18.0, 2.0)) * 0.14
+			var w_val: float = clampf(wall_grad + shoulder_hi, 0.34, 0.98)
+			var wall_col: Color = Color(w_val, w_val * 0.98, w_val * 0.98)
+			for x: int in range(size.x):
+				img.set_pixel(x, y, wall_col)
+			continue
+
+		var v: float = clampf((v_tex - 0.015) / 0.840, 0.0, 1.0)
+		var dy: float = (v - 0.5) * 2.0
+		for x: int in range(size.x):
+			var u_tex: float = float(x) * inv_x
+			var u: float = clampf((u_tex - 0.015) / 0.970, 0.0, 1.0)
+			var dx: float = (u - 0.5) * 2.0
+
+			# 圆角矩形 SDF（与键帽紧致圆角同步，精确描绘顶面平台与斜倒角肩线）
+			var qx: float = maxf(absf(dx) - 0.76, 0.0)
+			var qy: float = maxf(absf(dy) - 0.74, 0.0)
+			var rdist: float = clampf(sqrt(qx * qx + qy * qy) / 0.24, 0.0, 1.15)
+
+			# 1) 均匀饱和的中心发光字符承托面（微弱中心聚光，彻底杜绝上沿白斑冲淡白字）
+			var center_glow: float = exp(-(dx * dx * 0.45 + dy * dy * 0.60) * 0.95) * 0.12
+			var vert_form: float = lerpf(0.05, -0.10, smoothstep(0.08, 0.94, v))
+
+			# 2) 清晰的内倒角肩部棱线：上沿受顶光抓出锐利高光线，下沿压暗增强立体切面
+			var shoulder_band: float = exp(-pow((rdist - 0.78) * 14.0, 2.0))
+			var top_lit: float = clampf(0.55 - dy * 0.72, 0.0, 1.25)
+			var bot_shade: float = clampf(dy * 0.85 - 0.15, 0.0, 1.0)
+			var bevel_hi: float = shoulder_band * (0.24 * top_lit - 0.14 * bot_shade)
+
+			# 3) 极细微的内凹压痕线（位于平台边缘 rdist ≈ 0.66，勾勒清晰工业键帽内框）
+			var groove_line: float = exp(-pow((rdist - 0.66) * 22.0, 2.0)) * 0.08
+
+			# 4) 外倒角折向侧壁的利落明暗收边（避免大面积发糊暗圈）
+			var outer_roll: float = smoothstep(0.84, 1.04, rdist) * (0.14 + 0.12 * clampf(dy, 0.0, 1.0))
+
+			var lum: float = clampf(
+				0.76 + center_glow + vert_form + bevel_hi - groove_line - outer_roll,
+				0.42, 0.98
+			)
+			img.set_pixel(x, y, Color(lum, lum * 0.99, lum * 0.99))
+	return img
+
+
 ## 透明亚克力按帽表层清漆高光护片（叠在 Label3D 字标前方，营造字标丝印于亚克力罩内侧的封装质感）。
 func button_acrylic_lens(size: Vector2i = Vector2i(128, 128)) -> ImageTexture:
 	var key: Array = [&"button_acrylic_lens", size]
@@ -178,6 +356,12 @@ func vfd_backdrop(size: Vector2i = Vector2i(512, 128)) -> ImageTexture:
 	var key: Array = [&"vfd_backdrop", size]
 	if _overlays.has(key):
 		return _overlays[key] as ImageTexture
+	var tex: ImageTexture = _texture(_build_vfd_backdrop_image(size))
+	_overlays[key] = tex
+	return tex
+
+
+static func _build_vfd_backdrop_image(size: Vector2i) -> Image:
 	var img: Image = Image.create(size.x, size.y, false, Image.FORMAT_RGB8)
 	var inv_x: float = 1.0 / float(maxi(1, size.x - 1))
 	var inv_y: float = 1.0 / float(maxi(1, size.y - 1))
@@ -214,9 +398,7 @@ func vfd_backdrop(size: Vector2i = Vector2i(512, 128)) -> ImageTexture:
 				g += 0.16
 				b += 0.15
 			img.set_pixel(x, y, Color(clampf(r, 0.0, 1.0), clampf(g, 0.0, 1.0), clampf(b, 0.0, 1.0)))
-	var tex: ImageTexture = _texture(img)
-	_overlays[key] = tex
-	return tex
+	return img
 
 
 ## 兑奖托盘光学对位垫贴图（灰度亮度掩码，配合 emission 随薄荷绿/金色动态变色）。
@@ -270,12 +452,202 @@ func tray_alignment_pad(size: Vector2i = Vector2i(512, 384)) -> ImageTexture:
 	return tex
 
 
+## 老虎机滚轮柱面深度遮暗贴图：精准模拟实体滚筒上下卷入机柜暗槽的曲率明暗与两侧轻微环境光遮蔽，
+## 中部符号阅读区 100% 澄澈透明，上下边缘自然过渡进深邃暗腔。
+func reel_drum_depth_vignette(size: Vector2i = Vector2i(256, 256)) -> ImageTexture:
+	var key: Array = [&"reel_drum_depth_vignette_v1", size]
+	if _overlays.has(key):
+		return _overlays[key] as ImageTexture
+	var tex: ImageTexture = _texture(_build_reel_drum_depth_vignette_image(size))
+	_overlays[key] = tex
+	return tex
+
+
+static func _build_reel_drum_depth_vignette_image(size: Vector2i) -> Image:
+	var img: Image = Image.create(size.x, size.y, false, Image.FORMAT_RGBA8)
+	var inv_x: float = 1.0 / float(maxi(1, size.x - 1))
+	var inv_y: float = 1.0 / float(maxi(1, size.y - 1))
+	for y: int in range(size.y):
+		var v: float = float(y) * inv_y
+		var dy: float = absf(v - 0.5) * 2.0 # 0 at drum belly, 1 at top/bottom recessed slot
+		# 物理圆柱曲率渐暗 + 上下窗檐投影急收：中部 0..0.34 全透，外缘 0.52..1.0 平滑收暗入槽，最末 12% 彻底沉入暗腔
+		var curve_ao: float = pow(smoothstep(0.30, 1.0, dy), 1.55) * 0.74
+		var slot_lip: float = pow(smoothstep(0.72, 1.0, dy), 1.9) * 0.28
+		var top_extra: float = (1.0 - smoothstep(0.0, 0.16, v)) * 0.08 # 上檐受顶光投影略深
+		var vert_alpha: float = clampf(curve_ao + slot_lip + top_extra, 0.0, 0.96)
+		for x: int in range(size.x):
+			var u: float = float(x) * inv_x
+			var side_d: float = minf(u, 1.0 - u)
+			var side_ao: float = pow(1.0 - smoothstep(0.0, 0.10, side_d), 1.75) * 0.34
+			var alpha: float = clampf(vert_alpha + side_ao * (1.0 - vert_alpha * 0.70), 0.0, 0.97)
+			img.set_pixel(x, y, Color(0.014, 0.018, 0.044, alpha))
+	return img
+
+
+## 高度克制的滚轮窗防护玻璃微反光/边缘微折射贴图（无发灰发雾、无刺眼白斑、绝不遮挡图标清晰度）。
+func reel_glass_sheen(size: Vector2i = Vector2i(256, 160)) -> ImageTexture:
+	var key: Array = [&"reel_glass_sheen_v1", size]
+	if _overlays.has(key):
+		return _overlays[key] as ImageTexture
+	var tex: ImageTexture = _texture(_build_reel_glass_sheen_image(size))
+	_overlays[key] = tex
+	return tex
+
+
+static func _build_reel_glass_sheen_image(size: Vector2i) -> Image:
+	var img: Image = Image.create(size.x, size.y, false, Image.FORMAT_RGBA8)
+	var inv_x: float = 1.0 / float(maxi(1, size.x - 1))
+	var inv_y: float = 1.0 / float(maxi(1, size.y - 1))
+	for y: int in range(size.y):
+		var v: float = float(y) * inv_y
+		for x: int in range(size.x):
+			var u: float = float(x) * inv_x
+			# 极轻柔的斜向光学玻璃掠光带（避开中心主图标区，只做若有若无的质感提示）
+			var band_a: float = exp(-pow((u * 0.88 - v * 0.48 - 0.16) * 9.5, 2.0)) * 0.075
+			var band_b: float = exp(-pow((u * 0.88 - v * 0.48 + 0.28) * 14.0, 2.0)) * 0.042
+			# 四周微弱边缘折射亮边（模拟厚光学玻璃内倒角）
+			var ex: float = (1.0 - smoothstep(0.0, 0.028, u)) + (1.0 - smoothstep(0.0, 0.028, 1.0 - u))
+			var ey: float = (1.0 - smoothstep(0.0, 0.032, v)) + (1.0 - smoothstep(0.0, 0.032, 1.0 - v))
+			var rim_refract: float = minf(1.0, ex + ey * 0.85) * 0.105
+			var top_kiss: float = exp(-v * 18.0) * 0.055
+			var alpha: float = clampf(band_a + band_b + rim_refract + top_kiss, 0.0, 0.22)
+			img.set_pixel(x, y, Color(0.84, 0.91, 1.0, alpha))
+	return img
+
+
+## 霓虹街机视频屏视窗上下/四周嵌入式深腔暗角渐晕贴图（中部完全透明，边缘自然深蓝黑收暗）。
+func reel_screen_vignette(size: Vector2i = Vector2i(256, 256)) -> ImageTexture:
+	var key: Array = [&"reel_screen_vignette", size]
+	if _overlays.has(key):
+		return _overlays[key] as ImageTexture
+	var img: Image = Image.create(size.x, size.y, false, Image.FORMAT_RGBA8)
+	var inv_x: float = 1.0 / float(maxi(1, size.x - 1))
+	var inv_y: float = 1.0 / float(maxi(1, size.y - 1))
+	for y: int in range(size.y):
+		var v: float = float(y) * inv_y
+		var top_fade: float = 1.0 - smoothstep(0.0, 0.21, v)
+		var bot_fade: float = 1.0 - smoothstep(0.0, 0.21, 1.0 - v)
+		var vert_shade: float = maxf(top_fade, bot_fade)
+		for x: int in range(size.x):
+			var u: float = float(x) * inv_x
+			var side_fade: float = maxf(1.0 - smoothstep(0.0, 0.08, u), 1.0 - smoothstep(0.0, 0.08, 1.0 - u))
+			var alpha: float = clampf(vert_shade * 0.44 + side_fade * 0.20, 0.0, 0.56)
+			img.set_pixel(x, y, Color(0.025, 0.015, 0.065, alpha))
+	var tex: ImageTexture = _texture(img)
+	_overlays[key] = tex
+	return tex
+
+
+## 中奖格空心圆角外溢柔光贴图（中心通透绝不遮白图标，边缘自然衰减零矩形断边）。
+func win_cell_aura(size: Vector2i = Vector2i(128, 128)) -> ImageTexture:
+	var key: Array = [&"win_cell_aura", size]
+	if _overlays.has(key):
+		return _overlays[key] as ImageTexture
+	var tex: ImageTexture = _texture(_build_win_cell_aura_image(size))
+	_overlays[key] = tex
+	return tex
+
+
+static func _build_win_cell_aura_image(size: Vector2i) -> Image:
+	var img: Image = Image.create(size.x, size.y, false, Image.FORMAT_RGBA8)
+	var inv_x: float = 1.0 / float(maxi(1, size.x - 1))
+	var inv_y: float = 1.0 / float(maxi(1, size.y - 1))
+	for y: int in range(size.y):
+		var dy: float = (float(y) * inv_y - 0.5) * 2.0
+		for x: int in range(size.x):
+			var dx: float = (float(x) * inv_x - 0.5) * 2.0
+			var qx: float = maxf(absf(dx) - 0.60, 0.0)
+			var qy: float = maxf(absf(dy) - 0.60, 0.0)
+			var rdist: float = sqrt(qx * qx + qy * qy) / 0.40
+			var ring: float = exp(-pow((rdist - 0.68) * 4.4, 2.0))
+			var outer_fade: float = 1.0 - smoothstep(0.76, 1.02, rdist)
+			var inner_cut: float = smoothstep(0.32, 0.62, rdist)
+			var alpha: float = clampf(ring * outer_fade * inner_cut * 0.85, 0.0, 0.85)
+			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, alpha))
+	return img
+
+
+## 街机主键底部面板柔和外溢光环（置于护圈与面板交界处，中心无穿模，边缘自然过渡至透明）。
+func button_under_glow(size: Vector2i = Vector2i(128, 64)) -> ImageTexture:
+	var key: Array = [&"button_under_glow", size]
+	if _overlays.has(key):
+		return _overlays[key] as ImageTexture
+	var tex: ImageTexture = _texture(_build_button_under_glow_image(size))
+	_overlays[key] = tex
+	return tex
+
+
+static func _build_button_under_glow_image(size: Vector2i) -> Image:
+	var img: Image = Image.create(size.x, size.y, false, Image.FORMAT_RGBA8)
+	var inv_x: float = 1.0 / float(maxi(1, size.x - 1))
+	var inv_y: float = 1.0 / float(maxi(1, size.y - 1))
+	for y: int in range(size.y):
+		var dy: float = (float(y) * inv_y - 0.5) * 2.0
+		for x: int in range(size.x):
+			var dx: float = (float(x) * inv_x - 0.5) * 2.0
+			var qx: float = maxf(absf(dx) - 0.56, 0.0)
+			var qy: float = maxf(absf(dy) - 0.42, 0.0)
+			var rdist: float = sqrt((qx / 0.44) * (qx / 0.44) + (qy / 0.58) * (qy / 0.58))
+			var glow: float = (1.0 - smoothstep(0.35, 1.0, rdist))
+			var alpha: float = clampf(pow(glow, 1.65) * 0.72, 0.0, 0.72)
+			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, alpha))
+	return img
+
+
+## 热敏 TITO 条码兑奖凭条程序化贴图（用于老虎机中奖出票实体短片动效）。
+func tito_slip_texture(size: Vector2i = Vector2i(256, 128)) -> ImageTexture:
+	var key: Array = [&"tito_slip_texture", size]
+	if _overlays.has(key):
+		return _overlays[key] as ImageTexture
+	var tex: ImageTexture = _texture(_build_tito_slip_image(size))
+	_overlays[key] = tex
+	return tex
+
+
+static func _build_tito_slip_image(size: Vector2i) -> Image:
+	var img: Image = Image.create(size.x, size.y, false, Image.FORMAT_RGB8)
+	var paper: Color = Color("#f6eed8")
+	var border_gold: Color = Color("#d89a38")
+	var ink: Color = Color("#181422")
+	var accent_red: Color = Color("#c8264f")
+	img.fill(paper)
+
+	# 顶部热敏标题彩带与金色边线
+	for y: int in range(size.y):
+		for x: int in range(size.x):
+			if x < 5 or x >= size.x - 5 or y < 5 or y >= size.y - 5:
+				img.set_pixel(x, y, border_gold)
+			elif y >= 8 and y < 28 and x >= 10 and x < size.x - 10:
+				img.set_pixel(x, y, accent_red if (y < 24) else border_gold)
+			elif y >= 36 and y < 44 and x >= 22 and x < size.x - 22 and ((x / 6) % 2 == 0):
+				img.set_pixel(x, y, ink)
+			elif y >= 54 and y < 104 and x >= 26 and x < size.x - 26:
+				# 模拟高密度 TITO 竖向条码纹
+				var bar_id: int = (x - 26) / 3
+				var hash_v: int = (bar_id * 37 + 13) % 11
+				if hash_v < 5 or bar_id == 0 or bar_id == 2 or bar_id == 65 or bar_id == 67:
+					img.set_pixel(x, y, ink)
+			elif y >= 110 and y < 116 and x >= 44 and x < size.x - 44 and ((x / 8) % 2 == 0):
+				img.set_pixel(x, y, ink)
+
+	return img
+
+
 func _texture(image: Image) -> ImageTexture:
 	image.generate_mipmaps()
 	return ImageTexture.create_from_image(image)
 
 
 func _generate(kind: StringName) -> Array[ImageTexture]:
+	var imgs: Array[Image] = _generate_images(kind)
+	return [
+		ImageTexture.create_from_image(imgs[0]),
+		ImageTexture.create_from_image(imgs[1]),
+		ImageTexture.create_from_image(imgs[2]),
+	]
+
+
+static func _generate_images(kind: StringName) -> Array[Image]:
 	var size: Vector2i = Vector2i(192, 192)
 	if kind == &"felt":
 		size = Vector2i(780, 510)
@@ -321,6 +693,26 @@ func _generate(kind: StringName) -> Array[ImageTexture]:
 					h = 0.5 + pebble * 0.38 + grit * 0.28
 					value = 0.84 + pebble * 0.12 + grit * 0.06
 					shine = 0.78 + pebble * 0.14 + grit * 0.08
+				&"slot_powder":
+					var fine_peel: float = noise.get_noise_2d(x * 0.85, y * 0.85)
+					var micro_peel: float = noise.get_noise_2d(x * 2.4, y * 2.4)
+					h = 0.5 + fine_peel * 0.18 + micro_peel * 0.14 + grit * 0.10
+					value = 0.90 + fine_peel * 0.06 + grit * 0.03
+					shine = 0.72 + fine_peel * 0.10 + micro_peel * 0.06
+				&"slot_brass_fine":
+					# 超细腻均匀拉丝黄铜纹理：高频细丝、低振幅防斑驳，保证窗框四周高光丝滑均匀不过曝
+					var streak: float = noise.get_noise_2d(x * 0.14, y * 8.5)
+					var fine_streak: float = sin(float(y) * 1.85 + noise.get_noise_2d(x * 0.2, y * 0.4) * 2.2) * 0.08
+					h = clampf(0.5 + streak * 0.14 + fine_streak + grit * 0.05, 0.15, 0.85)
+					value = 0.92 + streak * 0.05 + fine_streak * 0.15
+					shine = 0.78 + streak * 0.07 + grit * 0.04
+				&"slot_leather":
+					var grain_a: float = noise.get_noise_2d(x * 0.95, y * 1.10)
+					var grain_b: float = noise.get_noise_2d(x * 2.6, y * 2.2)
+					var crease: float = absf(grain_a)
+					h = clampf(0.32 + crease * 0.42 + grain_b * 0.16 + grit * 0.08, 0.08, 0.96)
+					value = 0.80 + crease * 0.16 + grit * 0.04
+					shine = 0.86 - crease * 0.18 + grit * 0.04
 				&"rubber_rib":
 					var rib_phase: float = float(y % 12) / 12.0
 					var groove: float = 0.18 if rib_phase < 0.36 else 0.78
@@ -340,10 +732,13 @@ func _generate(kind: StringName) -> Array[ImageTexture]:
 			height.set_pixel(x, y, Color(h, h, h))
 			rough.set_pixel(x, y, Color(shine, shine, shine))
 	height.bump_map_to_normal_map(1.3)
-	return [_texture(color), _texture(height), _texture(rough)]
+	color.generate_mipmaps()
+	height.generate_mipmaps()
+	rough.generate_mipmaps()
+	return [color, height, rough]
 
 
-func _felt_pixel(x: int, y: int, grain: float) -> Color:
+static func _felt_pixel(x: int, y: int, grain: float) -> Color:
 	var edge: int = mini(x, y)
 	var diamond: int = absi(x - 25) + absi(y - 25)
 	var stitch: bool = (edge == 7 or edge == 8) and maxi(x, y) % 9 < 5

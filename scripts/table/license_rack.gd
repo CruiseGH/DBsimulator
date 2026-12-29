@@ -19,11 +19,8 @@ const PLAQUE_Z: float = 0.018
 const DEFAULT_FOUR_XS: Array[float] = [-0.45, -0.15, 0.15, 0.45]
 
 const AMBIENT_LIGHT_ENERGY: float = 0.22
-const FOCUSED_LIGHT_ENERGY: float = 0.74
 const AMBIENT_HEADER_ENERGY: float = 0.44
-const FOCUSED_HEADER_ENERGY: float = 1.25
 const AMBIENT_LAMP_ENERGY: float = 0.75
-const FOCUSED_LAMP_ENERGY: float = 1.85
 
 const COLOR_AMBER: Color = Color("#ffbe3b")
 const COLOR_AMBER_BRIGHT: Color = Color("#ffe599")
@@ -58,13 +55,9 @@ var _plaques_root: Node3D
 var _header_root: Node3D
 var _light_left: OmniLight3D
 var _light_right: OmniLight3D
-var _light_tween: Tween
 
-var _entry_click_area: Area3D
-var _entry_hint_label: Label3D
 
 var _is_open: bool = false
-var _rack_hovered: bool = false
 var _hovered_index: int = -1
 var _hovered_mode_id: String = ""
 var _pulse_time: float = 0.0
@@ -105,8 +98,8 @@ func _ready() -> void:
 	_init_resources()
 	_build_rack_dressing()
 	_build_plaques()
-	_build_entry_interaction()
 
+	EventBus.plaque_clicked.connect(interact_plaque)
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.license_rack_toggle_requested.connect(_on_license_rack_toggle_requested)
 	EventBus.money_changed.connect(_on_money_changed)
@@ -120,17 +113,12 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	_free_bakers()
-	if _rack_hovered or not _hovered_mode_id.is_empty():
+	if not _hovered_mode_id.is_empty():
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 
 
 func _process(delta: float) -> void:
 	_pulse_time += delta
-
-	if not _is_open:
-		if _rack_hovered and _entry_hint_label != null:
-			var entry_wave: float = 0.5 + 0.5 * sin(_pulse_time * 5.0)
-			_entry_hint_label.modulate = COLOR_AMBER.lerp(Color.WHITE, entry_wave * 0.45)
 
 	for idx: int in range(_plaques.size()):
 		var slot: Dictionary = _plaques[idx]
@@ -185,7 +173,6 @@ func open_rack() -> void:
 		return
 
 	_is_open = true
-	_rack_hovered = false
 	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 	_sync_modes_if_changed()
 	_sync_interaction_states()
@@ -194,7 +181,6 @@ func open_rack() -> void:
 	EventBus.license_rack_toggled.emit(true)
 	EventBus.sfx_requested.emit("button_click", 1.04)
 	EventBus.station_changed.emit("license_rack")
-	_animate_lights(true)
 
 
 func close_rack(return_to_cashout: bool = true) -> void:
@@ -206,7 +192,6 @@ func close_rack(return_to_cashout: bool = true) -> void:
 	_sync_interaction_states()
 
 	EventBus.license_rack_toggled.emit(false)
-	_animate_lights(false)
 
 	if return_to_cashout and GameState.current_station == "license_rack":
 		EventBus.sfx_requested.emit("button_click", 0.94)
@@ -233,41 +218,9 @@ func _sync_modes_if_changed() -> void:
 		rebuild_plaques()
 
 
-func _animate_lights(focused: bool) -> void:
-	if _light_tween != null and _light_tween.is_valid():
-		_light_tween.kill()
-	var target_light: float = FOCUSED_LIGHT_ENERGY if focused else AMBIENT_LIGHT_ENERGY
-	var target_header: float = FOCUSED_HEADER_ENERGY if focused else AMBIENT_HEADER_ENERGY
-	var target_lamp: float = FOCUSED_LAMP_ENERGY if focused else AMBIENT_LAMP_ENERGY
-	if not is_inside_tree() or DisplayServer.get_name() == "headless":
-		if _light_left != null:
-			_light_left.light_energy = target_light
-		if _light_right != null:
-			_light_right.light_energy = target_light
-		if _header_accent_mat != null:
-			_header_accent_mat.emission_energy_multiplier = target_header
-		if _lamp_bulb_mat != null:
-			_lamp_bulb_mat.emission_energy_multiplier = target_lamp
-		return
-
-	_light_tween = create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT if focused else Tween.EASE_IN)
-	var dur: float = 0.34 if focused else 0.24
-	if _light_left != null:
-		_light_tween.parallel().tween_property(_light_left, "light_energy", target_light, dur)
-	if _light_right != null:
-		_light_tween.parallel().tween_property(_light_right, "light_energy", target_light, dur)
-	if _header_accent_mat != null:
-		_light_tween.parallel().tween_property(_header_accent_mat, "emission_energy_multiplier", target_header, dur)
-	if _lamp_bulb_mat != null:
-		_light_tween.parallel().tween_property(_lamp_bulb_mat, "emission_energy_multiplier", target_lamp, dur)
-
-
 func _on_station_changed(station_name: String) -> void:
 	if station_name != "license_rack" and _is_open:
 		close_rack(false)
-	if station_name != "cashout" and _rack_hovered:
-		_rack_hovered = false
-		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 	_sync_interaction_states()
 
 
@@ -293,10 +246,7 @@ func _on_game_mode_unlocked(_mode_id: String) -> void:
 
 
 func _on_game_reset() -> void:
-	if _light_tween != null and _light_tween.is_valid():
-		_light_tween.kill()
 	_is_open = false
-	_rack_hovered = false
 	_clear_plaque_hover()
 	for slot: Dictionary in _plaques:
 		var tw: Tween = slot.get("anim_tween") as Tween
@@ -322,15 +272,7 @@ func _on_game_reset() -> void:
 
 
 func _sync_interaction_states() -> void:
-	var at_cashout: bool = GameState.current_station == "cashout"
 	var at_rack: bool = GameState.current_station == "license_rack" and _is_open
-
-	if _entry_click_area != null:
-		_entry_click_area.input_ray_pickable = at_cashout and not _is_open
-	if _entry_hint_label != null:
-		_entry_hint_label.visible = at_cashout and not _is_open
-		if not _rack_hovered:
-			_entry_hint_label.modulate = Color(0.95, 0.78, 0.42, 0.88)
 
 	for slot: Dictionary in _plaques:
 		var area: Area3D = slot.get("area") as Area3D
@@ -348,40 +290,6 @@ func _clear_plaque_hover() -> void:
 	if prev_idx >= 0 and prev_idx < _plaques.size():
 		_refresh_plaque(prev_idx)
 	EventBus.license_rack_item_hovered.emit("")
-
-
-func _on_entry_mouse_entered() -> void:
-	if GameState.current_station != "cashout" or _is_open:
-		return
-	_rack_hovered = true
-	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND)
-	if _entry_hint_label != null:
-		_entry_hint_label.modulate = COLOR_AMBER
-
-
-func _on_entry_mouse_exited() -> void:
-	if not _rack_hovered:
-		return
-	_rack_hovered = false
-	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
-	if _entry_hint_label != null:
-		_entry_hint_label.modulate = Color(0.95, 0.78, 0.42, 0.88)
-
-
-func _on_entry_input_event(
-	_camera: Node,
-	event: InputEvent,
-	_position: Vector3,
-	_normal: Vector3,
-	_shape_idx: int
-) -> void:
-	if GameState.current_station != "cashout" or _is_open:
-		return
-	var mouse: InputEventMouseButton = event as InputEventMouseButton
-	if mouse == null or not mouse.pressed or mouse.button_index != MOUSE_BUTTON_LEFT:
-		return
-	get_viewport().set_input_as_handled()
-	open_rack()
 
 
 func _on_plaque_mouse_entered(index: int) -> void:
@@ -413,23 +321,6 @@ func _on_plaque_mouse_exited(index: int) -> void:
 		_refresh_plaque(index)
 	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 	EventBus.license_rack_item_hovered.emit("")
-
-
-func _on_plaque_input_event(
-	_camera: Node,
-	event: InputEvent,
-	_position: Vector3,
-	_normal: Vector3,
-	_shape_idx: int,
-	index: int
-) -> void:
-	if not _is_open or GameState.current_station != "license_rack":
-		return
-	var mouse: InputEventMouseButton = event as InputEventMouseButton
-	if mouse == null or not mouse.pressed or mouse.button_index != MOUSE_BUTTON_LEFT:
-		return
-	get_viewport().set_input_as_handled()
-	interact_plaque(index)
 
 
 ## 单击执照牌核心闭环：已解锁切台 / 已激活轻弹提示 / 未解锁验资购照。
@@ -1027,7 +918,6 @@ func _build_single_plaque(index: int, cfg: GameModeConfig, slot_x: float, scale_
 
 	area.mouse_entered.connect(_on_plaque_mouse_entered.bind(index))
 	area.mouse_exited.connect(_on_plaque_mouse_exited.bind(index))
-	area.input_event.connect(_on_plaque_input_event.bind(index))
 
 	return {
 		"index": index,
@@ -1048,32 +938,6 @@ func _build_single_plaque(index: int, cfg: GameModeConfig, slot_x: float, scale_
 		"area": area,
 		"anim_tween": null,
 	}
-
-
-func _build_entry_interaction() -> void:
-	_entry_click_area = Area3D.new()
-	_entry_click_area.name = "RackEntryClickArea"
-	_entry_click_area.position = Vector3(0.0, 0.225, 0.025)
-	_entry_click_area.collision_layer = 1
-	_entry_click_area.collision_mask = 0
-	_entry_click_area.input_ray_pickable = false
-
-	var shape: BoxShape3D = BoxShape3D.new()
-	shape.size = Vector3(1.34, 0.48, 0.28)
-	var cs: CollisionShape3D = CollisionShape3D.new()
-	cs.shape = shape
-	_entry_click_area.add_child(cs)
-	add_child(_entry_click_area)
-
-	_entry_click_area.mouse_entered.connect(_on_entry_mouse_entered)
-	_entry_click_area.mouse_exited.connect(_on_entry_mouse_exited)
-	_entry_click_area.input_event.connect(_on_entry_input_event)
-
-	_entry_hint_label = _make_label3d("项目执照架 [点击 / L]", 0.030, COLOR_AMBER)
-	_entry_hint_label.name = "RackEntryHint"
-	_entry_hint_label.position = Vector3(0.0, 0.002, 0.214)
-	_entry_hint_label.visible = false
-	add_child(_entry_hint_label)
 
 
 func _init_resources() -> void:
@@ -1159,18 +1023,20 @@ func _bake_certificate_plate(index: int, cfg: GameModeConfig, target_mat: Standa
 	vp.add_child(plate)
 	add_child(vp)
 	_bake_vps.append(vp)
-	_finalize_cert_bake(vp, target_mat)
+	_finalize_cert_bake(vp, target_mat.get_instance_id())
 
 
-func _finalize_cert_bake(vp: SubViewport, target_mat: StandardMaterial3D) -> void:
+func _finalize_cert_bake(vp: SubViewport, material_id: int) -> void:
 	await RenderingServer.frame_post_draw
 	if not is_instance_valid(self) or not is_instance_valid(vp):
 		return
 	await RenderingServer.frame_post_draw
 	if not is_instance_valid(self) or not is_instance_valid(vp):
 		return
+	# Resolve after drawing so a pending bake cannot retain the material on teardown.
+	var target_mat: StandardMaterial3D = instance_from_id(material_id) as StandardMaterial3D
 	var vtex: ViewportTexture = vp.get_texture()
-	if vtex != null:
+	if vtex != null and target_mat != null:
 		var img: Image = vtex.get_image()
 		if img != null and not img.is_empty():
 			img.generate_mipmaps()

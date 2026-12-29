@@ -8,6 +8,7 @@ extends Node3D
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 const PityBowlScript = preload("res://scripts/table/pity_bowl.gd")
+const ColdStreakPolicyPropScript = preload("res://scripts/table/cold_streak_policy_prop.gd")
 const VaultShopScript = preload("res://scripts/table/vault_shop.gd")
 const LicenseRackScript = preload("res://scripts/table/license_rack.gd")
 const PullTabMachineModuleScript = preload("res://scripts/modules/pull_tab_machine_module.gd")
@@ -19,6 +20,29 @@ const MODE_SWITCH_DURATION: float = 0.45
 const NEON_LEFT_BASE_ENERGY: float = 1.30
 const NEON_RIGHT_BASE_ENERGY: float = 1.22
 const NEON_LIGHT_BASE_ENERGY: float = 2.00
+
+enum _PrewarmStage {
+	IDLE,
+	WAIT_BACKGROUND,
+	UPLOAD_TEXTURES,
+	INSTANTIATE_MACHINE,
+	BUILD_MACHINE,
+	BUILD_TABLE,
+	PREWARM_VAULT,
+	DONE,
+	CANCELLED,
+}
+
+const SLOT_ICON_PATHS: Array[String] = [
+	"res://assets/textures/slot_machine/cherry.png",
+	"res://assets/textures/slot_machine/lemon.png",
+	"res://assets/textures/slot_machine/bar_1.png",
+	"res://assets/textures/slot_machine/bell.png",
+	"res://assets/textures/slot_machine/bar_3.png",
+	"res://assets/textures/slot_machine/seven.png",
+	"res://assets/textures/slot_machine/wild_2x.png",
+	"res://assets/textures/slot_machine/diamond.png",
+]
 
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
@@ -49,16 +73,30 @@ var _cashout_lamp_time: float = 0.0
 var _cashout_flash_time: float = 0.0
 var _bake_vps: Array[SubViewport] = []
 
-## 房间左右霓虹氛围引用（支持随当前博彩项目平滑变色与切换闪烁）
+## 房间左右霓虹与全屋电源灯光引用（随当前博彩项目配色，换执照时执行关灯→开灯过渡）
 var _neon_left_mat: StandardMaterial3D
 var _neon_right_mat: StandardMaterial3D
 var _neon_left_halo_mat: StandardMaterial3D
 var _neon_right_halo_mat: StandardMaterial3D
 var _neon_left_light: OmniLight3D
 var _neon_right_light: OmniLight3D
+var _room_fill_light: OmniLight3D
+var _desk_spot_light: SpotLight3D
+var _desk_fill_light: OmniLight3D
+var _desk_bulb_mat: StandardMaterial3D
+var _cashout_light: OmniLight3D
+var _base_ambient_energy: float = 0.34
+var _room_power_level: float = 1.0
+var _power_light_baselines: Dictionary = {}
 var _neon_left_color: Color = Color("b243ff")
 var _neon_right_color: Color = Color("396fff")
 var _atmosphere_tween: Tween
+var _celebration_tween: Tween
+
+var _nav_hover_target: String = ""
+var _last_purchase_target: String = ""
+var _last_purchase_msec: int = 0
+var _last_hover_pick_msec: int = 0
 
 ## 三槽模块化容器与缓存（中槽 MachineBay + 左槽 TableBay）
 var _machine_static_base: Node3D
@@ -71,10 +109,16 @@ var _table_modules_by_mode: Dictionary = {}
 var _active_machine_module: StationModuleBase = null
 var _active_table_module: StationModuleBase = null
 
-## 模式切换过渡遮罩
-var _transition_layer: CanvasLayer
-var _transition_veil: ColorRect
 var _mode_switch_tween: Tween
+
+## 非阻塞分帧预热状态（零冷启动阻塞，空闲帧与关灯渐暗期渐进完成老虎机与商店展品准备）
+var _prewarm_stage: int = _PrewarmStage.IDLE
+var _prewarm_frame_delay: int = 2
+var _prewarm_tex_task_id: int = -1
+var _prewarm_tex_batch: Dictionary = {}
+var _prewarm_machine_path: String = ""
+var _prewarm_table_path: String = ""
+var _prewarm_vault_shop: Node = null
 
 
 func _ready() -> void:
@@ -106,12 +150,16 @@ func _ready() -> void:
 	_cashout_font = SystemFont.new()
 	_cashout_font.font_names = PackedStringArray(["Segoe UI", "Arial", "DejaVu Sans"])
 	_cashout_font.font_weight = 800
+	_table.position.x -= 0.20
+	$TableMarker.position += Vector3(-0.10, 0.18, 0.11)
+	_tray.position.x += 0.22
+	$VaultShopMarker.position.x += 0.22
+	$CashoutMarker.position += Vector3(0.11, 0.02, 0.24)
 	_build_room()
 	_build_machine_bay()
 	_build_table()
 	_build_table_bay()
 	_build_cashout()
-	_build_mode_transition_overlay()
 	for root: Node3D in [_room, _machine_static_base, _table, _tray]:
 		if root != null:
 			_batch_repeats(root)
@@ -120,18 +168,34 @@ func _ready() -> void:
 		_batch_repeats(pull_tab_machine.cabinet_shell)
 
 	GameState.set_mode_switch_guard(_can_switch_active_modules)
+	var world_env: WorldEnvironment = get_node_or_null("WorldEnvironment") as WorldEnvironment
+	if world_env != null and world_env.environment != null:
+		_base_ambient_energy = world_env.environment.ambient_light_energy
 	EventBus.payout_voucher_added.connect(_on_cashout_voucher_added)
 	EventBus.payout_vouchers_cashed.connect(_on_cashout_tickets_cashed)
 	EventBus.game_mode_switch_requested.connect(_on_game_mode_switch_requested)
+	EventBus.room_celebration_requested.connect(_on_room_celebration_requested)
+	EventBus.station_changed.connect(_on_main_station_changed)
 	EventBus.game_reset.connect(_on_cashout_game_reset)
 
 	var init_cfg: GameModeConfig = GameModeRegistry.get_mode(GameState.active_game_mode)
 	if init_cfg != null:
 		apply_room_atmosphere(init_cfg.neon_left_color, init_cfg.neon_right_color, 0.0)
 	_sync_cashout_lamp_state()
+	_start_slot_prewarm()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		_stop_slot_prewarm()
+		Geometry.prepare_for_deletion(self)
 
 
 func _exit_tree() -> void:
+	_stop_slot_prewarm()
+	_clear_nav_hover()
+	_set_power(1.0)
+	_power_light_baselines.clear()
 	GameState.set_mode_switch_guard(Callable())
 
 
@@ -145,6 +209,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
+	if _prewarm_stage != _PrewarmStage.IDLE and _prewarm_stage != _PrewarmStage.DONE and _prewarm_stage != _PrewarmStage.CANCELLED:
+		_step_slot_prewarm()
 	if _paying_lamp_mat == null or _ready_lamp_mat == null:
 		return
 	if _cashout_flash_time > 0.0:
@@ -181,17 +247,23 @@ func _on_cashout_tickets_cashed(_total_amount: int, _ticket_count: int) -> void:
 
 func _on_cashout_game_reset() -> void:
 	_cashout_flash_time = 0.0
+	_clear_nav_hover()
 	if _mode_switch_tween != null and _mode_switch_tween.is_valid():
 		_mode_switch_tween.kill()
-	if _transition_veil != null:
-		_transition_veil.color.a = 0.0
-		_transition_veil.visible = false
+	if _celebration_tween != null and _celebration_tween.is_valid():
+		_celebration_tween.kill()
+	_set_power(1.0)
+	_power_light_baselines.clear()
 	GameState.is_mode_switching = false
 	_mount_mode_modules(GameModeRegistry.MODE_PULL_TAB)
 	var default_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_PULL_TAB)
 	if default_cfg != null:
 		apply_room_atmosphere(default_cfg.neon_left_color, default_cfg.neon_right_color, 0.0)
 	_sync_cashout_lamp_state()
+
+
+func _on_main_station_changed(_station_name: String) -> void:
+	_clear_nav_hover()
 
 
 func _sync_cashout_lamp_state() -> void:
@@ -258,6 +330,68 @@ func apply_room_atmosphere(left_color: Color, right_color: Color, duration: floa
 		_atmosphere_tween.parallel().tween_property(_neon_right_light, "light_color", right_color, duration)
 
 
+## 响应老虎机/中奖/听牌事件，短暂提亮房间左右顶霓虹与光源呼应庆祝并平滑回落常亮。
+func _on_room_celebration_requested(tier: String) -> void:
+	if DisplayServer.get_name() == "headless" or not is_inside_tree() or GameState.is_mode_switching:
+		return
+	if _celebration_tween != null and _celebration_tween.is_valid():
+		_celebration_tween.kill()
+
+	var peak_tube_l: float = NEON_LEFT_BASE_ENERGY + 0.55
+	var peak_tube_r: float = NEON_RIGHT_BASE_ENERGY + 0.55
+	var peak_light: float = NEON_LIGHT_BASE_ENERGY + 0.75
+	var double_flash: bool = false
+	match tier:
+		"jackpot":
+			peak_tube_l = NEON_LEFT_BASE_ENERGY + 1.45
+			peak_tube_r = NEON_RIGHT_BASE_ENERGY + 1.45
+			peak_light = NEON_LIGHT_BASE_ENERGY + 1.65
+			double_flash = true
+		"big_win":
+			peak_tube_l = NEON_LEFT_BASE_ENERGY + 1.05
+			peak_tube_r = NEON_RIGHT_BASE_ENERGY + 1.05
+			peak_light = NEON_LIGHT_BASE_ENERGY + 1.25
+			double_flash = true
+		"near_miss":
+			peak_tube_l = NEON_LEFT_BASE_ENERGY + 0.45
+			peak_tube_r = NEON_RIGHT_BASE_ENERGY + 0.65
+			peak_light = NEON_LIGHT_BASE_ENERGY + 0.60
+		_:
+			pass
+
+	_celebration_tween = create_tween()
+	if _neon_left_mat != null:
+		_celebration_tween.parallel().tween_property(_neon_left_mat, "emission_energy_multiplier", peak_tube_l, 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	if _neon_right_mat != null:
+		_celebration_tween.parallel().tween_property(_neon_right_mat, "emission_energy_multiplier", peak_tube_r, 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	if _neon_left_light != null:
+		_celebration_tween.parallel().tween_property(_neon_left_light, "light_energy", peak_light, 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	if _neon_right_light != null:
+		_celebration_tween.parallel().tween_property(_neon_right_light, "light_energy", peak_light, 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+	if double_flash:
+		_celebration_tween.chain()
+		if _neon_left_light != null:
+			_celebration_tween.parallel().tween_property(_neon_left_light, "light_energy", NEON_LIGHT_BASE_ENERGY + 0.35, 0.14)
+		if _neon_right_light != null:
+			_celebration_tween.parallel().tween_property(_neon_right_light, "light_energy", NEON_LIGHT_BASE_ENERGY + 0.35, 0.14)
+		_celebration_tween.chain()
+		if _neon_left_light != null:
+			_celebration_tween.parallel().tween_property(_neon_left_light, "light_energy", peak_light * 0.92, 0.09)
+		if _neon_right_light != null:
+			_celebration_tween.parallel().tween_property(_neon_right_light, "light_energy", peak_light * 0.92, 0.09)
+
+	_celebration_tween.chain()
+	if _neon_left_mat != null:
+		_celebration_tween.parallel().tween_property(_neon_left_mat, "emission_energy_multiplier", NEON_LEFT_BASE_ENERGY, 0.45).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	if _neon_right_mat != null:
+		_celebration_tween.parallel().tween_property(_neon_right_mat, "emission_energy_multiplier", NEON_RIGHT_BASE_ENERGY, 0.45).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	if _neon_left_light != null:
+		_celebration_tween.parallel().tween_property(_neon_left_light, "light_energy", NEON_LIGHT_BASE_ENERGY, 0.45).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	if _neon_right_light != null:
+		_celebration_tween.parallel().tween_property(_neon_right_light, "light_energy", NEON_LIGHT_BASE_ENERGY, 0.45).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+
 func get_active_machine_module() -> StationModuleBase:
 	return _active_machine_module
 
@@ -303,30 +437,50 @@ func switch_game_mode_immediate(mode_id: String) -> bool:
 func dispose_mode_modules(mode_id: String) -> void:
 	if mode_id == GameModeRegistry.MODE_PULL_TAB or mode_id == GameState.active_game_mode:
 		return
-	var is_headless: bool = DisplayServer.get_name() == "headless"
+	if mode_id == GameModeRegistry.MODE_SLOT_MACHINE:
+		_stop_slot_prewarm()
 	if _machine_modules_by_mode.has(mode_id):
 		var m_mod: StationModuleBase = _machine_modules_by_mode[mode_id] as StationModuleBase
 		_machine_modules_by_mode.erase(mode_id)
 		if is_instance_valid(m_mod):
 			m_mod.deactivate_mode()
-			if is_headless:
-				_detach_headless_geometry_bases(m_mod)
+			Geometry.prepare_for_deletion(m_mod)
 			m_mod.queue_free()
 	if _table_modules_by_mode.has(mode_id):
 		var t_mod: StationModuleBase = _table_modules_by_mode[mode_id] as StationModuleBase
 		_table_modules_by_mode.erase(mode_id)
 		if is_instance_valid(t_mod):
 			t_mod.deactivate_mode()
-			if is_headless:
-				_detach_headless_geometry_bases(t_mod)
+			Geometry.prepare_for_deletion(t_mod)
 			t_mod.queue_free()
 
 
-func _detach_headless_geometry_bases(node: Node) -> void:
-	if node is GeometryInstance3D:
-		(node as VisualInstance3D).set_base(RID())
-	for child: Node in node.get_children():
-		_detach_headless_geometry_bases(child)
+func get_room_power_snapshot() -> Dictionary:
+	var env: Environment = $WorldEnvironment.environment if has_node("WorldEnvironment") else null
+	return {
+		"power_level": _room_power_level,
+		"is_mode_switching": GameState.is_mode_switching,
+		"room_fill_energy": _room_fill_light.light_energy if _room_fill_light != null else 0.0,
+		"neon_left_energy": _neon_left_light.light_energy if _neon_left_light != null else 0.0,
+		"neon_right_energy": _neon_right_light.light_energy if _neon_right_light != null else 0.0,
+		"desk_spot_energy": _desk_spot_light.light_energy if _desk_spot_light != null else 0.0,
+		"cashout_light_energy": _cashout_light.light_energy if _cashout_light != null else 0.0,
+		"ambient_energy": env.ambient_light_energy if env != null else 0.0,
+		"adjustment_enabled": env.adjustment_enabled if env != null else false,
+	}
+
+
+func _capture_room_light_baselines() -> void:
+	_power_light_baselines.clear()
+	for node: Node in find_children("*", "Light3D", true, false):
+		var lamp: Light3D = node as Light3D
+		if lamp == null or lamp == _neon_left_light or lamp == _neon_right_light:
+			continue
+		if _active_machine_container != null and _active_machine_container.is_ancestor_of(lamp):
+			continue
+		if _active_table_container != null and _active_table_container.is_ancestor_of(lamp):
+			continue
+		_power_light_baselines[lamp] = lamp.light_energy
 
 
 func _on_game_mode_switch_requested(mode_id: String) -> void:
@@ -338,60 +492,101 @@ func _on_game_mode_switch_requested(mode_id: String) -> void:
 		return
 
 	if DisplayServer.get_name() == "headless":
-		EventBus.sfx_requested.emit("mode_switch", 1.0)
+		EventBus.sfx_requested.emit("power_off", 1.0)
 		switch_game_mode_immediate(mode_id)
+		EventBus.sfx_requested.emit("power_on", 1.0)
 		return
 
 	if _mode_switch_tween != null and _mode_switch_tween.is_valid():
 		_mode_switch_tween.kill()
+		_set_power(1.0)
+	if _celebration_tween != null and _celebration_tween.is_valid():
+		_celebration_tween.kill()
+	if _atmosphere_tween != null and _atmosphere_tween.is_valid():
+		_atmosphere_tween.kill()
 
+	_clear_nav_hover()
+	_capture_room_light_baselines()
 	GameState.is_mode_switching = true
-	EventBus.sfx_requested.emit("mode_switch", randf_range(0.98, 1.03))
-
-	var half_in: float = 0.20
-	var half_out: float = MODE_SWITCH_DURATION - half_in
-	if _transition_veil != null:
-		_transition_veil.visible = true
-		_transition_veil.color = Color(0.03, 0.015, 0.055, 0.0)
+	EventBus.sfx_requested.emit("power_off", randf_range(0.97, 1.03))
 
 	_mode_switch_tween = create_tween()
-	# 前半段 0.20s：轻微暗转 + 霓虹短暂断电闪烁
-	if _transition_veil != null:
-		_mode_switch_tween.tween_property(_transition_veil, "color:a", 0.56, half_in).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	if _neon_left_mat != null:
-		_mode_switch_tween.parallel().tween_property(_neon_left_mat, "emission_energy_multiplier", 0.28, half_in * 0.55)
-	if _neon_right_mat != null:
-		_mode_switch_tween.parallel().tween_property(_neon_right_mat, "emission_energy_multiplier", 0.24, half_in * 0.55)
-	if _neon_left_light != null:
-		_mode_switch_tween.parallel().tween_property(_neon_left_light, "light_energy", 0.55, half_in * 0.55)
-	if _neon_right_light != null:
-		_mode_switch_tween.parallel().tween_property(_neon_right_light, "light_energy", 0.55, half_in * 0.55)
-
-	# 中点热切换中槽与左槽模块 + 同步新项目氛围色
+	# 阶段 1：关灯（0.26s 平滑切断全屋照明与霓虹）
+	_mode_switch_tween.tween_method(_set_power, 1.0, 0.0, 0.26).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	# 阶段 2：熄灯暗态下静默切换机台与桌面模块（保持暗态停顿 0.11s）
 	_mode_switch_tween.tween_callback(func() -> void:
 		_mount_mode_modules(mode_id)
 		GameState.commit_active_game_mode(mode_id)
-		apply_room_atmosphere(cfg.neon_left_color, cfg.neon_right_color, half_out)
-	)
-
-	# 后半段 0.25s：暗转散去 + 霓虹过充点亮并回落至常亮
-	if _transition_veil != null:
-		_mode_switch_tween.tween_property(_transition_veil, "color:a", 0.0, half_out).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	if _neon_left_mat != null:
-		_mode_switch_tween.parallel().tween_property(_neon_left_mat, "emission_energy_multiplier", NEON_LEFT_BASE_ENERGY, half_out)
-	if _neon_right_mat != null:
-		_mode_switch_tween.parallel().tween_property(_neon_right_mat, "emission_energy_multiplier", NEON_RIGHT_BASE_ENERGY, half_out)
-	if _neon_left_light != null:
-		_mode_switch_tween.parallel().tween_property(_neon_left_light, "light_energy", NEON_LIGHT_BASE_ENERGY, half_out)
-	if _neon_right_light != null:
-		_mode_switch_tween.parallel().tween_property(_neon_right_light, "light_energy", NEON_LIGHT_BASE_ENERGY, half_out)
-
-	_mode_switch_tween.tween_callback(func() -> void:
-		if is_instance_valid(_transition_veil):
-			_transition_veil.visible = false
-		GameState.is_mode_switching = false
+		apply_room_atmosphere(cfg.neon_left_color, cfg.neon_right_color, 0.0)
+		_set_power(0.0)
 		EventBus.toast_requested.emit("已切换至「%s」（%s）" % [cfg.display_name, cfg.stake_tier_label], "normal")
 	)
+	_mode_switch_tween.tween_interval(0.11)
+	# 阶段 3：开灯（合闸音效 + 真实霓虹/灯管启辉微闪后 0.32s 恢复满亮）
+	_mode_switch_tween.tween_callback(func() -> void:
+		EventBus.sfx_requested.emit("power_on", randf_range(0.98, 1.03))
+	)
+	_mode_switch_tween.tween_method(_set_power, 0.0, 0.42, 0.06).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_mode_switch_tween.tween_method(_set_power, 0.42, 0.22, 0.04).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_mode_switch_tween.tween_method(_set_power, 0.22, 1.0, 0.22).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	# 阶段 4：精确复位全部原始灯光基准并解锁输入
+	_mode_switch_tween.tween_callback(func() -> void:
+		_set_power(1.0)
+		_power_light_baselines.clear()
+		GameState.is_mode_switching = false
+	)
+
+
+func _set_power(level: float) -> void:
+	var p: float = clampf(level, 0.0, 1.0)
+	_room_power_level = p
+	var world_env: WorldEnvironment = get_node_or_null("WorldEnvironment") as WorldEnvironment
+	if world_env != null and world_env.environment != null:
+		var env: Environment = world_env.environment
+		env.ambient_light_energy = lerpf(0.01, _base_ambient_energy, p)
+		env.adjustment_enabled = p < 0.999
+		env.adjustment_brightness = lerpf(0.035, 1.0, pow(p, 0.72)) if p < 0.999 else 1.0
+
+	if _neon_left_light != null:
+		_neon_left_light.light_energy = NEON_LIGHT_BASE_ENERGY * p
+	if _neon_right_light != null:
+		_neon_right_light.light_energy = NEON_LIGHT_BASE_ENERGY * p
+	if _neon_left_mat != null:
+		_neon_left_mat.emission_energy_multiplier = NEON_LEFT_BASE_ENERGY * p
+	if _neon_right_mat != null:
+		_neon_right_mat.emission_energy_multiplier = NEON_RIGHT_BASE_ENERGY * p
+	if _neon_left_halo_mat != null:
+		_neon_left_halo_mat.albedo_color.a = p
+	if _neon_right_halo_mat != null:
+		_neon_right_halo_mat.albedo_color.a = p
+	if _desk_bulb_mat != null:
+		_desk_bulb_mat.emission_energy_multiplier = 1.18 * p
+
+	for lamp_key: Variant in _power_light_baselines.keys():
+		var lamp: Light3D = lamp_key as Light3D
+		if is_instance_valid(lamp):
+			lamp.light_energy = float(_power_light_baselines[lamp_key]) * p
+	if _power_light_baselines.is_empty():
+		if _room_fill_light != null:
+			_room_fill_light.light_energy = 1.25 * p
+		if _desk_spot_light != null:
+			_desk_spot_light.light_energy = 1.7 * p
+		if _desk_fill_light != null:
+			_desk_fill_light.light_energy = 0.55 * p
+		if _cashout_light != null:
+			_cashout_light.light_energy = 0.72 * p
+
+
+# Floor datum and front plane measured on the original pull-tab cabinet.
+const BAY_SIZE: Vector3 = Vector3(1.486156, 2.0, 0.962)
+const BAY_BACK: float = -0.36
+
+func _fit_cabinet(module: Node3D) -> void:
+	var native: AABB = AABB(Vector3(0, 0, BAY_BACK), BAY_SIZE)
+	if module.has_method("cabinet_bounds"):
+		native = module.call("cabinet_bounds")
+	module.scale = BAY_SIZE / native.size
+	module.position = Vector3(0, -native.position.y * module.scale.y, BAY_BACK - native.position.z * module.scale.z)
 
 
 func _mount_mode_modules(mode_id: String) -> void:
@@ -414,15 +609,164 @@ func _mount_mode_modules(mode_id: String) -> void:
 		_active_table_module.activate_mode()
 
 
+func _start_slot_prewarm() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var slot_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_SLOT_MACHINE)
+	if slot_cfg == null:
+		return
+	_prewarm_machine_path = slot_cfg.machine_scene_path
+	_prewarm_table_path = slot_cfg.table_module_script_path
+	_prewarm_vault_shop = _tray.get_node_or_null("VaultShop") if _tray != null else null
+
+	if not _prewarm_machine_path.is_empty() and ResourceLoader.exists(_prewarm_machine_path):
+		ResourceLoader.load_threaded_request(_prewarm_machine_path)
+	if not _prewarm_table_path.is_empty() and ResourceLoader.exists(_prewarm_table_path):
+		ResourceLoader.load_threaded_request(_prewarm_table_path)
+	for icon_path: String in SLOT_ICON_PATHS:
+		if ResourceLoader.exists(icon_path):
+			ResourceLoader.load_threaded_request(icon_path)
+
+	var specs: Dictionary = Surfaces.get_missing_slot_texture_specs()
+	if not (specs.get("maps", []) as Array).is_empty() or not (specs.get("overlays", []) as Array).is_empty():
+		_prewarm_tex_batch = {}
+		_prewarm_tex_task_id = WorkerThreadPool.add_task(func() -> void:
+			_prewarm_tex_batch = Surfaces.precompute_slot_images_cpu(specs)
+		)
+
+	_prewarm_frame_delay = 1
+	_prewarm_stage = _PrewarmStage.WAIT_BACKGROUND
+
+
+func _stop_slot_prewarm() -> void:
+	_prewarm_stage = _PrewarmStage.CANCELLED
+	if _prewarm_tex_task_id >= 0:
+		WorkerThreadPool.wait_for_task_completion(_prewarm_tex_task_id)
+		_prewarm_tex_task_id = -1
+	_prewarm_tex_batch.clear()
+
+
+func _finish_prewarm_textures_sync() -> void:
+	if _prewarm_tex_task_id >= 0:
+		WorkerThreadPool.wait_for_task_completion(_prewarm_tex_task_id)
+		_prewarm_tex_task_id = -1
+	if not _prewarm_tex_batch.is_empty():
+		Surfaces.upload_precomputed_images(_prewarm_tex_batch, -1)
+		_prewarm_tex_batch.clear()
+
+
+func _load_resource_prefer_threaded(path: String) -> Resource:
+	if path.is_empty() or not ResourceLoader.exists(path):
+		return null
+	var st: ResourceLoader.ThreadLoadStatus = ResourceLoader.load_threaded_get_status(path)
+	if st == ResourceLoader.THREAD_LOAD_LOADED:
+		return ResourceLoader.load_threaded_get(path)
+	return ResourceLoader.load(path)
+
+
+func _step_slot_prewarm() -> void:
+	if _prewarm_frame_delay > 0 and not GameState.is_mode_switching:
+		_prewarm_frame_delay -= 1
+		return
+	var slot_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_SLOT_MACHINE)
+	if slot_cfg == null:
+		_prewarm_stage = _PrewarmStage.DONE
+		return
+
+	match _prewarm_stage:
+		_PrewarmStage.WAIT_BACKGROUND:
+			if _prewarm_tex_task_id >= 0:
+				if not WorkerThreadPool.is_task_completed(_prewarm_tex_task_id):
+					return
+				WorkerThreadPool.wait_for_task_completion(_prewarm_tex_task_id)
+				_prewarm_tex_task_id = -1
+			_prewarm_stage = _PrewarmStage.UPLOAD_TEXTURES
+			if not _prewarm_tex_batch.is_empty():
+				var limit: int = -1 if GameState.is_mode_switching else 4
+				if Surfaces.upload_precomputed_images(_prewarm_tex_batch, limit):
+					_prewarm_tex_batch.clear()
+					_prewarm_stage = _PrewarmStage.INSTANTIATE_MACHINE
+			else:
+				_prewarm_stage = _PrewarmStage.INSTANTIATE_MACHINE
+		_PrewarmStage.UPLOAD_TEXTURES:
+			var limit: int = -1 if GameState.is_mode_switching else 4
+			if Surfaces.upload_precomputed_images(_prewarm_tex_batch, limit):
+				_prewarm_tex_batch.clear()
+				_prewarm_stage = _PrewarmStage.INSTANTIATE_MACHINE
+		_PrewarmStage.INSTANTIATE_MACHINE:
+			if _machine_modules_by_mode.has(slot_cfg.mode_id):
+				_prewarm_stage = _PrewarmStage.BUILD_MACHINE
+				return
+			if not _prewarm_machine_path.is_empty():
+				var st_m: ResourceLoader.ThreadLoadStatus = ResourceLoader.load_threaded_get_status(_prewarm_machine_path)
+				if st_m == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+					return
+			var packed: PackedScene = _load_resource_prefer_threaded(_prewarm_machine_path) as PackedScene
+			var module: StationModuleBase = null
+			if packed != null:
+				var inst: Node = packed.instantiate()
+				if inst is StationModuleBase:
+					module = inst as StationModuleBase
+				elif inst is Node3D:
+					module = StationModuleBase.new()
+					module.add_child(inst)
+			if module == null:
+				module = PlaceholderMachineModuleScript.new()
+			if module.get("defer_staged_build") != null:
+				module.set("defer_staged_build", true)
+			module.name = "MachineModule_%s" % slot_cfg.mode_id
+			module.configure_mode(slot_cfg)
+			module.visible = false
+			_fit_cabinet(module)
+			_active_machine_container.add_child(module)
+			_machine_modules_by_mode[slot_cfg.mode_id] = module
+			_prewarm_stage = _PrewarmStage.BUILD_MACHINE
+		_PrewarmStage.BUILD_MACHINE:
+			var cached_m: StationModuleBase = _machine_modules_by_mode.get(slot_cfg.mode_id) as StationModuleBase
+			if not is_instance_valid(cached_m):
+				_prewarm_stage = _PrewarmStage.BUILD_TABLE
+				return
+			if cached_m.has_method("advance_build_step"):
+				if bool(cached_m.call("advance_build_step")):
+					_prewarm_stage = _PrewarmStage.BUILD_TABLE
+			else:
+				_prewarm_stage = _PrewarmStage.BUILD_TABLE
+		_PrewarmStage.BUILD_TABLE:
+			if not _table_modules_by_mode.has(slot_cfg.mode_id):
+				if not _prewarm_table_path.is_empty():
+					var st_t: ResourceLoader.ThreadLoadStatus = ResourceLoader.load_threaded_get_status(_prewarm_table_path)
+					if st_t == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+						return
+				var tbl: StationModuleBase = _get_or_create_table_module(slot_cfg)
+				if is_instance_valid(tbl) and not tbl.is_mode_active:
+					tbl.suspend_interaction()
+			_prewarm_stage = _PrewarmStage.PREWARM_VAULT
+		_PrewarmStage.PREWARM_VAULT:
+			if GameState.is_mode_switching:
+				return
+			var slot_mod: StationModuleBase = _machine_modules_by_mode.get(slot_cfg.mode_id) as StationModuleBase
+			if is_instance_valid(slot_mod) and slot_mod.has_method("is_bake_busy") and bool(slot_mod.call("is_bake_busy")):
+				return
+			if is_instance_valid(_prewarm_vault_shop) and _prewarm_vault_shop.has_method("prewarm_next_display"):
+				if bool(_prewarm_vault_shop.call("prewarm_next_display")):
+					_prewarm_stage = _PrewarmStage.DONE
+			else:
+				_prewarm_stage = _PrewarmStage.DONE
+
+
 func _get_or_create_machine_module(cfg: GameModeConfig) -> StationModuleBase:
+	if cfg.mode_id == GameModeRegistry.MODE_SLOT_MACHINE:
+		_finish_prewarm_textures_sync()
 	if _machine_modules_by_mode.has(cfg.mode_id):
 		var cached: StationModuleBase = _machine_modules_by_mode[cfg.mode_id] as StationModuleBase
 		if is_instance_valid(cached):
+			if cached.has_method("finish_build_now"):
+				cached.call("finish_build_now")
 			return cached
 
 	var module: StationModuleBase = null
 	if not cfg.machine_scene_path.is_empty() and ResourceLoader.exists(cfg.machine_scene_path):
-		var packed: PackedScene = ResourceLoader.load(cfg.machine_scene_path) as PackedScene
+		var packed: PackedScene = _load_resource_prefer_threaded(cfg.machine_scene_path) as PackedScene
 		if packed != null:
 			var inst: Node = packed.instantiate()
 			if inst is StationModuleBase:
@@ -436,12 +780,15 @@ func _get_or_create_machine_module(cfg: GameModeConfig) -> StationModuleBase:
 	module.name = "MachineModule_%s" % cfg.mode_id
 	module.configure_mode(cfg)
 	module.visible = false
+	_fit_cabinet(module)
 	_active_machine_container.add_child(module)
 	_machine_modules_by_mode[cfg.mode_id] = module
 	return module
 
 
 func _get_or_create_table_module(cfg: GameModeConfig) -> StationModuleBase:
+	if cfg.mode_id == GameModeRegistry.MODE_SLOT_MACHINE:
+		_finish_prewarm_textures_sync()
 	if _table_modules_by_mode.has(cfg.mode_id):
 		var cached: StationModuleBase = _table_modules_by_mode[cfg.mode_id] as StationModuleBase
 		if is_instance_valid(cached):
@@ -449,7 +796,7 @@ func _get_or_create_table_module(cfg: GameModeConfig) -> StationModuleBase:
 
 	var module: StationModuleBase = null
 	if not cfg.table_module_script_path.is_empty() and ResourceLoader.exists(cfg.table_module_script_path):
-		var script_res: GDScript = ResourceLoader.load(cfg.table_module_script_path) as GDScript
+		var script_res: GDScript = _load_resource_prefer_threaded(cfg.table_module_script_path) as GDScript
 		if script_res != null:
 			var inst: Variant = script_res.new()
 			if inst is StationModuleBase:
@@ -542,7 +889,7 @@ func _neon() -> void:
 		else:
 			_neon_right_halo_mat = halo_mat
 			_neon_right_light = neon_light
-	_light(_room, Vector3(0.1, 1.9, 1.8), Color("b9c9ff"), 1.25, 3.6)
+	_room_fill_light = _create_light(_room, Vector3(0.1, 1.9, 1.8), Color("b9c9ff"), 1.25, 3.6)
 
 
 func _shelf(side: int, bottles: Array[StandardMaterial3D]) -> void:
@@ -640,6 +987,7 @@ func _build_machine_bay() -> void:
 	pull_tab_mod.name = "PullTabMachineModule"
 	var pull_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_PULL_TAB)
 	pull_tab_mod.configure_mode(pull_cfg)
+	_fit_cabinet(pull_tab_mod)
 	_active_machine_container.add_child(pull_tab_mod)
 
 	var cabinet_shell: Node3D = _mount(pull_tab_mod, "CabinetShell", Vector3.ZERO)
@@ -849,6 +1197,14 @@ func _build_table() -> void:
 	pity_bowl.set_base_materials(_steel, _brass)
 	_table.add_child(pity_bowl)
 
+	# 常驻 3D 连输加奖保险单（位于回收碗前方胡桃木桌沿，不遮挡绿绒与回收碗，双模式均清晰可见）
+	var policy_prop: ColdStreakPolicyPropScript = ColdStreakPolicyPropScript.new()
+	policy_prop.name = "ColdStreakPolicyProp"
+	policy_prop.position = ColdStreakPolicyPropScript.DEFAULT_TABLE_POS
+	policy_prop.rotation.y = ColdStreakPolicyPropScript.DEFAULT_TABLE_ROT_Y
+	policy_prop.scale = Vector3.ONE * ColdStreakPolicyPropScript.DEFAULT_TABLE_SCALE
+	_table.add_child(policy_prop)
+
 
 func _build_table_bay() -> void:
 	# 左槽动态桌面玩法模块容器：胡桃木桌体、台灯与 PityBowl 常驻不动，具体玩法控制器挂载在 TableBay 内支持热切换。
@@ -922,9 +1278,10 @@ func _desk_lamp() -> void:
 		var pos: Vector3 = Vector3(sin(angle) * 0.048, 0.144, cos(angle) * 0.048)
 		_box(shade, pos, Vector3(0.015, 0.025, 0.006), _steel).rotation.y = angle
 	_rod(shade, Vector3(0, 0.052, 0), Vector3(0, 0.123, 0), 0.029, _brass)
+	_desk_bulb_mat = _lit("ffd18a", 1.18)
 	_turn(shade, Vector3.ZERO, [Vector2(0, -0.035), Vector2(0.026, -0.029),
 		Vector2(0.04, -0.012), Vector2(0.043, 0.008), Vector2(0.037, 0.028),
-		Vector2(0.021, 0.048), Vector2(0.021, 0.058), Vector2(0, 0.058)], _lit("ffd18a", 1.18))
+		Vector2(0.021, 0.048), Vector2(0.021, 0.058), Vector2(0, 0.058)], _desk_bulb_mat)
 	var lamp: SpotLight3D = SpotLight3D.new()
 	_table.add_child(lamp)
 	lamp.position = Vector3(-0.3, 0.45, -0.319)
@@ -935,7 +1292,8 @@ func _desk_lamp() -> void:
 	lamp.spot_angle = 57.0
 	lamp.spot_angle_attenuation = 0.85
 	lamp.shadow_enabled = true
-	_light(_table, Vector3(-0.3, 0.45, -0.31), Color("ffac5c"), 0.55, 0.83)
+	_desk_spot_light = lamp
+	_desk_fill_light = _create_light(_table, Vector3(-0.3, 0.45, -0.31), Color("ffac5c"), 0.55, 0.83)
 
 
 func _build_cashout() -> void:
@@ -1396,7 +1754,7 @@ func _terminal(enamel: StandardMaterial3D) -> void:
 
 	# 5) 柔和薄荷绿终端补光与 VFD 顶部导光柔晕
 	_halo(unit, Vector3(0, 0.145, 0.056), Vector2(0.46, 0.042), Color("42eecd"))
-	_light(_tray, Vector3(0, 0.31, 0.16), Color("57fada"), 0.72, 0.99)
+	_cashout_light = _create_light(_tray, Vector3(0, 0.31, 0.16), Color("57fada"), 0.72, 0.99)
 
 
 func _finish(color: String, roughness: float = 0.72, metallic: float = 0.0) -> StandardMaterial3D:
@@ -1536,19 +1894,21 @@ func _bake_plate_material(plate: Control, resolution: Vector2i, backlit: bool) -
 	mat.albedo_texture = live_tex
 	if backlit:
 		mat.emission_texture = live_tex
-	_finalize_plate_bake(vp, mat, backlit)
+	_finalize_plate_bake(vp, mat.get_instance_id(), backlit)
 	return mat
 
 
-func _finalize_plate_bake(vp: SubViewport, mat: StandardMaterial3D, backlit: bool) -> void:
+func _finalize_plate_bake(vp: SubViewport, material_id: int, backlit: bool) -> void:
 	await RenderingServer.frame_post_draw
 	if not is_instance_valid(self) or not is_instance_valid(vp):
 		return
 	await RenderingServer.frame_post_draw
 	if not is_instance_valid(self) or not is_instance_valid(vp):
 		return
+	# Resolve after drawing so a pending bake cannot retain the material on teardown.
+	var mat: StandardMaterial3D = instance_from_id(material_id) as StandardMaterial3D
 	var tex: ViewportTexture = vp.get_texture()
-	if tex != null:
+	if tex != null and mat != null:
 		var img: Image = tex.get_image()
 		if img != null and not img.is_empty():
 			img.generate_mipmaps()
@@ -1581,21 +1941,6 @@ func _batch(parent: Node3D, title: String, shape: Mesh, mat: StandardMaterial3D,
 	parts.multimesh = batch
 	parts.material_override = mat
 	parent.add_child(parts)
-
-
-func _build_mode_transition_overlay() -> void:
-	_transition_layer = CanvasLayer.new()
-	_transition_layer.name = "ModeTransitionOverlay"
-	_transition_layer.layer = 15
-	add_child(_transition_layer)
-
-	_transition_veil = ColorRect.new()
-	_transition_veil.name = "TransitionVeil"
-	_transition_veil.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_transition_veil.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_transition_veil.color = Color(0.03, 0.015, 0.055, 0.0)
-	_transition_veil.visible = false
-	_transition_layer.add_child(_transition_veil)
 
 
 func _create_light(parent: Node3D, pos: Vector3, tint: Color, energy: float, radius: float) -> OmniLight3D:
@@ -1655,6 +2000,7 @@ func _batch_repeats(root: Node3D) -> void:
 			child.owner != null
 			or child.name == &"PushButton"
 			or child.name == &"PityBowl"
+			or child.name == &"ColdStreakPolicyProp"
 			or child.name == &"TableBay"
 			or child.name == &"MachineBay"
 			or child.name == &"LicenseRack"
@@ -2077,3 +2423,146 @@ class _CashoutSpecPlate extends Control:
 			bx += bw + 1.8
 		draw_rect(Rect2(w - 112, 142, 86, 30), Color("d89b52"), false, 2.0)
 		draw_string(_bold, Vector2(w - 102, 163), "UL SEC", HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color("f0d290"))
+
+
+# Only consider rendered surfaces. A collision proxy may extend past a bevel or a gap.
+func _surface_distance(mesh: Mesh, pose: Transform3D, eye: Vector3, end: Vector3) -> float:
+	var inv: Transform3D = pose.affine_inverse()
+	var a: Vector3 = inv * eye
+	var b: Vector3 = inv * end
+	if not mesh.get_aabb().intersects_segment(a, b):
+		return INF
+	var faces: PackedVector3Array = mesh.get_faces()
+	var best: float = INF
+	for i: int in range(0, faces.size(), 3):
+		var hit: Variant = Geometry3D.segment_intersects_triangle(a, b, faces[i], faces[i+1], faces[i+2])
+		if hit != null:
+			best = minf(best, eye.distance_to(pose * Vector3(hit)))
+	return best
+
+
+func _station_surface(point: Vector2) -> String:
+	if not get_viewport().get_visible_rect().has_point(point):
+		return ""
+	var camera: Camera3D = get_viewport().get_camera_3d()
+	if camera == null:
+		return ""
+	var eye: Vector3 = camera.project_ray_origin(point)
+	var direction: Vector3 = camera.project_ray_normal(point)
+	var distance: float = 12.0
+	var nearest: Node = null
+	var end_pt: Vector3 = eye + direction * distance
+	for id: int in RenderingServer.instances_cull_ray(eye, end_pt, get_world_3d().scenario):
+		var visual: VisualInstance3D = instance_from_id(id) as VisualInstance3D
+		if visual == null or not visual.is_visible_in_tree():
+			continue
+		if visual is Label3D or visual is CPUParticles3D:
+			continue
+		var hit: float = INF
+		if visual is MeshInstance3D and visual.mesh != null:
+			hit = _surface_distance(visual.mesh, visual.global_transform, eye, eye + direction * distance)
+		elif visual is MultiMeshInstance3D:
+			if visual.name.begins_with("Brickwork") and GameState.current_station != "license_rack":
+				continue
+			var batch: MultiMesh = visual.multimesh
+			if batch == null or batch.mesh == null:
+				continue
+			var cur_end: Vector3 = eye + direction * distance
+			for i: int in batch.instance_count:
+				hit = minf(hit, _surface_distance(batch.mesh, visual.global_transform * batch.get_instance_transform(i), eye, cur_end))
+		if hit < distance:
+			distance = hit
+			nearest = visual
+	while nearest != null:
+		if nearest.name.begins_with("LicensePlaque_"):
+			return str(nearest.name) if GameState.current_station == "license_rack" else "license_rack"
+		if nearest.name == &"LicenseRack" or nearest.name == &"RightShelf":
+			return "" if GameState.current_station == "license_rack" else "license_rack"
+		if nearest.name.begins_with("ShopSlot_") and GameState.current_station == "vault_shop":
+			var index: int = str(nearest.name).get_slice("_", 1).to_int()
+			if index < GameState.vault_shop_slots.size():
+				return "%s_%s" % [nearest.name, GameState.vault_shop_slots[index]]
+		if nearest.name.begins_with("VaultDoor"):
+			return "vault_shop" if GameState.current_station != "vault_shop" else ""
+		if nearest == _machine:
+			return "machine"
+		if nearest == _table:
+			return "table"
+		if nearest == _tray:
+			return "cashout"
+		if nearest == _room and GameState.current_station == "license_rack":
+			return "_exit_license_rack"
+		nearest = nearest.get_parent()
+	return ""
+
+
+func _is_navigable_entity_target(target: String) -> bool:
+	if target.is_empty() or target == GameState.current_station:
+		return false
+	if target.begins_with("ShopSlot_") or target.begins_with("LicensePlaque_"):
+		return false
+	if target == "_exit_license_rack":
+		return GameState.current_station == "license_rack" and not GameState.is_station_moving and not GameState.is_mode_switching
+	if GameState.current_station == "vault_shop" and target == "cashout":
+		return false
+	return GameState.can_request_station(target)
+
+
+func _clear_nav_hover() -> void:
+	if not _nav_hover_target.is_empty():
+		_nav_hover_target = ""
+		if DisplayServer.get_name() != "headless":
+			Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+
+
+func _update_nav_hover(point: Vector2) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	if GameState.is_station_moving or GameState.is_mode_switching or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_clear_nav_hover()
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	if now_ms - _last_hover_pick_msec < 28:
+		return
+	_last_hover_pick_msec = now_ms
+	var target: String = _station_surface(point)
+	if _is_navigable_entity_target(target):
+		if _nav_hover_target != target:
+			_nav_hover_target = target
+			Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND)
+	else:
+		_clear_nav_hover()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	var motion: InputEventMouseMotion = event as InputEventMouseMotion
+	if motion != null:
+		_update_nav_hover(motion.position)
+		return
+	var mouse: InputEventMouseButton = event as InputEventMouseButton
+	if mouse == null or mouse.button_index != MOUSE_BUTTON_LEFT or GameState.navigation_cancelled:
+		return
+	var target: String = _station_surface(mouse.position)
+	if target.is_empty() or target == GameState.current_station:
+		return
+	if GameState.current_station == "vault_shop" and target == "cashout":
+		return
+	get_viewport().set_input_as_handled()
+	if GameState.accept_navigation_click(mouse, target):
+		_clear_nav_hover()
+		# Some drivers report a burst as individual clicks. Never let the
+		# purchase release also activate a licence or buy a second charge.
+		if target == _last_purchase_target and Time.get_ticks_msec() - _last_purchase_msec < 350:
+			return
+		var previous_cash: int = GameState.cash
+		if target == "_exit_license_rack":
+			EventBus.license_rack_toggle_requested.emit(false)
+		elif target.begins_with("ShopSlot_"):
+			EventBus.display_item_clicked.emit(target.get_slice("_", 1).to_int())
+		elif target.begins_with("LicensePlaque_"):
+			EventBus.plaque_clicked.emit(target.get_slice("_", 1).to_int())
+		else:
+			GameState.request_station(target)
+		if GameState.cash < previous_cash and (target.begins_with("ShopSlot_") or target.begins_with("LicensePlaque_")):
+			_last_purchase_target = target
+			_last_purchase_msec = Time.get_ticks_msec()

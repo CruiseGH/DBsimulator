@@ -263,6 +263,7 @@ func _test_main_scene_three_bay_round_trip_no_leaks() -> void:
 
 	# 切换 pull_tab -> slot_machine -> table_game -> pull_tab
 	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
+	_finish_transitions(main_inst)
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_SLOT_MACHINE)
 	assert(not pull_m.visible and not pull_m.is_mode_active, "切走后 pull_tab 中槽模块应休眠隐藏")
 	assert(not pull_t.visible and not pull_t.is_mode_active, "切走后 pull_tab 左槽模块应休眠隐藏")
@@ -276,9 +277,11 @@ func _test_main_scene_three_bay_round_trip_no_leaks() -> void:
 	assert(colors_slot[1].is_equal_approx(slot_cfg.neon_right_color), "房间右霓虹色应同步为老虎机主题色")
 
 	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_TABLE_GAME)))
+	_finish_transitions(main_inst)
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_TABLE_GAME)
 
 	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_PULL_TAB)))
+	_finish_transitions(main_inst)
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_PULL_TAB)
 	assert(pull_m.visible and pull_m.is_mode_active, "切回后 pull_tab 中槽模块应恢复激活")
 	assert(pull_t.visible and pull_t.is_mode_active, "切回后 pull_tab 左槽模块应恢复激活")
@@ -290,8 +293,11 @@ func _test_main_scene_three_bay_round_trip_no_leaks() -> void:
 	# 再次执行 3 轮往返切换，严格校验零节点泄漏与零数据丢失
 	for _round: int in range(3):
 		assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
+		_finish_transitions(main_inst)
 		assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_TABLE_GAME)))
+		_finish_transitions(main_inst)
 		assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_PULL_TAB)))
+		_finish_transitions(main_inst)
 
 	assert(active_m_container.get_child_count() == machine_children_after_first_pass, "反复切换中槽不得泄漏节点")
 	assert(active_t_container.get_child_count() == table_children_after_first_pass, "反复切换左槽不得泄漏节点")
@@ -395,13 +401,15 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 	var license_bar: Control = hud.find_child("LicenseRackActionBar", true, false) as Control
 	var close_license_btn: Control = hud.find_child("CloseLicenseRackButton", true, false) as Control
 	var open_license_btn: Control = hud.find_child("OpenLicenseRackButton", true, false) as Control
-	assert(license_bar != null and close_license_btn != null and open_license_btn != null, "HUD 缺少执照架底部详情卡或开关按钮")
+	assert(license_bar != null and close_license_btn != null and open_license_btn == null, "HUD 缺少执照架底部详情卡或开关按钮")
 
 	eb.emit_signal("station_changed", "cashout")
+	_finish_transitions(main_inst)
 	assert(not bool(rack.call("is_rack_open")) and not bool(gs.get("is_license_rack_open")))
 	assert(not license_bar.visible and not close_license_btn.visible)
 
 	eb.emit_signal("license_rack_toggle_requested", true)
+	_finish_transitions(main_inst)
 	assert(bool(rack.call("is_rack_open")), "请求进入执照架后 rack 应处于打开态")
 	assert(bool(gs.get("is_license_rack_open")), "GameState.is_license_rack_open 应同步为 true")
 	assert(str(gs.get("current_station")) == "license_rack", "工位应切换至 license_rack")
@@ -417,6 +425,7 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 
 	gs.set("cash", 1000)
 	assert(bool(rack.call("interact_plaque", 1)), "现金充足时点击未解锁执照牌应成功购入")
+	_finish_transitions(main_inst)
 	assert(bool(gs.call("is_game_mode_unlocked", GameModeRegistry.MODE_SLOT_MACHINE)))
 	assert(int(gs.get("cash")) == 700, "购入 $300 老虎机执照后余额应为 $700，实际 $%d" % int(gs.get("cash")))
 	assert(not lock1.visible, "解锁后锁扣应立即移除")
@@ -424,26 +433,32 @@ func _test_license_rack_and_removed_legacy_ui() -> void:
 
 	# 再次点击已解锁执照牌 -> 切换至 slot_machine
 	assert(bool(rack.call("interact_plaque", 1)), "再次点击已解锁执照牌应触发热切换")
+	_finish_transitions(main_inst)
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_SLOT_MACHINE)
 	assert(not bool(rack.call("interact_plaque", 1)), "点击当前已激活执照牌应返回 false 并提示")
 
 	# 点击第 1 席切回 pull_tab
 	assert(bool(rack.call("interact_plaque", 0)), "点击 pull_tab 执照牌应能切回撕撕乐")
+	_finish_transitions(main_inst)
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_PULL_TAB)
 
 	# 退出执照架回 cashout，再打开后切至 machine 校验互斥自动退出
 	eb.emit_signal("license_rack_toggle_requested", false)
+	_finish_transitions(main_inst)
 	assert(not bool(rack.call("is_rack_open")) and not bool(gs.get("is_license_rack_open")))
 	assert(str(gs.get("current_station")) == "cashout")
 	assert(not license_bar.visible and not close_license_btn.visible)
 
 	rack.call("open_rack")
+	_finish_transitions(main_inst)
 	assert(bool(rack.call("is_rack_open")))
 	eb.emit_signal("station_changed", "machine")
+	_finish_transitions(main_inst)
 	assert(not bool(rack.call("is_rack_open")) and not bool(gs.get("is_license_rack_open")), "切换其他工位时执照架应自动退出")
 
 	# reset_game 全状态重置校验
 	rack.call("open_rack")
+	_finish_transitions(main_inst)
 	gs.call("reset_game", 100)
 	assert(not bool(rack.call("is_rack_open")) and not bool(gs.get("is_license_rack_open")), "reset_game 应重置执照架开关态")
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_PULL_TAB)
@@ -496,3 +511,12 @@ func _detach_geometry_bases(node: Node) -> void:
 		(node as VisualInstance3D).set_base(RID())
 	for child: Node in node.get_children():
 		_detach_geometry_bases(child)
+
+
+# Graphical runs animate travel and power. Headless runs finish synchronously.
+func _finish_transitions(scene: Node) -> void:
+	for tween: Tween in [scene.get_node("StationCamera").get("_travel"), scene.get("_mode_switch_tween")]:
+		if tween != null and tween.is_valid() and tween.is_running():
+			tween.custom_step(2.0)
+	assert(not bool(root.get_node("GameState").get("is_mode_switching")))
+	assert(is_equal_approx(float(scene.get("_room_power_level")), 1.0))

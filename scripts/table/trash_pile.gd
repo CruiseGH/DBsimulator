@@ -31,6 +31,9 @@ const STILL_ANGULAR_SPEED_SQ: float = 0.06
 const GUARD_COLLISION_LAYER: int = 8
 const GUARD_WALL_HEIGHT: float = 1.45
 const HAND_CLEAR_SECONDS: float = 0.09
+const FELT_CENTER: Vector3 = Vector3(0.0, 0.0, 0.025)
+const TOSS_FLIGHT_SECONDS: float = 0.52
+const TOSS_DAMP: float = 2.5
 const MIN_FREEZE_AGE_SECONDS: float = 0.35
 const MAX_ACTIVE_SETTLE_AGE: float = 7.5
 
@@ -187,7 +190,7 @@ func set_module_active(active: bool) -> void:
 			rec.body.collision_mask = 0
 		else:
 			rec.body.collision_layer = 1 if rec.age >= HAND_CLEAR_SECONDS else 0
-			rec.body.collision_mask = 1 | GUARD_COLLISION_LAYER
+			rec.body.collision_mask = (1 | GUARD_COLLISION_LAYER) if rec.age >= HAND_CLEAR_SECONDS else 1
 	set_physics_process(active and not _active_entries.is_empty())
 
 
@@ -212,6 +215,7 @@ func _physics_process(delta: float) -> void:
 		record.age += delta
 		if body.collision_layer == 0 and record.age >= HAND_CLEAR_SECONDS:
 			body.collision_layer = 1
+			body.collision_mask = 1 | GUARD_COLLISION_LAYER
 
 		# 绿绒桌垫表层防穿模约束：防止薄卡片受物理容差影响下沉进桌垫并施加绒面摩擦阻尼。
 		if body.position.y < MIN_CARD_Y:
@@ -228,7 +232,7 @@ func _physics_process(delta: float) -> void:
 			body.angular_velocity *= 0.72
 
 		# 极端堆积挤压时的水平兜底防溢出约束，确保不会穿过护栏掉出世界。
-		if absf(body.position.x) > max_x or absf(body.position.z) > max_z:
+		if record.age >= HAND_CLEAR_SECONDS and (absf(body.position.x) > max_x or absf(body.position.z) > max_z):
 			body.position = Vector3(
 				clampf(body.position.x, -max_x, max_x),
 				maxf(body.position.y, MIN_CARD_Y),
@@ -490,15 +494,14 @@ func _spawn_trash_ticket(ticket: TicketData) -> void:
 	body.transform = Transform3D(card_basis.orthonormalized(), spawn_origin)
 	add_child(body)
 
-	# 朝正前方（-Z，桌垫中央）自然抛丢，随票山增高适度抬升上抛分量与横向散落防止卡进山体。
+	# 根据离手位置瞄准桌垫中央，补偿飞行中的线性阻尼，保留少量自然散落。
 	var height_ratio: float = clampf(center_height, 0.0, 1.0)
 	var extra_up_v: float = clampf(maxf(0.0, center_height - 0.06) * 1.35, 0.0, 1.15)
-	var spread_x: float = 0.56 + height_ratio * 0.30
-	var local_velocity: Vector3 = Vector3(
-		randf_range(-spread_x, spread_x),
-		randf_range(0.16, 0.38) + extra_up_v,
-		randf_range(-1.82 - height_ratio * 0.18, -1.16 + height_ratio * 0.12)
-	)
+	var spread_x: float = 0.065 + height_ratio * 0.055
+	var target: Vector3 = FELT_CENTER + Vector3(randf_range(-spread_x, spread_x), 0.0, randf_range(-0.045, 0.045))
+	var travel_factor: float = (1.0 - exp(-TOSS_DAMP * TOSS_FLIGHT_SECONDS)) / TOSS_DAMP
+	var local_velocity: Vector3 = (target - spawn_origin) / travel_factor
+	local_velocity.y = randf_range(0.70, 0.95) + extra_up_v
 	body.linear_velocity = global_transform.basis * local_velocity
 
 	var local_spin: Vector3 = Vector3(
@@ -955,12 +958,14 @@ func _build_trash_rigidbody(
 	body.mass = 1.0
 	body.continuous_cd = false
 	body.can_sleep = true
-	body.linear_damp = 2.4
+	body.linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
+	body.linear_damp = TOSS_DAMP
 	body.angular_damp = 3.2
 	body.input_ray_pickable = false
 	body.physics_material_override = _physics_mat
+	# 持票位置与近侧护栏相交，离手后先向桌内飞，越过桌沿再启用护栏。
 	body.collision_layer = 0
-	body.collision_mask = 1 | GUARD_COLLISION_LAYER
+	body.collision_mask = 1
 
 	var collider: CollisionShape3D = CollisionShape3D.new()
 	collider.shape = _brew_card_shape if is_slim else _card_shape
@@ -1094,7 +1099,7 @@ func _estimate_effective_center_height() -> float:
 	for rec: _TrashRecord in _active_entries:
 		if rec == null or rec.consumed or not is_instance_valid(rec.body):
 			continue
-		if rec.age < 0.30:
+		if rec.age < TOSS_FLIGHT_SECONDS:
 			continue
 		var pos: Vector3 = rec.body.position
 		if _is_in_center_zone(pos) and pos.y > h:

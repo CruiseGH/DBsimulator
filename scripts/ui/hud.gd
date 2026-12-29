@@ -33,6 +33,7 @@ var _double_stamp_label: Label
 var _near_miss_tape_badge: PanelContainer
 var _near_miss_tape_label: Label
 var _cold_streak_badge: PanelContainer
+var _policy_meter: ProgressBar
 var _cold_streak_label: Label
 var _displayed_cash: int = 100
 var _cash_tween: Tween
@@ -59,8 +60,6 @@ var _flip_btn: Button
 var _cashout_bar: PanelContainer
 var _cashout_action_btn: Button
 var _cashout_dice_btn: Button
-var _open_vault_btn: Button
-var _open_license_btn: Button
 var _cashout_action_pulse_style: StyleBoxFlat
 
 var _vault_bar: VBoxContainer
@@ -168,6 +167,12 @@ func _process(delta: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	GameState.track_navigation_pointer(event)
+	var mouse: InputEventMouseButton = event as InputEventMouseButton
+	var switching: bool = GameState.is_station_moving or GameState.is_mode_switching
+	if switching and mouse != null and mouse.button_index == MOUSE_BUTTON_LEFT and mouse.pressed:
+		get_viewport().set_input_as_handled()
+		return
 	var key: InputEventKey = event as InputEventKey
 	if key == null or not key.pressed:
 		return
@@ -185,7 +190,10 @@ func _input(event: InputEvent) -> void:
 		_toggle_mute()
 		get_viewport().set_input_as_handled()
 		return
-	if _bankrupt_root != null and _bankrupt_root.visible:
+	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and key.keycode in [KEY_1, KEY_KP_1, KEY_2, KEY_KP_2, KEY_3, KEY_KP_3, KEY_B, KEY_L, KEY_TAB, KEY_ESCAPE]:
+		get_viewport().set_input_as_handled()
+		return
+	if (_bankrupt_root != null and _bankrupt_root.visible) or switching:
 		if key.keycode in [KEY_1, KEY_KP_1, KEY_2, KEY_KP_2, KEY_3, KEY_KP_3, KEY_SPACE, KEY_E, KEY_G, KEY_B, KEY_L, KEY_R, KEY_TAB, KEY_ESCAPE]:
 			get_viewport().set_input_as_handled()
 
@@ -320,7 +328,7 @@ func _build_top_left_card() -> void:
 	_near_miss_tape_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	tape_row.add_child(_near_miss_tape_label)
 
-	# 连黑保底保险单状态徽章（拥有道具时常驻显示当前连黑理赔倍率与下档进度）
+	# 连输加奖保险单显示当前加成和距下一档的进度
 	_cold_streak_badge = PanelContainer.new()
 	_cold_streak_badge.name = "ColdStreakBadge"
 	_cold_streak_badge.custom_minimum_size.x = 204.0
@@ -338,9 +346,20 @@ func _build_top_left_card() -> void:
 	))
 	top_left_stack.add_child(_cold_streak_badge)
 
-	_cold_streak_label = _make_label("连黑理赔 +0% (0/10)", 13, Color("#ffd7c4"), true)
+	_cold_streak_label = _make_label("连输加奖 +0% · 下档 0/10", 13, Color("#ffd7c4"), true)
 	_cold_streak_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_cold_streak_badge.add_child(_cold_streak_label)
+	var policy_stack: VBoxContainer = VBoxContainer.new()
+	policy_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_cold_streak_badge.add_child(policy_stack)
+	policy_stack.add_child(_cold_streak_label)
+	_policy_meter = ProgressBar.new()
+	_policy_meter.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_policy_meter.show_percentage = false
+	_policy_meter.max_value = Catalog.COLD_STREAK_STEP
+	_policy_meter.custom_minimum_size.y = 4.0
+	_policy_meter.add_theme_stylebox_override("background", _make_panel_style(Color("#733e40"), Color.TRANSPARENT, 0, 2, 0.0, 0.0))
+	_policy_meter.add_theme_stylebox_override("fill", _make_panel_style(COLOR_AMBER, Color.TRANSPARENT, 0, 2, 0.0, 0.0))
+	policy_stack.add_child(_policy_meter)
 
 
 func _build_top_right_audio_button() -> void:
@@ -594,24 +613,6 @@ func _build_cashout_bottom_bar(parent: CenterContainer) -> void:
 	)
 	hbox.add_child(_cashout_dice_btn)
 
-	_open_vault_btn = _make_action_button("打开黑市保险柜 [B]", Vector2(196.0, 44.0), 15)
-	_apply_button_theme(_open_vault_btn, Color(0.14, 0.06, 0.22, 0.96), COLOR_MAGENTA, COLOR_AMBER_BRIGHT)
-	_open_vault_btn.pressed.connect(func() -> void:
-		_play_button_click()
-		EventBus.vault_shop_toggle_requested.emit(true)
-	)
-	hbox.add_child(_open_vault_btn)
-
-	_open_license_btn = _make_action_button("管理项目执照 [L]", Vector2(176.0, 44.0), 15)
-	_open_license_btn.name = "OpenLicenseRackButton"
-	_apply_button_theme(_open_license_btn, Color(0.07, 0.15, 0.20, 0.96), Color("#55ffda"), COLOR_AMBER_BRIGHT)
-	_open_license_btn.pressed.connect(func() -> void:
-		_play_button_click()
-		EventBus.license_rack_toggle_requested.emit(true)
-	)
-	hbox.add_child(_open_license_btn)
-
-
 func _build_vault_bottom_bar(parent: CenterContainer) -> void:
 	_vault_bar = VBoxContainer.new()
 	_vault_bar.name = "VaultShopActionBar"
@@ -662,6 +663,8 @@ func _build_vault_bottom_bar(parent: CenterContainer) -> void:
 	_close_vault_btn = _make_action_button("关闭保险柜门 [B / Esc]", Vector2(200.0, 36.0), 14)
 	_apply_button_theme(_close_vault_btn, Color(0.22, 0.06, 0.28, 0.96), COLOR_MAGENTA, COLOR_AMBER_BRIGHT)
 	_close_vault_btn.pressed.connect(func() -> void:
+		if GameState.navigation_cancelled:
+			return
 		_play_button_click()
 		EventBus.vault_shop_toggle_requested.emit(false)
 	)
@@ -730,6 +733,8 @@ func _build_license_bottom_bar(parent: CenterContainer) -> void:
 	_close_license_btn.name = "CloseLicenseRackButton"
 	_apply_button_theme(_close_license_btn, Color(0.08, 0.18, 0.22, 0.96), Color("#55ffda"), COLOR_AMBER_BRIGHT)
 	_close_license_btn.pressed.connect(func() -> void:
+		if GameState.navigation_cancelled:
+			return
 		_play_button_click()
 		EventBus.license_rack_toggle_requested.emit(false)
 	)
@@ -1115,12 +1120,14 @@ func _refresh_cold_streak_badge() -> void:
 		return
 	var streak: int = GameState.loss_streak
 	var stacks: int = Catalog.get_cold_streak_stacks(streak)
-	if stacks >= Catalog.COLD_STREAK_MAX_STACKS:
-		_cold_streak_label.text = "连黑理赔 +100% (满层)"
+	var capped: bool = stacks >= Catalog.COLD_STREAK_MAX_STACKS
+	var progress: int = Catalog.COLD_STREAK_STEP if capped else streak % Catalog.COLD_STREAK_STEP
+	_policy_meter.value = progress
+	if capped:
+		_cold_streak_label.text = "连输加奖 +100% · 已封顶"
 		_cold_streak_label.add_theme_color_override("font_color", COLOR_AMBER_BRIGHT)
 	else:
-		var next_target: int = (stacks + 1) * Catalog.COLD_STREAK_STEP
-		_cold_streak_label.text = "连黑理赔 +%d%% (%d/%d)" % [stacks * 10, streak, next_target]
+		_cold_streak_label.text = "连输加奖 +%d%% · 下档 %d/%d" % [stacks * 10, progress, Catalog.COLD_STREAK_STEP]
 		_cold_streak_label.add_theme_color_override(
 			"font_color",
 			COLOR_AMBER_BRIGHT if stacks > 0 else Color("#ffd7c4")
@@ -1375,7 +1382,7 @@ func _refresh_vault_bar() -> void:
 		_vault_item_title_label.add_theme_color_override("font_color", COLOR_AMBER_BRIGHT)
 		_vault_item_price_label.text = "现金 $%d" % GameState.cash
 		_vault_item_price_label.add_theme_color_override("font_color", COLOR_AMBER)
-		_vault_item_desc_label.text = "上层通用道具全玩法生效，下层专精道具强化当前项目；悬停查看详情、左键购买，按 [R] 付费刷新货架。"
+		_vault_item_desc_label.text = "上层全馆通用，下层仅限当前项目。悬停看详情，左键购买，按 R 付费刷新。"
 		return
 
 	var item: Catalog.ShopItemData = Catalog.get_item(_hovered_shop_item_id)
