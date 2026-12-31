@@ -87,6 +87,20 @@ func wire(points: PackedVector3Array, radius: float, mat: Material) -> void:
 	append(_geo.tube(path, radius * MM), Vector3.ZERO, mat)
 
 
+## 线束在夹点间自然弯折，保留两端的接线位置和出线方向。
+func cable(points: PackedVector3Array, radius: float, mat: Material) -> void:
+	var path: PackedVector3Array = PackedVector3Array([points[0]])
+	for i: int in range(1, points.size() - 1):
+		var corner: Vector3 = points[i]
+		var start: Vector3 = corner.lerp(points[i - 1], 0.38)
+		var end: Vector3 = corner.lerp(points[i + 1], 0.38)
+		for j: int in range(5):
+			var t: float = j * 0.25
+			path.append(start.lerp(corner, t).lerp(corner.lerp(end, t), t))
+	path.append(points[-1])
+	wire(path, radius, mat)
+
+
 ## 分段包胶送纸轴，局部 X 为驱动轴。压纹跟随轴一起转动。
 func drum(length: float, radius: float, count: int, rubber: Material, steel: Material) -> void:
 	disc(Vector3.ZERO, radius * 0.55, length, steel, ACROSS)

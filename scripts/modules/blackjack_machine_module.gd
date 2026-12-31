@@ -306,7 +306,7 @@ func _update_feedback(delta: float) -> void:
 		if not _show_rules_page:
 			label.text = "CHIPS: $%d" % roundi(_credit_display)
 	var flash: float = maxf(sin(PI * _credit_time / COUNT_DURATION), sin(PI * _drop_time))
-	(_refs["VfdChipsLabel"] as Label3D).modulate = CabinetBuilder.GOLD.lerp(Color.WHITE, flash)
+	(_refs["VfdChipsLabel"] as Label3D).modulate = CabinetBuilder.CRT_BRIGHT.lerp(Color.WHITE, flash)
 
 
 func _reset_feedback() -> void:

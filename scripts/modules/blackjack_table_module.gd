@@ -637,7 +637,7 @@ func _refresh_bet_chips() -> void:
 			_bet_chip_nodes[i].set_meta("bet", bet)
 
 
-func _set_score_label(label_key: String, text_str: String, color: Color = Color("#ffe199")) -> void:
+func _set_score_label(label_key: String, text_str: String, color: Color = Color("#34d966")) -> void:
 	var lbl: Label3D = _refs.get(label_key) as Label3D
 	if lbl == null:
 		return
@@ -652,7 +652,7 @@ func _set_score_label(label_key: String, text_str: String, color: Color = Color(
 
 func _refresh_scores() -> void:
 	if _engine.dealer_hand == null or _engine.dealer_hand.cards.is_empty():
-		_set_score_label("DealerScoreLabel", "–")
+		_set_score_label("DealerScoreLabel", "–", Color("#24a84d"))
 	else:
 		var uv_active: bool = (
 			GameState.has_upgrade(Catalog.ID_BJ_UV_LAMP)
@@ -660,7 +660,7 @@ func _refresh_scores() -> void:
 			and _engine.phase == BlackjackEngine.Phase.PLAYER_TURN
 		)
 		var d_text: String = _engine.get_dealer_visible_score(_dealer_hole_revealed or uv_active)
-		var d_col: Color = Color("#d9a3ff") if uv_active else (Color("#ff5c7a") if _dealer_hole_revealed and _engine.dealer_hand.is_bust() else Color("#ffe199"))
+		var d_col: Color = Color("#d9a3ff") if uv_active else (Color("#ff3b3b") if _dealer_hole_revealed and _engine.dealer_hand.is_bust() else Color("#34d966"))
 		_set_score_label("DealerScoreLabel", d_text, d_col)
 
 	var split_mode: bool = _is_split_layout()
@@ -719,15 +719,15 @@ func _refresh_hand_outcomes() -> void:
 
 func _set_hand_score(label_key: String, hand: BlackjackHand) -> void:
 	if hand == null or hand.cards.is_empty():
-		_set_score_label(label_key, "–", Color("#8a7459"))
+		_set_score_label(label_key, "–", Color("#24a84d"))
 		return
-	var col: Color = Color("#ffe199")
+	var col: Color = Color("#34d966")
 	if hand.outcome == BlackjackHand.OUTCOME_BLACKJACK:
-		col = Color("#fff2ad")
+		col = Color("#3cff8a")
 	elif hand.outcome == BlackjackHand.OUTCOME_WIN:
-		col = Color("#55ffba")
+		col = Color("#3cff8a")
 	elif hand.outcome == BlackjackHand.OUTCOME_BUST or hand.outcome == BlackjackHand.OUTCOME_LOSE:
-		col = Color("#ff5c7a")
+		col = Color("#ff3b3b")
 	elif hand.outcome == BlackjackHand.OUTCOME_PUSH:
 		col = Color("#8aeaff")
 	elif hand.is_bust():
@@ -784,7 +784,7 @@ func _refresh_action_buttons() -> void:
 	var chips_lbl: Label3D = _refs.get("TableChipsLabel") as Label3D
 	if chips_lbl != null:
 		chips_lbl.text = "CHIPS: $%d   ·   当前底注 $%d" % [credit, _selected_bet]
-		chips_lbl.modulate = Color("#7cffc4") if credit >= _selected_bet else Color("#ff8a8a")
+		chips_lbl.modulate = Color("#34d966") if credit >= _selected_bet else Color("#ff5a5a")
 
 	var rack_interactive: bool = not _is_animating and idle_or_settled
 	var chip_buttons: Dictionary = _refs.get("chip_buttons", {}) as Dictionary

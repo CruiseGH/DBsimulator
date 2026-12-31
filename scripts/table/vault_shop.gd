@@ -4,6 +4,7 @@ class_name VaultShop
 ## 兑奖台下方双门装甲保险柜黑市商店：
 ## 管理双门开合动画、柜内双层货架与照明、6 款程序化 3D 黑市道具展台、悬停高亮与点击购买。
 
+const Aged = preload("res://scripts/slot/slot_aged_surfaces.gd")
 const Props = preload("res://scripts/scene/shop_prop_builder.gd")
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Detail = preload("res://scripts/scene/machined_detail.gd")
@@ -698,7 +699,7 @@ func _refresh_slot(slot_index: int) -> void:
 
 func _build_vault_trim() -> void:
 	var d: Detail = Detail.new()
-	var bronze: StandardMaterial3D = Detail.bronze()
+	var bronze: StandardMaterial3D = _brass_mat
 	var lining: StandardMaterial3D = _make_mat("11312d", 0.78, 0.06)
 	_surfaces.apply(lining, &"slot_leather", 0.32)
 	# 每个展位一块嵌皮背板，侧壁是连接顶板和搁板的带孔支架。
@@ -772,7 +773,7 @@ func _build_vault_trim() -> void:
 
 func _build_door_hardware(pivot: Node3D, facing: int) -> void:
 	var d: Detail = Detail.new()
-	var bronze: StandardMaterial3D = Detail.bronze()
+	var bronze: StandardMaterial3D = _brass_mat
 	var cx: int = facing * 298
 	for sx: int in [-1, 1]:
 		for sy: int in [-1, 1]:
@@ -785,7 +786,14 @@ func _build_door_hardware(pivot: Node3D, facing: int) -> void:
 	# 沉头盖板、检修百叶和拉手防滑包箍。
 	for j: int in range(7):
 		d.block(Vector3(cx, -190 + j * 29, 15), Vector3(324, 16, 6), _ink_mat, 2)
-		d.block(Vector3(cx, -185 + j * 29, 19), Vector3(325, 9, 12), _steel_mat, 2, Basis(Vector3.RIGHT, -0.44))
+		if facing > 0 and j in [2, 3]:
+			# 有两片百叶被撬断，露出后方的防护网。
+			var y: int = -186 + j * 29
+			for k: int in range(-4, 5):
+				d.block(Vector3(cx + 83 + k * 13, y, 19), Vector3(3, 22, 4), bronze, 1, Basis(Vector3.BACK, 0.21))
+			d.block(Vector3(cx - 73, y, 22), Vector3(177, 9, 14), _steel_mat, 2, Basis(Vector3.BACK, -0.075 + j * 0.045))
+		else:
+			d.block(Vector3(cx, -185 + j * 29, 19), Vector3(325, 9, 12), _steel_mat, 2, Basis(Vector3.RIGHT, -0.44))
 	for j: int in range(-5, 6):
 		d.disc(Vector3(facing * 508, 188 + 9 * j, 50), 13, 5, _dark_steel_mat, Basis.IDENTITY)
 	d.rim(Vector3(cx, 0, -32), Vector2(494, 626), 12, 9, 30, bronze)
@@ -797,6 +805,16 @@ func _build_door_hardware(pivot: Node3D, facing: int) -> void:
 	if facing < 0:
 		d.rim(Vector3(-356, 186, 25), Vector2(156, 184), 8, 8, 13, bronze)
 		d.ring(Vector3(-356, 138, 31), 19, 12, 7, bronze)
+		_lock_bypass(d)
+	else:
+		# 斜铆在百叶外的止裂片，固定点落在上下实心板上。
+		var brace: Basis = Basis(Vector3.BACK, -0.26)
+		var mid: Vector3 = Vector3(400, -98, 33)
+		d.block(mid, Vector3(47, 303, 12), _steel_mat, 4, brace)
+		for end: int in [-1, 1]:
+			var foot: Vector3 = mid + brace.y * end * 133
+			d.block(foot - Vector3.BACK * 13, Vector3(45, 34, 16), bronze, 3, brace)
+			d.screw(foot + Vector3.BACK * 6, 10, bronze, _ink_mat)
 	d.finish(pivot, "ArmourFittings")
 	var carrier: Node3D = Node3D.new()
 	carrier.name = "LockingBolts"
@@ -808,6 +826,31 @@ func _build_door_hardware(pivot: Node3D, facing: int) -> void:
 		d.disc(Vector3(527, y, -43), 12, 132, _steel_mat, Detail.ACROSS)
 		d.screw(Vector3(463, y, -54), 9, _brass_mat, _ink_mat, Basis(Vector3.UP, PI))
 	d.finish(carrier, "ThreePointLatch")
+
+
+# 焊在右门上的旁路线与保险丝盒，随同一扇门旋转，不跨过门缝。
+func _lock_bypass(d: Detail) -> void:
+	var red: StandardMaterial3D = _make_mat("a83230", 0.57, 0.03)
+	d.block(Vector3(-176, 163, 23), Vector3(107, 127, 25), _dark_steel_mat, 6)
+	d.block(Vector3(-176, 163, 37), Vector3(99, 118, 8), _steel_mat, 2)
+	d.block(Vector3(-176, 153, 42), Vector3(78, 65, 6), _ink_mat, 1)
+	for side: int in [-1, 1]:
+		d.screw(Vector3(-176 + side * 39, 211, 42), 5, _brass_mat, _ink_mat)
+		d.screw(Vector3(-176 + side * 39, 114, 42), 5, _brass_mat, _ink_mat)
+		var x: int = -176 + side * 17
+		d.disc(Vector3(x, 153, 49), 8, 45, _brass_mat, Basis.IDENTITY)
+		for y: int in [132, 174]:
+			d.block(Vector3(x, y, 50), Vector3(25, 9, 18), _steel_mat, 2)
+		var y0: int = 188 + side * 20
+		d.cable(PackedVector3Array([
+			Vector3(-287, y0, 32), Vector3(-269, y0, 58), Vector3(-247, 167 + side * 20, 63),
+			Vector3(-242, 125 + side * 11, 60), Vector3(-242, 73 - side * 11, 57),
+			Vector3(-211, 45 - side * 11, 48), Vector3(x, 64, 45), Vector3(x, 106, 29)]),
+			5.5, red if side == 1 else _ink_mat)
+		d.ring(Vector3(-287, y0, 34), 10, 6, 10, _brass_mat)
+	d.block(Vector3(-176, 201, 42), Vector3(62, 17, 4), _brass_mat, 1)
+	for i: int in range(5):
+		d.block(Vector3(-198 + 11 * i, 201, 45), Vector3(5, 16, 2), _ink_mat, 0.5, Basis(Vector3.BACK, -0.42))
 
 
 func _build_interior_cabinet() -> void:
@@ -1056,14 +1099,11 @@ func _init_resources() -> void:
 	_font.font_weight = 800
 	_font.generate_mipmaps = true
 
-	_steel_mat = _make_mat("3f4358", 0.38, 0.48)
-	_dark_steel_mat = _make_mat("1c1e2a", 0.56, 0.32)
-	_brass_mat = _make_mat("d6984d", 0.32, 0.62)
+	_steel_mat = Aged.serviced_metal(&"blue", 2.0, Color("c8c1e0"))
+	_dark_steel_mat = Aged.serviced_metal(&"gunmetal", 2.2)
+	_brass_mat = Aged.serviced_metal(&"brass", 2.65)
 	_ink_mat = _make_mat("0d0e17", 0.78, 0.04)
 	_velvet_mat = _make_mat("392039", 0.94, 0.0)
-	_surfaces.apply(_steel_mat, &"brushed", 0.11)
-	_surfaces.apply(_dark_steel_mat, &"powder", 0.12)
-	_surfaces.apply(_brass_mat, &"brushed", 0.09)
 	_surfaces.apply(_velvet_mat, &"velvet_pad", 0.26)
 
 	_led_strip_amber = _make_lit_mat(COLOR_AMBER, 0.0)

@@ -18,6 +18,8 @@ const AccessoryProps = preload("res://scripts/scene/shop_prop_builder.gd")
 const PropMotion = preload("res://scripts/scene/shop_prop_motion.gd")
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
+const RoomNeon = preload("res://scripts/scene/room_neon.gd")
+const AgedSurfaces = preload("res://scripts/slot/slot_aged_surfaces.gd")
 const CabinetBuilder = preload("res://scripts/slot/slot_cabinet_builder.gd")
 const NAV_PICK_COLLISION_LAYER: int = 1 << 15
 const ReelPrint = preload("res://scripts/slot/slot_reel_print.gd")
@@ -35,9 +37,9 @@ const LEVER_RATCHET_DETENTS: Array[float] = [0.20, 0.40, 0.60, 0.80]
 const REEL_STOP_TRAUMAS: Array[float] = [0.032, 0.045, 0.062]
 const REEL_OVERSHOOT_DEGS: Array[float] = [6.6, 7.2, 7.8]
 
-const CRIMSON_NEON: Color = Color("#ff2e63")
-const AMBER_NEON: Color = Color("#ff9f1c")
-const WARM_BULB: Color = Color("#ffe5ad")
+const CRIMSON_NEON: Color = Color("#ff3fa4")
+const AMBER_NEON: Color = Color("#ffd23f")
+const WARM_BULB: Color = Color("#ffca73")
 const CONTROL_HINTS: Dictionary = {
 	&"BillSlotRim": "INSERT BILL · 点击投钞，默认 $10",
 	&"TitoSlotRim": "TITO CASHOUT · 退票结算，将全部机台额度退回现金",
@@ -49,12 +51,15 @@ const CONTROL_HINTS: Dictionary = {
 	&"OilValveBtnCap": "OIL ON / OFF · 开关自动用油，触发时消耗 1 次，免费补转第三轴",
 	&"HeatAnnealBtnCap": "HEAT · 热度显示连败次数，退火可在下一转付费三选一",
 }
-const MINT_VFD: Color = Color("#54e8b8")
-const VFD_STATUS_HEIGHT: float = 0.0235
-const GOLD_BRIGHT: Color = Color("#f2cc55")
-const GREEN_LED: Color = Color("#3dff9c")
-const TEXT_WHITE: Color = Color("#f2efe6")
-const TEXT_WIN: Color = Color("#f5668c")
+const MINT_VFD: Color = Color("#34d966")
+const CRT_HEADER: Color = Color("#24a84d")
+const CRT_WIN_INK: Color = Color("#051a0b")
+const VFD_STATUS_HEIGHT: float = 0.0225
+const GOLD_BRIGHT: Color = Color("#ffd23f")
+const GREEN_LED: Color = Color("#3cff8a")
+const TEXT_WHITE: Color = Color("#38e66c")
+const TEXT_WIN: Color = Color("#3cff8a")
+const LOCKED_GRAY: Color = Color("#6b6b78")
 
 const LEVER_MAX_PULL_RAD: float = deg_to_rad(62.0)
 const LEVER_TRIGGER_RATIO: float = 0.55
@@ -76,6 +81,7 @@ var _engine: SlotMachineEngine = SlotMachineEngine.new()
 
 var _shell_mat: StandardMaterial3D
 var _panel_mat: StandardMaterial3D
+var _base_steel_mat: StandardMaterial3D
 var _steel_mat: StandardMaterial3D
 var _bezel_metal_mat: StandardMaterial3D
 var _btn_bezel_chrome_mat: StandardMaterial3D
@@ -92,6 +98,7 @@ var _leather_mat: StandardMaterial3D
 var _stitch_mat: StandardMaterial3D
 var _crimson_lit: StandardMaterial3D
 var _amber_lit: StandardMaterial3D
+var _bill_amber_led: StandardMaterial3D
 var _mint_lit: StandardMaterial3D
 var _mint_soft_lit: StandardMaterial3D
 var _green_led_mat: StandardMaterial3D
@@ -115,6 +122,9 @@ var _btn_under_glow_tex: ImageTexture
 var _near_miss_mat: StandardMaterial3D
 
 var _rig_root: Node3D
+var _drive_loom: MeshInstance3D
+var _bypass_bars: Array[MeshInstance3D] = []
+var _bypass_running: bool = false
 var _static_decor_root: Node3D
 var _tito_slips_root: Node3D
 var _reel_drums: Array[MeshInstance3D] = []
@@ -135,8 +145,11 @@ var _candle_amber_halo: MeshInstance3D
 var _candle_crimson_halo: MeshInstance3D
 var _candle_light: OmniLight3D
 var _bay_light: OmniLight3D
+var _rail_lights: Array[OmniLight3D] = []
 var _hopper_light: OmniLight3D
 var _hopper_coin_particles: CPUParticles3D
+var _left_rail_halo: MeshInstance3D
+var _right_rail_halo: MeshInstance3D
 var _cabinet_fx_time: float = 0.0
 
 ## 顶部 20 颗跑马灯珠（3 相位共享材质，待机慢跑 / 旋转加速 / 中奖爆闪）
@@ -154,9 +167,11 @@ var _vfd_bet_label: Label3D
 var _vfd_win_label: Label3D
 var _vfd_win_bg_mat: StandardMaterial3D
 var _status_label: Label3D
+var _crt_cursor_label: Label3D
 var _mini_vfd_top_label: Label3D
 var _mini_vfd_bot_label: Label3D
 var _mini_vfd_accent_mat: StandardMaterial3D
+var _mini_vfd_win_bg_mat: StandardMaterial3D
 var _bet_cycle_main_label: Label3D
 var _bet_cycle_sub_label: Label3D
 var _bet_tier_pip_mats: Array[StandardMaterial3D] = []
@@ -848,6 +863,7 @@ func _process(delta: float) -> void:
 				pm.emission_energy_multiplier = 0.22 + idle_flow * 0.34
 			else:
 				pm.emission_energy_multiplier = 0.04
+	_update_bypass_display()
 	_update_marquee_bulbs(delta)
 	_update_cabinet_lighting_matrix(delta)
 
@@ -1566,52 +1582,52 @@ func _init_materials() -> void:
 	_mono_font.generate_mipmaps = true
 	_mono_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
 
-	# 深蓝 + 拉丝金色复古赌场 6 级材质分层：
-	# 1) 粉末涂层深蓝机壳 / 2) 金属烤漆深蓝面板 / 3) 缎面枪灰金属与暗衬 / 4) 拉丝复古黄铜 / 5) 缎面镀铬 / 6) 哑光皮革与橡胶
-	_shell_mat = _make_mat("141b30", 0.48, 0.20, &"slot_powder", 0.13)
-	_shell_mat.metallic_specular = 0.34
-	_panel_mat = _make_mat("1a2848", 0.30, 0.30, &"slot_powder", 0.09)
-	_panel_mat.clearcoat_enabled = true
-	_panel_mat.clearcoat = 0.24
-	_panel_mat.clearcoat_roughness = 0.34
-	_steel_mat = _make_mat("2b344b", 0.38, 0.62, &"brushed", 0.13)
-	_steel_mat.metallic_specular = 0.40
-	_bezel_metal_mat = _make_mat("1d2335", 0.50, 0.50, &"brushed", 0.11)
-	_bezel_metal_mat.metallic_specular = 0.24
-	_liner_mat = _make_mat("111521", 0.68, 0.26, &"slot_powder", 0.08)
-	_liner_mat.metallic_specular = 0.16
-	_btn_bezel_chrome_mat = _make_mat("9ba8c4", 0.28, 0.72, &"brushed")
-	_btn_bezel_chrome_mat.metallic_specular = 0.42
-	_btn_bezel_brass_mat = _make_mat("e8b256", 0.24, 0.76, &"brushed")
-	_btn_bezel_brass_mat.metallic_specular = 0.48
-	_chrome_mat = _make_mat("a8b2c8", 0.27, 0.84, &"chrome", 0.08)
-	_brass_mat = _make_mat("c28e42", 0.42, 0.72, &"slot_brass_fine", 0.10)
+	# 深蓝外壳接住双色霓虹。蓝灰检修板与石墨底座分开，给机械窗和按键留出明暗差。
+	_shell_mat = _make_mat("202b44", 0.54, 0.28, &"slot_powder", 0.21)
+	_shell_mat.clearcoat_enabled = true
+	_shell_mat.clearcoat = 0.12
+	_shell_mat.clearcoat_roughness = 0.50
+	_panel_mat = AgedSurfaces.serviced_metal(&"blue", 1.85)
+	_base_steel_mat = _make_mat("21222d", 0.52, 0.34, &"brushed", 0.13)
+	_steel_mat = AgedSurfaces.serviced_metal(&"steel", 1.62, Color("#dbddf7"))
+	_steel_mat.metallic_specular = 0.52
+	_bezel_metal_mat = AgedSurfaces.serviced_metal(&"gunmetal", 2.53)
+	_bezel_metal_mat.metallic_specular = 0.36
+	_liner_mat = _make_mat("121618", 0.70, 0.22, &"slot_powder", 0.08)
+	_liner_mat.metallic_specular = 0.14
+	_btn_bezel_chrome_mat = AgedSurfaces.polished_contact(AgedSurfaces.serviced_metal(&"steel", 3.0))
+	_btn_bezel_chrome_mat.metallic_specular = 0.38
+	_btn_bezel_brass_mat = AgedSurfaces.polished_contact(AgedSurfaces.serviced_metal(&"brass", 3.0, Color("#efe5da")))
+	_btn_bezel_brass_mat.metallic_specular = 0.42
+	_chrome_mat = AgedSurfaces.serviced_metal(&"steel", 2.12, Color("#eceeff"))
+	_brass_mat = AgedSurfaces.serviced_metal(&"brass", 2.26, Color("#eddac6"))
 	_brass_mat.metallic_specular = 0.30
-	_brass_bezel_mat = _make_mat("b6853c", 0.49, 0.68, &"slot_brass_fine", 0.09)
-	_brass_bezel_mat.metallic_specular = 0.22
-	_well_mat = _make_mat("06080f", 0.94, 0.02)
+	_brass_bezel_mat = AgedSurfaces.serviced_metal(&"brass", 3.42, Color("#e0cdbc"))
+	_brass_bezel_mat.metallic_specular = 0.24
+	_well_mat = _make_mat("080b0c", 0.94, 0.02)
 	_well_mat.metallic_specular = 0.06
 
 	_reel_mask_mat = StandardMaterial3D.new()
-	_reel_mask_mat.albedo_color = Color("#12172b")
+	_reel_mask_mat.albedo_color = Color("#121719")
 	_reel_mask_mat.roughness = 0.42
 	_reel_mask_mat.metallic = 0.16
 
-	_polymer_mat = _make_mat("151924", 0.72, 0.04, &"polymer", 0.14)
-	_rubber_mat = _make_mat("12151d", 0.90, 0.0, &"rubber_rib", 0.22)
-	_leather_mat = _make_mat("1d1c2a", 0.60, 0.02, &"slot_leather", 0.18)
+	_polymer_mat = _make_mat("242829", 0.70, 0.04, &"polymer", 0.14)
+	_rubber_mat = _make_mat("16191a", 0.90, 0.0, &"rubber_rib", 0.22)
+	_leather_mat = _make_mat("7c3840", 0.68, 0.02, &"slot_leather", 0.32)
 	_leather_mat.clearcoat_enabled = true
-	_leather_mat.clearcoat = 0.12
-	_leather_mat.clearcoat_roughness = 0.46
-	_stitch_mat = _make_mat("d2a656", 0.70, 0.06)
+	_leather_mat.clearcoat = 0.07
+	_leather_mat.clearcoat_roughness = 0.44
+	_stitch_mat = _make_mat("d39c64", 0.70, 0.04)
 
-	_crimson_lit = _make_lit(CRIMSON_NEON, 1.55)
-	_amber_lit = _make_lit(AMBER_NEON, 1.48)
-	_mint_lit = _make_lit(MINT_VFD, 1.08)
+	_crimson_lit = RoomNeon.tube(GameModeRegistry.MODE_SLOT_MACHINE, -1, 1.04)
+	_amber_lit = RoomNeon.tube(GameModeRegistry.MODE_SLOT_MACHINE, 1, 0.98)
+	_mint_lit = _make_lit(MINT_VFD, 0.95)
 	_mint_lit.roughness = 0.16
-	_mint_soft_lit = _make_lit(Color("#2db893"), 0.58)
+	_mint_soft_lit = _make_lit(Color("#24a84d"), 0.55)
 	_mint_soft_lit.roughness = 0.20
 	_green_led_mat = _make_lit(GREEN_LED, 1.45)
+	_bill_amber_led = _make_lit(AMBER_NEON, 0.98)
 	_tito_led_mat = _make_lit(GREEN_LED, 1.35)
 	_bill_paper_mat = _make_bill_clip_mat(Color("e7edbd"), 0.0)
 	_bill_ink_mat = _make_bill_clip_mat(Color("104635"), 0.0)
@@ -1624,14 +1640,16 @@ func _init_materials() -> void:
 
 	_lever_knob_default_mat = StandardMaterial3D.new()
 	_lever_knob_default_mat.albedo_color = Color("#e41b3d")
-	_lever_knob_default_mat.roughness = 0.10
+	_lever_knob_default_mat.roughness = 0.34
 	_lever_knob_default_mat.metallic = 0.16
 	_lever_knob_default_mat.clearcoat_enabled = true
-	_lever_knob_default_mat.clearcoat = 0.95
-	_lever_knob_default_mat.clearcoat_roughness = 0.05
+	_lever_knob_default_mat.clearcoat = 0.48
+	_lever_knob_default_mat.clearcoat_roughness = 0.23
 	_lever_knob_default_mat.emission_enabled = true
 	_lever_knob_default_mat.emission = Color("#ff2e63")
-	_lever_knob_default_mat.emission_energy_multiplier = 0.26
+	_lever_knob_default_mat.emission_energy_multiplier = 0.10
+	_lever_knob_default_mat.detail_enabled = true
+	_lever_knob_default_mat.detail_albedo = AgedSurfaces.scuffed_acrylic()
 
 	_lever_knob_gem_mat = _make_mat("00b798", 0.14, 0.54, &"brushed")
 	_lever_knob_gem_mat.emission_enabled = true
@@ -1661,34 +1679,34 @@ func _init_materials() -> void:
 
 	_near_miss_mat = _make_lit(GOLD_BRIGHT, 1.75)
 
-	# 主 VFD / 迷你 VFD 扫描线荧光底板材质（对齐兑奖台高工艺标准）
+	# 主 CRT / 迷你 CRT 黑客磷光绿扫描线荧光底板材质
 	var vfd_tex: ImageTexture = _surfaces.vfd_backdrop(Vector2i(512, 160))
 	_vfd_back_mat = StandardMaterial3D.new()
-	_vfd_back_mat.albedo_color = Color(0.46, 0.58, 0.64)
+	_vfd_back_mat.albedo_color = Color(0.10, 0.34, 0.16)
 	_vfd_back_mat.albedo_texture = vfd_tex
 	_vfd_back_mat.emission_enabled = true
-	_vfd_back_mat.emission = Color.WHITE
+	_vfd_back_mat.emission = Color("#1e7d36")
 	_vfd_back_mat.emission_texture = vfd_tex
 	_vfd_back_mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
-	_vfd_back_mat.emission_energy_multiplier = 0.60
-	_vfd_back_mat.roughness = 0.52
+	_vfd_back_mat.emission_energy_multiplier = 0.68
+	_vfd_back_mat.roughness = 0.48
 	_vfd_back_mat.metallic_specular = 0.14
 
 	var mini_vfd_tex: ImageTexture = _surfaces.vfd_backdrop(Vector2i(256, 192))
 	_mini_vfd_back_mat = StandardMaterial3D.new()
-	_mini_vfd_back_mat.albedo_color = Color(0.50, 0.60, 0.68)
+	_mini_vfd_back_mat.albedo_color = Color(0.10, 0.34, 0.16)
 	_mini_vfd_back_mat.albedo_texture = mini_vfd_tex
 	_mini_vfd_back_mat.emission_enabled = true
-	_mini_vfd_back_mat.emission = Color.WHITE
+	_mini_vfd_back_mat.emission = Color("#1e7d36")
 	_mini_vfd_back_mat.emission_texture = mini_vfd_tex
 	_mini_vfd_back_mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
 	_mini_vfd_back_mat.emission_energy_multiplier = 0.72
-	_mini_vfd_back_mat.roughness = 0.48
+	_mini_vfd_back_mat.roughness = 0.46
 	_mini_vfd_back_mat.metallic_specular = 0.14
 
 	_vfd_glass_sheen = StandardMaterial3D.new()
-	_vfd_glass_sheen.albedo_texture = _surfaces.acrylic_sheen(Vector2i(256, 96), 0.11, 0.05)
-	_vfd_glass_sheen.albedo_color = Color(0.58, 0.90, 0.96, 0.28)
+	_vfd_glass_sheen.albedo_texture = _surfaces.acrylic_sheen(Vector2i(256, 96), 0.12, 0.06)
+	_vfd_glass_sheen.albedo_color = Color(0.34, 0.98, 0.60, 0.52)
 	_vfd_glass_sheen.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_vfd_glass_sheen.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_vfd_glass_sheen.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -1696,10 +1714,10 @@ func _init_materials() -> void:
 	_vfd_glass_sheen.render_priority = 1
 
 	_art_glass_sheen = StandardMaterial3D.new()
-	_art_glass_sheen.albedo_texture = _surfaces.acrylic_sheen(Vector2i(256, 96), 0.10, 0.06)
-	_art_glass_sheen.albedo_color = Color(0.92, 0.94, 1.0, 0.22)
+	_art_glass_sheen.albedo_texture = AgedSurfaces.smoked_glass()
+	_art_glass_sheen.albedo_color = Color(Color.WHITE, 0.24)
 	_art_glass_sheen.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_art_glass_sheen.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_art_glass_sheen.blend_mode = BaseMaterial3D.BLEND_MODE_MIX
 	_art_glass_sheen.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_art_glass_sheen.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	_art_glass_sheen.render_priority = 1
@@ -1714,7 +1732,7 @@ func _init_materials() -> void:
 	_tito_slip_mat.emission_energy_multiplier = 0.24
 
 	_candle_amber_mat = StandardMaterial3D.new()
-	_candle_amber_mat.albedo_color = Color("#ffaa22")
+	_candle_amber_mat.albedo_color = Color("#ffd23f")
 	_candle_amber_mat.roughness = 0.14
 	_candle_amber_mat.metallic_specular = 0.55
 	_candle_amber_mat.clearcoat_enabled = true
@@ -1722,10 +1740,10 @@ func _init_materials() -> void:
 	_candle_amber_mat.clearcoat_roughness = 0.08
 	_candle_amber_mat.emission_enabled = true
 	_candle_amber_mat.emission = AMBER_NEON
-	_candle_amber_mat.emission_energy_multiplier = 0.48
+	_candle_amber_mat.emission_energy_multiplier = 0.46
 
 	_candle_crimson_mat = StandardMaterial3D.new()
-	_candle_crimson_mat.albedo_color = Color("#e01e48")
+	_candle_crimson_mat.albedo_color = Color("#ff3fa4")
 	_candle_crimson_mat.roughness = 0.14
 	_candle_crimson_mat.metallic_specular = 0.55
 	_candle_crimson_mat.clearcoat_enabled = true
@@ -1733,17 +1751,28 @@ func _init_materials() -> void:
 	_candle_crimson_mat.clearcoat_roughness = 0.08
 	_candle_crimson_mat.emission_enabled = true
 	_candle_crimson_mat.emission = CRIMSON_NEON
-	_candle_crimson_mat.emission_energy_multiplier = 0.18
+	_candle_crimson_mat.emission_energy_multiplier = 0.20
 
-	_marquee_wash_mat = _make_lit(AMBER_NEON, 0.85)
-	_hopper_strip_mat = _make_lit(AMBER_NEON, 1.15)
+	_marquee_wash_mat = _make_lit(AMBER_NEON, 0.65)
+	_hopper_strip_mat = _make_lit(AMBER_NEON, 0.95)
 
 
 func _mount_procedural_rig() -> void:
 	var builder: CabinetBuilder = CabinetBuilder.new()
+	# 电路板紧邻霓虹灯，哑光阻焊层压住直射高光。
+	var pcb: StandardMaterial3D = _make_mat("12483e", 0.68, 0.06)
+	pcb.metallic_specular = 0.10
 	var mats_dict: Dictionary = {
 		&"shell": _shell_mat,
+		&"pcb": pcb,
+		&"insulation": _make_mat("ff990e", 0.46, 0.08),
+		&"splice_red": _make_mat("eb1736", 0.38, 0.05),
+		&"screen": _vfd_back_mat,
 		&"panel": _panel_mat,
+		&"base_steel": _base_steel_mat,
+		&"champagne": AgedSurfaces.serviced_metal(&"brass", 2.75),
+		&"satin": AgedSurfaces.serviced_metal(&"steel", 2.35),
+		&"oxblood": AgedSurfaces.serviced_metal(&"enamel", 1.73),
 		&"steel": _steel_mat,
 		&"bezel": _bezel_metal_mat,
 		&"liner": _liner_mat,
@@ -1760,9 +1789,13 @@ func _mount_procedural_rig() -> void:
 	}
 	var built: Dictionary = builder.build_cabinet(self, _geo, mats_dict)
 	_rig_root = built["rig_root"] as Node3D
+	_drive_loom = built["drive_loom"] as MeshInstance3D
+	_build_bypass_display(built["bypass"] as Node3D)
+	_build_broken_seal()
 	_lever_pivot = built["lever_pivot"] as Node3D
 	_lever_knob = built["lever_knob"] as MeshInstance3D
 	_mechanisms.build(_rig_root, _lever_pivot, _lever_knob, mats_dict, _marquee_phase_mats, _hopper_strip_mat)
+	_build_ghost_deck(mats_dict)
 	_candle_root = built.get("candle_root") as Node3D
 	_candle_amber_lens = built.get("candle_amber") as MeshInstance3D
 	_candle_crimson_lens = built.get("candle_crimson") as MeshInstance3D
@@ -1789,16 +1822,16 @@ func _mount_procedural_rig() -> void:
 	_reel_drums.clear()
 	_reel_print = StandardMaterial3D.new()
 	var fallback: ImageTexture = ReelPrint.create_reel_fallback_texture()
-	_reel_print.albedo_color = Color(0.98, 0.98, 1.0)
+	_reel_print.albedo_color = Color.WHITE
 	_reel_print.albedo_texture = fallback
-	_reel_print.roughness = 0.56
-	_reel_print.metallic = 0.02
-	_reel_print.metallic_specular = 0.14
+	_reel_print.roughness = 0.52
+	_reel_print.metallic = 0.0
+	_reel_print.metallic_specular = 0.12
 	_reel_print.emission_enabled = true
 	_reel_print.emission = Color.WHITE
 	_reel_print.emission_texture = fallback
 	_reel_print.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
-	_reel_print.emission_energy_multiplier = 0.46
+	_reel_print.emission_energy_multiplier = 0.44
 	_reel_print.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	for i: int in range(SlotMachineConfig.REEL_COUNT):
 		var drum: MeshInstance3D = built_drums[i] as MeshInstance3D if i < built_drums.size() else null
@@ -1809,16 +1842,115 @@ func _mount_procedural_rig() -> void:
 			drum.set_surface_override_material(1, _bezel_metal_mat)
 
 
+func _build_ghost_deck(mats_dict: Dictionary) -> void:
+	var recorder: Node3D = Node3D.new()
+	recorder.name = "GhostDeck"
+	recorder.position = Vector3(-0.726, 0.542, 0.449)
+	recorder.rotation.z = -0.052
+	# 抵消柜体横向拉伸，保持盘芯为圆形。
+	recorder.scale.x = 1.0 / _rig_root.global_basis.x.length()
+	_rig_root.add_child(recorder)
+	var lamp: StandardMaterial3D = _make_lit(Color("#ff162e"), 0.06)
+	lamp.albedo_color = Color("#62111d")
+	var glow: MeshInstance3D = _halo(recorder, Vector3(-0.062, -0.080, 0.058), Vector2(0.111, 0.111), Color("#ff152b"))
+	_mechanisms.build_recorder(recorder, mats_dict, lamp, glow.material_override as StandardMaterial3D)
+	var tape_label: Label3D = _mono_label(recorder, Vector3(-0.006, 0.087, 0.051), "GHOST", 0.031, Color("#160d15"))
+	tape_label.rotation.z = 0.046
+	_mono_label(recorder, Vector3(-0.023, -0.080, 0.049), "REC", 0.025, Color("#ffe1c2"))
+
+
+# 只读滚筒运动状态。三段信号条依次停止跳动，补转时只响应第三轴。
+func _build_bypass_display(board: Node3D) -> void:
+	var emblem: Image = Image.create(11, 11, false, Image.FORMAT_RGBA8)
+	var rows: Array[int] = [
+		0b00011111000, 0b00111111100, 0b01111111110, 0b11111111111,
+		0b11011111011, 0b10001110001, 0b10000100001, 0b01111011110,
+		0b00110101100, 0b00011111000, 0b00010101000,
+	]
+	for y: int in range(rows.size()):
+		for x: int in range(11):
+			if (rows[y] & (1 << x)) != 0:
+				emblem.set_pixel(x, y, MINT_VFD)
+	var mark: StandardMaterial3D = StandardMaterial3D.new()
+	mark.albedo_texture = ImageTexture.create_from_image(emblem)
+	mark.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	mark.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mark.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	_mesh(board, Vector3(-0.057, 0.027, 0.050), _geo.quad(Vector2(0.061, 0.072)), mark)
+	_mono_label(board, Vector3(0.031, 0.046, 0.050), "BYPASS", 0.030, TEXT_WHITE)
+	var glow: MeshInstance3D = _halo(board, Vector3(0, 0.026, 0.053), Vector2(0.24, 0.145), MINT_VFD)
+	(glow.material_override as StandardMaterial3D).albedo_color.a = 0.32
+	for i: int in range(SlotMachineConfig.REEL_COUNT):
+		var lamp: StandardMaterial3D = _make_lit(Color("#2df993"), 0.30)
+		var bar: MeshInstance3D = _box(board, Vector3(-0.005 + 0.036 * i, 0.006, 0.051), Vector3(0.028, 0.009, 0.002), lamp, 0.001)
+		_bypass_bars.append(bar)
+
+
+func _update_bypass_display() -> void:
+	if not _is_spinning and not _bypass_running:
+		return
+	_bypass_running = _is_spinning
+	for i: int in range(_bypass_bars.size()):
+		var bar: MeshInstance3D = _bypass_bars[i]
+		var moving: bool = _is_spinning and (not _reel_stopped_flags[i] or (_oil_respin and i == 2))
+		var pulse: float = 0.5 + 0.5 * sin(_reel_angles[i] * 2.0) if moving else 0.0
+		bar.scale.y = 1.0 + 2.7 * pulse
+		(bar.material_override as StandardMaterial3D).emission_energy_multiplier = 0.30 + pulse * 1.5
+
+
+# 斜贴在赔率板与接币盘的开合缝上。撕裂处露出下方的机壳和暗缝。
+func _build_broken_seal() -> void:
+	var paper: Image = Image.create(320, 96, false, Image.FORMAT_RGBA8)
+	var ink: Color = Color("#23121d")
+	paper.fill(Color("#f8b44d"))
+	for x: int in range(245, 309):
+		if x % 11 < 4 or x % 17 < 3:
+			paper.fill_rect(Rect2i(x, 19, 1, 59), ink)
+	for y: int in range(13):
+		for x: int in range(0, 320, 32):
+			paper.fill_rect(Rect2i(x + y, y, 16, 1), ink)
+			paper.fill_rect(Rect2i(x + 12 - y, 83 + y, 16, 1), ink)
+	for y: int in range(96):
+		var split: int = 209 + (y * 3 % 19) + floori(y * 0.2)
+		paper.fill_rect(Rect2i(split, y, 13, 1), Color.TRANSPARENT)
+	paper.generate_mipmaps()
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_texture = ImageTexture.create_from_image(paper)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	mat.roughness = 0.82
+	var seal: MeshInstance3D = _mesh(_rig_root, Vector3(0.442, 0.431, 0.460), _geo.quad(Vector2(0.176, 0.058)), mat)
+	seal.name = "BrokenSeal"
+	seal.rotation.z = 0.13
+	_mono_label(seal, Vector3(-0.029, 0, 0.001), "VOID", 0.038, ink)
+
+
 func _build_neon_and_marquee() -> void:
-	# 1) 左右立柱绯红 + 琥珀金装甲霓虹灯管与光晕（精确贴合 x = ±0.615）
+	# 灯管沿用顶灯的左右分色。光晕铺到面板上，亮芯留在卡箍后方。
 	for side: int in [-1, 1]:
 		var rx: float = float(side) * 0.615
 		var lit_mat: StandardMaterial3D = _crimson_lit if side < 0 else _amber_lit
-		var halo_col: Color = CRIMSON_NEON if side < 0 else AMBER_NEON
-		_rod(_static_decor_root, Vector3(rx, 0.195, 0.456), Vector3(rx, 1.895, 0.456), 0.0095, lit_mat)
-		_halo(self, Vector3(rx, 1.045, 0.465), Vector2(0.105, 1.92), halo_col)
+		var halo_col: Color = RoomNeon.hue(GameModeRegistry.MODE_SLOT_MACHINE, side)
+		_rod(_static_decor_root, Vector3(rx, 0.195, 0.456), Vector3(rx, 1.882, 0.456), 0.0115, lit_mat)
+		var core: StandardMaterial3D = _make_lit(lit_mat.emission.lerp(Color.WHITE, 0.32), 0.94)
+		_rod(_static_decor_root, Vector3(rx, 0.195, 0.467), Vector3(rx, 1.882, 0.467), 0.0036, core)
+		# 近距离侧光只覆盖滚筒与线束，不照亮隔壁机台。
+		var bounce: OmniLight3D = OmniLight3D.new()
+		bounce.position = Vector3(rx * 0.92, 1.365, 0.635)
+		bounce.light_color = halo_col
+		bounce.light_energy = 0.72
+		bounce.light_specular = 0.32
+		bounce.omni_range = 0.62
+		bounce.visible = false
+		add_child(bounce)
+		_rail_lights.append(bounce)
+		var rail_halo: MeshInstance3D = _halo(self, Vector3(rx, 1.045, 0.479), Vector2(0.245, 2.38), halo_col)
+		(rail_halo.material_override as StandardMaterial3D).albedo_color = Color(Color.WHITE, 0.40)
+		if side < 0:
+			_left_rail_halo = rail_halo
+		else:
+			_right_rail_halo = rail_halo
 
-	# 2) 零遮挡顶部 Art-Deco 背光灯箱画板（z = 0.448，去除发白护膜确保标题与副标锐利清晰）
+	# 2) 霓虹招牌（贴合略收窄上箱 1.044×0.172）
 	var mq_cy: float = CabinetBuilder.MARQUEE_Y
 	var mq_mat: StandardMaterial3D = StandardMaterial3D.new()
 	mq_mat.albedo_texture = ReelPrint.create_marquee_fallback_texture()
@@ -1826,35 +1958,39 @@ func _build_neon_and_marquee() -> void:
 	mq_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_marquee_print = mq_mat
 
-	var art: MeshInstance3D = _mesh(self, Vector3(0.0, mq_cy, 0.448), _geo.quad(Vector2(1.10, 0.178)), mq_mat)
+	var art: MeshInstance3D = _mesh(self, Vector3(0.0, mq_cy, 0.448), _geo.quad(Vector2(1.044, 0.172)), mq_mat)
 	art.name = "MarqueeArtwork"
-	var mq_sheen: MeshInstance3D = _mesh(self, Vector3(0.0, mq_cy, 0.4525), _geo.quad(Vector2(1.10, 0.178)), _art_glass_sheen)
+	var mq_sheen: MeshInstance3D = _mesh(self, Vector3(0.0, mq_cy, 0.4525), _geo.quad(Vector2(1.044, 0.172)), _art_glass_sheen)
 	mq_sheen.name = "MarqueeGlassSheen"
 	mq_sheen.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# 招牌和转轮下沿共用三相跑马灯材质。
-	var bulb_dome: Mesh = _geo.dome(0.0073, 0.0068, 14, 5)
+	# 招牌暖白灯泡与转轮下沿共用三相指示灯材质。
+	var bulb_dome: Mesh = _geo.dome(0.0072, 0.0062, 12, 4)
 	var sockets: Array[Vector3] = CabinetBuilder.marquee_sockets()
 	for i: int in range(sockets.size()):
+		# 两只坏灯泡已拆掉，留下原灯座。
+		if i == 1 or i == 10:
+			_rod(_static_decor_root, sockets[i], sockets[i] + Vector3.BACK * 0.005, 0.007, _well_mat)
+			continue
 		var pos: Vector3 = sockets[i] + Vector3.BACK * 0.004
 		var bulb: MeshInstance3D = _mesh(_static_decor_root, pos, bulb_dome, _marquee_phase_mats[i % 3])
 		bulb.rotation.x = PI * 0.5
 
-	# 顶箱下方柔和琥珀金暗槽洗墙灯带（收于遮檐之下，避免对下方滚轮金框产生过曝反光）
-	_box(_static_decor_root, Vector3(0.0, 1.678, 0.456), Vector3(1.08, 0.006, 0.008), _marquee_wash_mat, 0.0015)
-	var wash_halo: MeshInstance3D = _halo(self, Vector3(0.0, 1.678, 0.464), Vector2(1.12, 0.058), AMBER_NEON)
-	(wash_halo.material_override as StandardMaterial3D).albedo_color.a = 0.28
+	# 顶箱下方柔和暗槽洗墙灯带（收于遮檐之下）
+	_box(_static_decor_root, Vector3(0.0, 1.678, 0.456), Vector3(1.02, 0.005, 0.008), _marquee_wash_mat, 0.0015)
+	var wash_halo: MeshInstance3D = _halo(self, Vector3(0.0, 1.678, 0.464), Vector2(1.06, 0.048), AMBER_NEON)
+	(wash_halo.material_override as StandardMaterial3D).albedo_color.a = 0.22
 
 
 func _build_reel_window_overlays() -> void:
-	# 1) 柔和偏上方的滚轮腔腹面补光（均匀打亮三列曲面滚轮而不产生中部灰白高光带）
+	# 低强度冷白补光，保留符号本色。
 	_bay_light = OmniLight3D.new()
 	_bay_light.visible = false
 	_bay_light.name = "ReelBayLight_Center"
-	_bay_light.position = Vector3(0.0, REEL_CENTER_Y + 0.055, 0.68)
-	_bay_light.light_color = Color("#f6f2ea")
-	_bay_light.light_energy = 0.24
-	_bay_light.omni_range = 1.25
+	_bay_light.position = Vector3(0.0, REEL_CENTER_Y + 0.065, 0.68)
+	_bay_light.light_color = Color("#e7dbff")
+	_bay_light.light_energy = 0.34
+	_bay_light.omni_range = 1.28
 	_bay_light.shadow_enabled = false
 	add_child(_bay_light)
 
@@ -2091,12 +2227,12 @@ func _build_reel_window_overlays() -> void:
 
 
 func _build_mid_waist_instrument_belt() -> void:
-	# --- A) 左侧 TITO 凭条打印机（x = -0.445，点击可主动退票结算全部机台额度） ---
+	# --- A) 左侧 TITO 凭条打印机（x = -0.445，统一黑客绿终端标识） ---
 	var tx: float = -0.445
-	_label(self, Vector3(tx - 0.014, BELT_CENTER_Y + 0.054, 0.464), "TITO", 0.024, GOLD_BRIGHT)
+	_mono_label(self, Vector3(tx - 0.014, BELT_CENTER_Y + 0.054, 0.464), "TITO", 0.023, MINT_VFD)
 	var tito_led: MeshInstance3D = _mesh(self, Vector3(tx + 0.076, BELT_CENTER_Y + 0.054, 0.464), _geo.dome(0.0040, 0.0038, 10, 4), _tito_led_mat)
 	tito_led.rotation.x = PI * 0.5
-	var tito_rim_mat: StandardMaterial3D = _make_lit(AMBER_NEON, 1.15)
+	var tito_rim_mat: StandardMaterial3D = _make_lit(AMBER_NEON, 0.88)
 	tito_rim_mat.roughness = 0.16
 	_tito_slot_rim = _mesh(
 		self,
@@ -2107,10 +2243,10 @@ func _build_mid_waist_instrument_belt() -> void:
 	_tito_slot_rim.name = "TitoSlotRim"
 	_cap_base_albedo[_tito_slot_rim] = AMBER_NEON
 	_cap_base_emission[_tito_slot_rim] = AMBER_NEON
-	_cap_base_glow[_tito_slot_rim] = 1.15
-	_cap_hover_glow[_tito_slot_rim] = 1.85
-	_tito_cashout_label = _label(self, Vector3(tx, BELT_CENTER_Y - 0.058, 0.462), "CASHOUT 退票", 0.0195, GOLD_BRIGHT)
-	_cap_caption_labels[_tito_slot_rim] = [[_tito_cashout_label, GOLD_BRIGHT]]
+	_cap_base_glow[_tito_slot_rim] = 0.88
+	_cap_hover_glow[_tito_slot_rim] = 1.65
+	_tito_cashout_label = _mono_label(self, Vector3(tx, BELT_CENTER_Y - 0.058, 0.462), "CASHOUT 退票", 0.0185, MINT_VFD)
+	_cap_caption_labels[_tito_slot_rim] = [[_tito_cashout_label, MINT_VFD]]
 	_attach_pickable_area(
 		self,
 		"TitoSlotArea",
@@ -2121,32 +2257,39 @@ func _build_mid_waist_instrument_belt() -> void:
 		false
 	)
 
-	# --- B) 中央独立镀铬+黄铜框 VFD 数码仪表窗（x = -0.088，对齐兑奖台扫描线荧光底纹 + 玻璃斜反光 + WIN 栏高亮） ---
+	# --- B) 中央黑客 CRT 绿磷终端仪表窗（x = -0.088，扫描线 + 等宽字体 + > 命令行提示符 + 中奖反显高亮） ---
 	var vx: float = -0.088
 	var vfd_bg: MeshInstance3D = _mesh(self, Vector3(vx, BELT_CENTER_Y, 0.4488), _geo.quad(Vector2(0.416, 0.142)), _vfd_back_mat)
 	vfd_bg.name = "MainVfdBackdrop"
 	vfd_bg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_box(_static_decor_root, Vector3(vx, BELT_CENTER_Y + 0.066, 0.4502), Vector3(0.398, 0.0028, 0.003), _mint_soft_lit, 0.0005)
+	var phosphor: MeshInstance3D = _halo(self, Vector3(vx, BELT_CENTER_Y, 0.479), Vector2(0.54, 0.245), MINT_VFD)
+	(phosphor.material_override as StandardMaterial3D).albedo_color.a = 0.18
+	_box(_static_decor_root, Vector3(vx, BELT_CENTER_Y + 0.066, 0.4502), Vector3(0.398, 0.0024, 0.003), _mint_soft_lit, 0.0005)
 
+	# 中奖时亮绿底块（BLEND_MODE_MIX 实体终端反显块，配深黑字体）
 	_vfd_win_bg_mat = StandardMaterial3D.new()
-	_vfd_win_bg_mat.albedo_color = Color(1.0, 0.34, 0.54, 0.0)
+	_vfd_win_bg_mat.albedo_color = Color(0.24, 1.0, 0.54, 0.0)
 	_vfd_win_bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_vfd_win_bg_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_vfd_win_bg_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_vfd_win_bg_mat.blend_mode = BaseMaterial3D.BLEND_MODE_MIX
 	_vfd_win_bg_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	var vfd_win_bg: MeshInstance3D = _mesh(self, Vector3(vx + 0.140, BELT_CENTER_Y + 0.025, 0.4498), _geo.quad(Vector2(0.128, 0.074)), _vfd_win_bg_mat)
+	var vfd_win_bg: MeshInstance3D = _mesh(self, Vector3(vx + 0.140, BELT_CENTER_Y + 0.015, 0.4504), _geo.quad(Vector2(0.126, 0.056)), _vfd_win_bg_mat)
 	vfd_win_bg.name = "VfdWinHighlightBg"
 	vfd_win_bg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	_mono_label(self, Vector3(vx - 0.140, BELT_CENTER_Y + 0.049, 0.4518), "CREDIT", 0.024, MINT_VFD)
-	_vfd_credit_label = _mono_label(self, Vector3(vx - 0.140, BELT_CENTER_Y + 0.012, 0.4518), "$0", 0.039, MINT_VFD)
-	_mono_label(self, Vector3(vx + 0.002, BELT_CENTER_Y + 0.049, 0.4518), "BET", 0.024, GOLD_BRIGHT)
-	_vfd_bet_label = _mono_label(self, Vector3(vx + 0.002, BELT_CENTER_Y + 0.012, 0.4518), "$5", 0.039, GOLD_BRIGHT)
-	_mono_label(self, Vector3(vx + 0.142, BELT_CENTER_Y + 0.049, 0.4518), "WIN", 0.024, TEXT_WIN)
-	_vfd_win_label = _mono_label(self, Vector3(vx + 0.142, BELT_CENTER_Y + 0.012, 0.4518), "$0", 0.039, TEXT_WIN)
-	_status_label = _label(self, Vector3(vx, BELT_CENTER_Y - 0.048, 0.4518), "READY • PULL OR [SPACE]", VFD_STATUS_HEIGHT, TEXT_WHITE)
+	_mono_label(self, Vector3(vx - 0.140, BELT_CENTER_Y + 0.050, 0.4518), "CREDIT", 0.022, CRT_HEADER)
+	_vfd_credit_label = _mono_label(self, Vector3(vx - 0.140, BELT_CENTER_Y + 0.014, 0.4518), "$0", 0.038, MINT_VFD)
+	_mono_label(self, Vector3(vx + 0.002, BELT_CENTER_Y + 0.050, 0.4518), "BET", 0.022, CRT_HEADER)
+	_vfd_bet_label = _mono_label(self, Vector3(vx + 0.002, BELT_CENTER_Y + 0.014, 0.4518), "$5", 0.038, MINT_VFD)
+	_mono_label(self, Vector3(vx + 0.142, BELT_CENTER_Y + 0.050, 0.4518), "WIN", 0.022, CRT_HEADER)
+	_vfd_win_label = _mono_label(self, Vector3(vx + 0.142, BELT_CENTER_Y + 0.014, 0.4524), "$0", 0.038, CRT_HEADER)
+	_mono_label(self, Vector3(vx - 0.188, BELT_CENTER_Y - 0.048, 0.4518), ">", 0.023, MINT_VFD)
+	_status_label = _mono_label(self, Vector3(vx - 0.004, BELT_CENTER_Y - 0.048, 0.4518), "READY • PULL OR [SPACE]", VFD_STATUS_HEIGHT, MINT_VFD)
+	_crt_cursor_label = _mono_label(self, Vector3(vx + 0.188, BELT_CENTER_Y - 0.048, 0.4518), "█", 0.020, MINT_VFD)
 
-	var vfd_glass: MeshInstance3D = _mesh(self, Vector3(vx, BELT_CENTER_Y, 0.4545), _geo.quad(Vector2(0.416, 0.142)), _vfd_glass_sheen)
+	# 略微鼓起的 CRT 玻璃，弧面两端坐入边框，字层留在玻璃后。
+	var lens: Mesh = _geo.cylindrical_patch(0.30, 0.416, -0.238, 0.238, 12)
+	var vfd_glass: MeshInstance3D = _mesh(self, Vector3(vx, BELT_CENTER_Y, 0.163), lens, _vfd_glass_sheen)
 	vfd_glass.name = "VfdGlassReflection"
 	vfd_glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
@@ -2155,7 +2298,7 @@ func _build_mid_waist_instrument_belt() -> void:
 	_label(self, Vector3(bx - 0.034, BELT_CENTER_Y + 0.068, 0.464), "INSERT BILL", 0.021, MINT_VFD)
 	var led_g: MeshInstance3D = _mesh(_static_decor_root, Vector3(bx + 0.078, BELT_CENTER_Y + 0.068, 0.464), _geo.dome(0.0036, 0.0035, 10, 4), _green_led_mat)
 	led_g.rotation.x = PI * 0.5
-	var led_a: MeshInstance3D = _mesh(_static_decor_root, Vector3(bx + 0.099, BELT_CENTER_Y + 0.068, 0.464), _geo.dome(0.0036, 0.0035, 10, 4), _amber_lit)
+	var led_a: MeshInstance3D = _mesh(_static_decor_root, Vector3(bx + 0.099, BELT_CENTER_Y + 0.068, 0.464), _geo.dome(0.0036, 0.0035, 10, 4), _bill_amber_led)
 	led_a.rotation.x = PI * 0.5
 
 	# $100 大面额双黄巡检状态灯 + 紫外青绿扫描束 + 赠额金粒（购买 high_bill_module 后激活）
@@ -2233,30 +2376,31 @@ func _build_mid_waist_instrument_belt() -> void:
 	)
 	trail_chev.rotation.x = 0.25
 
-	# 舒展 2×2 投钞面额键（$10 / $20 / $50 / $100，行距 0.039m）
+	# 舒展 2×2 投钞面额键（深色机械键帽 + 黑客绿背光，行距 0.039m）
 	_add_front_button(
 		self, "Bill_10", Vector3(bx - 0.087, BELT_CENTER_Y - 0.024, 0.459),
 		Vector2(0.150, 0.028), "$10", 0.024, _insert_bill.bind(10),
-		Color("#0c574b"), Color("#1ca38d"), false
+		Color("#25362d"), Color("#2eb85c"), false
 	)
 	_add_front_button(
 		self, "Bill_20", Vector3(bx + 0.087, BELT_CENTER_Y - 0.024, 0.459),
 		Vector2(0.150, 0.028), "$20", 0.024, _insert_bill.bind(20),
-		Color("#0c574b"), Color("#1ca38d"), false
+		Color("#25362d"), Color("#2eb85c"), false
 	)
 	_add_front_button(
 		self, "Bill_50", Vector3(bx - 0.087, BELT_CENTER_Y - 0.063, 0.459),
 		Vector2(0.150, 0.028), "$50", 0.024, _insert_bill.bind(50),
-		Color("#0c574b"), Color("#1ca38d"), false
+		Color("#25362d"), Color("#2eb85c"), false
 	)
 
-	# 大面额模块解锁后显示百元投钞键及实际赠送额度。
+	# 大面额模块解锁后显示百元投钞键及实际赠送额度（未解锁使用规范锁定灰 #6B6B78）。
 	_high_bill_blank_plate = Node3D.new()
 	_high_bill_blank_plate.name = "HighBillBlankPlate"
 	add_child(_high_bill_blank_plate)
-	_box(_high_bill_blank_plate, Vector3(bx + 0.087, BELT_CENTER_Y - 0.063, 0.462), Vector3(0.158, 0.036, 0.008), _steel_mat, 0.0025)
-	var locked_lbl: Label3D = _btn_label(_high_bill_blank_plate, Vector3(bx + 0.087, BELT_CENTER_Y - 0.063, 0.467), "LOCKED", 0.019, Color("#cfd8ec"), 10)
-	locked_lbl.outline_modulate = Color(0.05, 0.06, 0.10, 0.94)
+	var locked_plate_mat: StandardMaterial3D = _make_mat("32333b", 0.68, 0.16, &"polymer", 0.10)
+	_box(_high_bill_blank_plate, Vector3(bx + 0.087, BELT_CENTER_Y - 0.063, 0.462), Vector3(0.158, 0.036, 0.008), locked_plate_mat, 0.0025)
+	var locked_lbl: Label3D = _btn_label(_high_bill_blank_plate, Vector3(bx + 0.087, BELT_CENTER_Y - 0.063, 0.467), "LOCKED", 0.019, LOCKED_GRAY.lightened(0.22), 10)
+	locked_lbl.outline_modulate = Color(0.05, 0.06, 0.08, 0.94)
 
 	_high_bill_btn_group = Node3D.new()
 	_high_bill_btn_group.name = "HighBillGroup"
@@ -2279,19 +2423,28 @@ func _build_control_deck_buttons() -> void:
 	_deck_root.rotation.x = -(PI * 0.5 - tilt_rad)
 	add_child(_deck_root)
 
-	# 中央动态微型 VFD 副屏（扫描线荧光底板 + 顶部 LED 微饰条 + 动态双行读数 + 克制玻璃斜向反光）
+	# 中央动态微型黑客 CRT 副屏（扫描线荧光底板 + 中奖反显底块 + 等宽绿磷读数）
 	var mini_bg: MeshInstance3D = _mesh(_deck_root, Vector3(-0.072, 0.002, 0.0068), _geo.quad(Vector2(0.076, 0.066)), _mini_vfd_back_mat)
 	mini_bg.name = "MiniVfdBackdrop"
 	mini_bg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_mini_vfd_accent_mat = _make_lit(MINT_VFD, 1.15)
+	_mini_vfd_win_bg_mat = StandardMaterial3D.new()
+	_mini_vfd_win_bg_mat.albedo_color = Color(0.24, 1.0, 0.54, 0.0)
+	_mini_vfd_win_bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_mini_vfd_win_bg_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_mini_vfd_win_bg_mat.blend_mode = BaseMaterial3D.BLEND_MODE_MIX
+	_mini_vfd_win_bg_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	var mini_win_bg: MeshInstance3D = _mesh(_deck_root, Vector3(-0.072, 0.014, 0.0074), _geo.quad(Vector2(0.068, 0.026)), _mini_vfd_win_bg_mat)
+	mini_win_bg.name = "MiniVfdWinBg"
+	mini_win_bg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_mini_vfd_accent_mat = _make_lit(MINT_VFD, 1.05)
 	_box(_deck_root, Vector3(-0.072, 0.031, 0.0076), Vector3(0.066, 0.0024, 0.002), _mini_vfd_accent_mat, 0.0004)
-	_mini_vfd_top_label = _mono_label(_deck_root, Vector3(-0.072, 0.014, 0.0086), "5 线", 0.026, MINT_VFD)
-	_mini_vfd_bot_label = _mono_label(_deck_root, Vector3(-0.072, -0.014, 0.0086), "W×2", 0.026, GOLD_BRIGHT)
+	_mini_vfd_top_label = _mono_label(_deck_root, Vector3(-0.072, 0.014, 0.0088), "5 线", 0.025, MINT_VFD)
+	_mini_vfd_bot_label = _mono_label(_deck_root, Vector3(-0.072, -0.014, 0.0088), "W×2", 0.025, CRT_HEADER)
 	var mini_glass: MeshInstance3D = _mesh(_deck_root, Vector3(-0.072, 0.002, 0.0108), _geo.quad(Vector2(0.076, 0.066)), _vfd_glass_sheen)
 	mini_glass.name = "MiniVfdGlass"
 	mini_glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# 左下注区 1) 循环切注键（BET $5 / $10 / $25 + 动态副标 $1/$2/$5 /LINE）+ 上方三枚联动档位指示灯
+	# 左下注区 1) 靛紫机械键帽（BET $5 / $10 / $25）
 	var line_bet_now: int = SlotMachineConfig.get_line_bet(_selected_bet)
 	_bet_cycle_btn_cap = _add_deck_button(
 		_deck_root,
@@ -2302,8 +2455,8 @@ func _build_control_deck_buttons() -> void:
 		"$%d / LINE" % line_bet_now,
 		0.031,
 		_cycle_bet,
-		Color("#3a1b6e"),
-		Color("#8450ec"),
+		Color("#332651"),
+		Color("#9959df"),
 		false,
 		false
 	)
@@ -2322,7 +2475,7 @@ func _build_control_deck_buttons() -> void:
 		_bet_tier_pip_mats.append(pmat)
 		_box(_deck_root, Vector3(px, 0.050, 0.0125), Vector3(0.020, 0.0065, 0.003), pmat, 0.0008)
 
-	# 左下注区 2) MAX 顶注一键转（上限随阶段解锁动态显示 MAX $25 / MAX $50 / MAX $100）
+	# 左下注区 2) 深琥珀机械键帽（MAX 顶注键）
 	_bet_max_btn_cap = _add_deck_button(
 		_deck_root,
 		"BetMaxBtn",
@@ -2332,14 +2485,14 @@ func _build_control_deck_buttons() -> void:
 		"5 LINES",
 		0.0305,
 		_on_bet_max_pressed,
-		Color("#8f4f07"),
-		Color("#e8951c"),
+		Color("#703733"),
+		Color("#ed9e42"),
 		true,
 		false
 	)
 	_bet_max_main_label = _bet_max_btn_cap.get_node_or_null("MainCaption") as Label3D
 
-	# 右运行区 3) AUTO 自动连转（激活时切换翡翠绿发光 + ● ON 指示）
+	# 右运行区 3) 深蓝机械键帽（AUTO 自动连转，开启时切磷光绿）
 	_auto_btn_cap = _add_deck_button(
 		_deck_root,
 		"AutoSpinBtn",
@@ -2349,14 +2502,14 @@ func _build_control_deck_buttons() -> void:
 		"OFF",
 		0.034,
 		_toggle_auto_spin,
-		Color("#103c72"),
-		Color("#2e82de"),
+		Color("#182c56"),
+		Color("#437dda"),
 		false,
 		false
 	)
 	_auto_btn_sub_label = _auto_btn_cap.get_node_or_null("SubCaption") as Label3D
 
-	# 右运行区 4) 超宽大红 SPIN 主键（彻底去除穿模前景 _halo，改用护圈底缝溢光 + 1.8Hz 待机呼吸脉冲）
+	# 右运行区 4) 保留经典工业大红 SPIN 急停键
 	_spin_btn_cap = _add_deck_button(
 		_deck_root,
 		"SpinBtn",
@@ -2366,8 +2519,8 @@ func _build_control_deck_buttons() -> void:
 		"",
 		0.054,
 		_trigger_spin_from_button,
-		Color("#cc1329"),
-		Color("#ff2c47"),
+		Color("#bf1828"),
+		Color("#ff3248"),
 		true,
 		true
 	)
@@ -2386,6 +2539,8 @@ func _build_belly_glass_and_hopper_fx() -> void:
 	belly_art.name = "BellyArtwork"
 	var belly_sheen: MeshInstance3D = _mesh(self, Vector3(0.0, 0.556, 0.4405), _geo.quad(Vector2(0.958, 0.168)), _art_glass_sheen)
 	belly_sheen.name = "BellyGlassSheen"
+	belly_sheen.rotation.z = PI
+	belly_sheen.transparency = 0.29
 	belly_sheen.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	# 2) 底部落币斗内部暖金灯条、大奖局部补光与金色筹币/火花弹跳粒子
@@ -2399,6 +2554,9 @@ func _build_belly_glass_and_hopper_fx() -> void:
 	_hopper_light.omni_range = 0.85
 	_hopper_light.shadow_enabled = false
 	add_child(_hopper_light)
+
+	var tray_glow: MeshInstance3D = _halo(self, Vector3(0, 0.34, 0.502), Vector2(0.79, 0.205), Color("#ff9c36"))
+	(tray_glow.material_override as StandardMaterial3D).albedo_color.a = 0.43
 
 	var coin_mesh: CylinderMesh = CylinderMesh.new()
 	coin_mesh.top_radius = 0.014
@@ -2933,8 +3091,8 @@ func _refresh_auto_button_visual() -> void:
 	var mat: StandardMaterial3D = _auto_btn_cap.material_override as StandardMaterial3D
 	if mat == null:
 		return
-	var fill_c: Color = Color("#0c8259") if _auto_spin else Color("#103c72")
-	var glow_c: Color = Color("#3cdca6") if _auto_spin else Color("#2e82de")
+	var fill_c: Color = Color("#157a44") if _auto_spin else Color("#182c56")
+	var glow_c: Color = Color("#3cff8a") if _auto_spin else Color("#437dda")
 	_cap_base_albedo[_auto_btn_cap] = fill_c
 	_cap_base_emission[_auto_btn_cap] = glow_c
 	mat.albedo_color = fill_c
@@ -3056,6 +3214,7 @@ func _sync_upgrades() -> void:
 	_set_button_group_enabled(_turbo_prop, GameState.has_upgrade(Catalog.ID_SLOT_TURBO_MOTOR))
 
 	var brake_lv: int = GameState.get_upgrade_level(Catalog.ID_SLOT_MAGNETIC_BRAKE)
+	_drive_loom.visible = brake_lv == 0
 	if _brake_prop_lv1 != null:
 		_brake_prop_lv1.visible = brake_lv >= 1
 	if _brake_prop_lv2 != null:
@@ -3090,11 +3249,14 @@ func _refresh_displays() -> void:
 		_vfd_win_label.text = "$%d" % last_win
 		if final_win > 0:
 			var big_w: bool = (_active_result != null and _active_result.is_big_win()) or final_win >= 100
-			_vfd_win_label.modulate = Color("#ffe278") if big_w else Color("#ff7ba5")
+			# 终端反显高亮：亮绿底黑字（大奖叠加琥珀金底块）
+			_vfd_win_label.modulate = CRT_WIN_INK
+			_vfd_win_label.outline_size = 0
 			if _vfd_win_bg_mat != null:
-				_vfd_win_bg_mat.albedo_color = Color(1.0, 0.72, 0.24, 0.44) if big_w else Color(1.0, 0.30, 0.55, 0.36)
+				_vfd_win_bg_mat.albedo_color = Color(1.0, 0.82, 0.25, 0.94) if big_w else Color(0.24, 1.0, 0.54, 0.92)
 		else:
-			_vfd_win_label.modulate = TEXT_WIN
+			_vfd_win_label.modulate = CRT_HEADER
+			_vfd_win_label.outline_size = 6
 			if _vfd_win_bg_mat != null:
 				_vfd_win_bg_mat.albedo_color.a = 0.0
 	_refresh_mini_vfd()
@@ -3193,8 +3355,8 @@ func _set_status(msg: String) -> void:
 	if _status_label != null:
 		_status_label.text = msg
 		var size_px: int = _status_label.font_size
-		var width_px: float = _font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, size_px).x
-		_status_label.pixel_size = minf(VFD_STATUS_HEIGHT / float(size_px), 0.396 / maxf(width_px, 1.0))
+		var width_px: float = _mono_font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, size_px).x
+		_status_label.pixel_size = minf(VFD_STATUS_HEIGHT / float(size_px), 0.352 / maxf(width_px, 1.0))
 
 
 func _sync_slot_state() -> void:
@@ -3615,6 +3777,8 @@ func _on_machine_credit_changed(_credit: int) -> void:
 func _sync_machine_lights() -> void:
 	var focused: bool = _at_machine and is_mode_active
 	_bay_light.visible = focused
+	for rail_light: OmniLight3D in _rail_lights:
+		rail_light.visible = focused
 	if _candle_light != null:
 		_candle_light.visible = focused
 	_near_miss_light.visible = focused and _near_miss_active
@@ -3708,35 +3872,43 @@ func _refresh_mini_vfd() -> void:
 	if _mini_vfd_top_label == null or _mini_vfd_bot_label == null:
 		return
 	var accent_col: Color = MINT_VFD
+	var mini_win_col: Color = Color(0.24, 1.0, 0.54, 0.0)
 	if _near_miss_active:
 		_mini_vfd_top_label.text = "HOLD"
 		_mini_vfd_top_label.modulate = GOLD_BRIGHT
+		_mini_vfd_top_label.outline_size = 6
 		_mini_vfd_bot_label.text = "轴 3"
 		_mini_vfd_bot_label.modulate = CRIMSON_NEON
 		accent_col = GOLD_BRIGHT
 	elif _is_spinning:
 		_mini_vfd_top_label.text = "SPIN"
-		_mini_vfd_top_label.modulate = AMBER_NEON
+		_mini_vfd_top_label.modulate = MINT_VFD
+		_mini_vfd_top_label.outline_size = 6
 		_mini_vfd_bot_label.text = "5 线"
-		_mini_vfd_bot_label.modulate = MINT_VFD
-		accent_col = AMBER_NEON
+		_mini_vfd_bot_label.modulate = CRT_HEADER
+		accent_col = MINT_VFD
 	elif _active_result != null and _active_result.total_payout > 0:
 		var big_w: bool = _active_result.is_big_win()
 		_mini_vfd_top_label.text = "JP!" if _active_result.is_jackpot else "WIN!"
-		_mini_vfd_top_label.modulate = Color("#ffe378") if big_w else TEXT_WIN
+		_mini_vfd_top_label.modulate = CRT_WIN_INK
+		_mini_vfd_top_label.outline_size = 0
 		_mini_vfd_bot_label.text = "中%d线" % maxi(1, _active_result.winning_lines.size())
-		_mini_vfd_bot_label.modulate = GOLD_BRIGHT if big_w else MINT_VFD
+		_mini_vfd_bot_label.modulate = GOLD_BRIGHT if big_w else TEXT_WIN
 		accent_col = GOLD_BRIGHT if big_w else TEXT_WIN
+		mini_win_col = Color(1.0, 0.82, 0.25, 0.92) if big_w else Color(0.24, 1.0, 0.54, 0.92)
 	else:
 		var has_weighted: bool = GameState.has_upgrade(Catalog.ID_SLOT_WEIGHTED_LEVER)
 		_mini_vfd_top_label.text = "5 线"
 		_mini_vfd_top_label.modulate = MINT_VFD
+		_mini_vfd_top_label.outline_size = 6
 		_mini_vfd_bot_label.text = "W×3" if has_weighted else "W×2"
-		_mini_vfd_bot_label.modulate = Color("#ffe56b") if has_weighted else GOLD_BRIGHT
+		_mini_vfd_bot_label.modulate = GOLD_BRIGHT if has_weighted else CRT_HEADER
 		accent_col = GOLD_BRIGHT if has_weighted else MINT_VFD
 	if _mini_vfd_accent_mat != null:
 		_mini_vfd_accent_mat.albedo_color = accent_col
 		_mini_vfd_accent_mat.emission = accent_col
+	if _mini_vfd_win_bg_mat != null:
+		_mini_vfd_win_bg_mat.albedo_color = mini_win_col
 
 
 func _update_cabinet_lighting_matrix(delta: float) -> void:
@@ -3744,17 +3916,19 @@ func _update_cabinet_lighting_matrix(delta: float) -> void:
 	var has_win: bool = not _winning_line_indices.is_empty()
 	var is_big: bool = has_win and _active_result != null and (_active_result.is_big_win() or _active_result.is_jackpot)
 
-	# 1) 机顶双色警报塔灯 + 左右霓虹立柱 + 顶洗墙灯 + 落币斗暖金灯协同联动
-	var amber_e: float = 0.44
+	# 1) 机顶双色警报塔灯 + 双色霓虹灯管+ 顶洗墙灯 + 落币斗暖金灯协同联动
+	var amber_e: float = 0.42
 	var crimson_e: float = 0.16
 	var candle_light_e: float = 0.14
 	var candle_light_col: Color = AMBER_NEON
-	var left_rail_e: float = 1.55
-	var right_rail_e: float = 1.48
-	var wash_e: float = 0.85
+	var left_rail_e: float = 1.04
+	var right_rail_e: float = 0.98
+	var left_halo_a: float = 0.34
+	var right_halo_a: float = 0.34
+	var wash_e: float = 0.55
 	# 待机只亮灯带，中奖时才让点光源占用 Compatibility 的光源槽位。
 	var hopper_light_e: float = 0.0
-	var hopper_strip_e: float = 1.12
+	var hopper_strip_e: float = 0.85
 
 	if _near_miss_active:
 		var nm_pulse: float = 0.5 + 0.5 * sin(_cabinet_fx_time * 24.0)
@@ -3762,9 +3936,11 @@ func _update_cabinet_lighting_matrix(delta: float) -> void:
 		crimson_e = 0.20 + (1.0 - nm_pulse) * 0.55
 		candle_light_e = 0.30 + nm_pulse * 1.15
 		candle_light_col = GOLD_BRIGHT
-		left_rail_e = 1.25 + nm_pulse * 1.15
-		right_rail_e = 1.25 + (1.0 - nm_pulse) * 1.15
-		wash_e = 1.20 + nm_pulse * 1.25
+		left_rail_e = 1.15 + nm_pulse * 1.10
+		right_rail_e = 1.15 + (1.0 - nm_pulse) * 1.10
+		left_halo_a = 0.42 + nm_pulse * 0.34
+		right_halo_a = 0.42 + (1.0 - nm_pulse) * 0.34
+		wash_e = 1.05 + nm_pulse * 1.05
 	elif is_big:
 		var strobe_a: float = 0.5 + 0.5 * sin(_cabinet_fx_time * 22.0)
 		var strobe_b: float = 0.5 + 0.5 * sin(_cabinet_fx_time * 22.0 + PI)
@@ -3772,9 +3948,11 @@ func _update_cabinet_lighting_matrix(delta: float) -> void:
 		crimson_e = 0.48 + strobe_b * 2.85
 		candle_light_e = 1.45 + 0.45 * absf(sin(_cabinet_fx_time * 11.0))
 		candle_light_col = AMBER_NEON.lerp(CRIMSON_NEON, strobe_b)
-		left_rail_e = 1.55 + strobe_b * 1.35
-		right_rail_e = 1.55 + strobe_a * 1.35
-		wash_e = 1.55 + strobe_a * 1.20
+		left_rail_e = 1.45 + strobe_b * 1.20
+		right_rail_e = 1.45 + strobe_a * 1.20
+		left_halo_a = 0.52 + strobe_b * 0.38
+		right_halo_a = 0.52 + strobe_a * 0.38
+		wash_e = 1.40 + strobe_a * 1.05
 		hopper_light_e = 1.25 + strobe_a * 0.45
 		hopper_strip_e = 1.85 + strobe_a * 1.10
 	elif has_win:
@@ -3784,9 +3962,11 @@ func _update_cabinet_lighting_matrix(delta: float) -> void:
 		crimson_e = 0.36 + wave_b * 2.15
 		candle_light_e = 0.72 + wave_a * 0.32
 		candle_light_col = AMBER_NEON.lerp(CRIMSON_NEON, wave_b)
-		left_rail_e = 1.40 + wave_b * 0.85
-		right_rail_e = 1.40 + wave_a * 0.85
-		wash_e = 1.35 + wave_a * 0.85
+		left_rail_e = 1.35 + wave_b * 0.85
+		right_rail_e = 1.35 + wave_a * 0.85
+		left_halo_a = 0.48 + wave_b * 0.32
+		right_halo_a = 0.48 + wave_a * 0.32
+		wash_e = 1.20 + wave_a * 0.75
 		hopper_light_e = 0.48 + wave_a * 0.20
 		hopper_strip_e = 1.40 + wave_a * 0.55
 	elif _is_spinning:
@@ -3794,8 +3974,10 @@ func _update_cabinet_lighting_matrix(delta: float) -> void:
 		amber_e = 0.60 + spin_wave * 0.45
 		crimson_e = 0.24
 		candle_light_e = 0.24
-		left_rail_e = 1.45 + spin_wave * 0.30
-		right_rail_e = 1.45 + (1.0 - spin_wave) * 0.30
+		left_rail_e = 1.08 + spin_wave * 0.32
+		right_rail_e = 1.08 + (1.0 - spin_wave) * 0.32
+		left_halo_a = 0.38 + spin_wave * 0.14
+		right_halo_a = 0.38 + (1.0 - spin_wave) * 0.14
 
 	if _candle_amber_mat != null:
 		_candle_amber_mat.emission_energy_multiplier = amber_e
@@ -3812,6 +3994,11 @@ func _update_cabinet_lighting_matrix(delta: float) -> void:
 		_crimson_lit.emission_energy_multiplier = left_rail_e
 	if _amber_lit != null:
 		_amber_lit.emission_energy_multiplier = right_rail_e
+		_bill_amber_led.emission_energy_multiplier = right_rail_e
+	if _left_rail_halo != null and _left_rail_halo.material_override != null:
+		(_left_rail_halo.material_override as StandardMaterial3D).albedo_color = Color(Color.WHITE, left_halo_a)
+	if _right_rail_halo != null and _right_rail_halo.material_override != null:
+		(_right_rail_halo.material_override as StandardMaterial3D).albedo_color = Color(Color.WHITE, right_halo_a)
 	if _marquee_wash_mat != null:
 		_marquee_wash_mat.emission_energy_multiplier = wash_e
 	if _hopper_light != null:
@@ -3820,17 +4007,19 @@ func _update_cabinet_lighting_matrix(delta: float) -> void:
 	if _hopper_strip_mat != null:
 		_hopper_strip_mat.emission_energy_multiplier = hopper_strip_e
 
-	# 2) 中央微型 VFD 与主 VFD WIN 栏在中奖/听牌时的轻柔脉冲
+	# 2) 黑客终端闪烁方块光标 + 中奖反显底块脉冲
+	if _crt_cursor_label != null:
+		_crt_cursor_label.visible = fmod(_cabinet_fx_time * 1.8, 1.0) < 0.56
 	if _near_miss_active and _mini_vfd_top_label != null:
 		var p_nm: float = 0.5 + 0.5 * sin(_cabinet_fx_time * 18.0)
 		_mini_vfd_top_label.modulate = GOLD_BRIGHT.lerp(Color.WHITE, p_nm * 0.55)
 	elif has_win:
 		var p_w: float = 0.5 + 0.5 * sin(_cabinet_fx_time * 8.0)
-		if _mini_vfd_top_label != null:
-			var base_t: Color = Color("#ffe378") if is_big else TEXT_WIN
-			_mini_vfd_top_label.modulate = base_t.lerp(Color.WHITE, p_w * 0.42)
+		var win_bg_col: Color = Color("#ffd23f").lerp(Color("#3cff8a"), 0.35 + p_w * 0.45) if is_big else Color("#3cff8a").lerp(Color("#88ffb8"), p_w * 0.35)
 		if _vfd_win_bg_mat != null:
-			_vfd_win_bg_mat.albedo_color.a = (0.34 if is_big else 0.26) + p_w * 0.22
+			_vfd_win_bg_mat.albedo_color = Color(win_bg_col.r, win_bg_col.g, win_bg_col.b, 0.88 + p_w * 0.10)
+		if _mini_vfd_win_bg_mat != null:
+			_mini_vfd_win_bg_mat.albedo_color = Color(win_bg_col.r, win_bg_col.g, win_bg_col.b, 0.88 + p_w * 0.10)
 
 
 func _trigger_hopper_big_win_fx() -> void:
@@ -4109,6 +4298,8 @@ func _make_button_cap_mat(fill_col: Color, glow_col: Color, base_glow: float) ->
 	cap_mat.roughness = 0.44
 	cap_mat.metallic = 0.0
 	cap_mat.metallic_specular = 0.14
+	cap_mat.detail_enabled = true
+	cap_mat.detail_albedo = AgedSurfaces.scuffed_acrylic()
 	cap_mat.clearcoat_enabled = false
 	cap_mat.emission_enabled = true
 	cap_mat.emission = glow_col

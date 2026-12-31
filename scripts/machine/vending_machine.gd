@@ -1,5 +1,8 @@
 extends Node3D
 
+const Retrofit = preload("res://scripts/machine/pull_tab_retrofit.gd")
+const RoomNeon = preload("res://scripts/scene/room_neon.gd")
+const Aged = preload("res://scripts/slot/slot_aged_surfaces.gd")
 const Detail = preload("res://scripts/scene/machined_detail.gd")
 
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
@@ -28,8 +31,11 @@ const DEFAULT_SELECTED_COLUMN: int = 2
 # 最窄票仓玻璃宽 140 mm，光幕半宽 22 mm，两侧各留 2 mm。
 const SCANNER_TRAVEL: float = 0.046
 const RELOAD_SLIDE_TIME: float = 0.44
-const MINT: Color = Color("65ffbe")
-const WARM: Color = Color("ffde87")
+const MINT: Color = Color("34d966")
+const CRT_BRIGHT: Color = Color("3cff8a")
+const CRT_HEADER: Color = Color("24a84d")
+const PT_CYAN: Color = Color("3fd8ff")
+const WARM: Color = Color("f2e8d0")
 const NOTE_SLOT: Vector3 = Vector3(0.404, 0.625, 0.082)
 
 var _themes: Array[TicketThemeData] = DefaultThemes.create_all()
@@ -64,22 +70,27 @@ var _stack: Array[Node3D] = []
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
 var _font: SystemFont = SystemFont.new()
-var _ink: StandardMaterial3D = _material(Color("0b0c18"))
-var _steel: StandardMaterial3D = _material(Color("555876"))
-var _bezel_metal: StandardMaterial3D = _material(Color("68708f"))
-var _well_mat: StandardMaterial3D = _material(Color("06070f"))
-var _chrome: StandardMaterial3D = _material(Color("c6cee4"))
-var _metal: StandardMaterial3D = _material(Color("32314b"))
-var _polymer: StandardMaterial3D = _material(Color("1c1d28"))
-var _rubber_mat: StandardMaterial3D = _material(Color("1c1d26"))
-var _rail: StandardMaterial3D = _material(Color("7b7a9e"))
-var _gold: StandardMaterial3D = _material(Color("da9750"), 0.22)
-var _active: StandardMaterial3D = _material(WARM, 1.2)
+var _mono_font: SystemFont = SystemFont.new()
+var _ink: StandardMaterial3D = _material(Color("0b0f11"))
+var _steel: StandardMaterial3D = Aged.serviced_metal(&"steel", 2.35, Color("adaeb9"))
+var _bezel_metal: StandardMaterial3D = Aged.serviced_metal(&"gunmetal", 2.2)
+var _well_mat: StandardMaterial3D = _material(Color("080b0c"))
+var _chrome: StandardMaterial3D = Aged.serviced_metal(&"steel", 2.75)
+var _metal: StandardMaterial3D = Aged.serviced_metal(&"petrol", 1.78)
+var _panel: StandardMaterial3D = Aged.serviced_metal(&"blue", 2.35)
+var _sage: StandardMaterial3D = Aged.serviced_metal(&"blue", 1.85, Color("aacbbc"))
+var _polymer: StandardMaterial3D = _material(Color("242829"))
+var _rubber_mat: StandardMaterial3D = _material(Color("16191a"))
+var _rail: StandardMaterial3D = Aged.serviced_metal(&"steel", 2.35, Color("adaeb9"))
+var _gold: StandardMaterial3D = Aged.serviced_metal(&"brass", 2.65)
+var _active: StandardMaterial3D = _material(PT_CYAN, 0.80)
 var _amber_led: StandardMaterial3D = _material(Color("ffad3b"), 1.35)
-var _green_led: StandardMaterial3D = _material(Color("3dff9c"), 1.35)
+var _green_led: StandardMaterial3D = _material(Color("3cff8a"), 1.35)
 var _paper: StandardMaterial3D = _material(Color("fff4cd"), 0.52)
 var _glass: StandardMaterial3D
 var _pouch_glass: StandardMaterial3D
+var _crt_back_mat: StandardMaterial3D
+var _crt_sheen_mat: StandardMaterial3D
 var _flap_mat: StandardMaterial3D
 var _cap_grad_tex: ImageTexture
 var _cap_lens_mat: StandardMaterial3D
@@ -97,6 +108,9 @@ var _intake_roller: Node3D
 var _intake_time: float = 0.0
 var _delivery_roller: Node3D
 var _flap: Node3D
+var _retrofit: Retrofit = Retrofit.new()
+var _feed_channel: Label3D
+var _feed_readout: Label3D
 var _feed_time: float = 0.0
 var _feed_lane: int = 0
 var _reload_cover: Node3D
@@ -140,34 +154,38 @@ var _magnet_sparks: Array[MeshInstance3D] = []
 func _ready() -> void:
 	_font.font_names = PackedStringArray(["Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", "Arial"])
 	_font.font_weight = 800
-	_steel.metallic = 0.52
-	_steel.roughness = 0.36
-	_surfaces.apply(_steel, &"brushed", 0.12)
-	_bezel_metal.metallic = 0.56
-	_bezel_metal.roughness = 0.27
-	_surfaces.apply(_bezel_metal, &"brushed", 0.09)
-	_well_mat.metallic = 0.0
-	_well_mat.roughness = 0.92
-	_well_mat.metallic_specular = 0.12
-	_chrome.metallic = 0.88
-	_chrome.roughness = 0.19
-	_surfaces.apply(_chrome, &"chrome", 0.06)
-	_metal.metallic = 0.30
-	_metal.roughness = 0.44
-	_surfaces.apply(_metal, &"powder", 0.10)
+	_mono_font.font_names = PackedStringArray(["Consolas", "Bahnschrift", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI"])
+	_mono_font.font_weight = 900
+	_well_mat.metallic = 0.02
+	_well_mat.roughness = 0.94
+	_well_mat.metallic_specular = 0.06
 	_polymer.metallic = 0.04
-	_polymer.roughness = 0.68
-	_surfaces.apply(_polymer, &"polymer", 0.18)
+	_polymer.roughness = 0.70
+	_surfaces.apply(_polymer, &"polymer", 0.14)
 	_rubber_mat.metallic = 0.0
-	_rubber_mat.roughness = 0.86
-	_surfaces.apply(_rubber_mat, &"rubber_rib", 0.32)
-	_gold.metallic = 0.58
-	_gold.roughness = 0.32
-	_surfaces.apply(_gold, &"brushed", 0.09)
-	_rail.metallic = 0.38
-	_rail.roughness = 0.32
+	_rubber_mat.roughness = 0.90
+	_surfaces.apply(_rubber_mat, &"rubber_rib", 0.22)
 	_glass = _make_glass_material()
 	_pouch_glass = _make_pouch_glass_material()
+	var vfd_tex: ImageTexture = _surfaces.vfd_backdrop(Vector2i(512, 128))
+	_crt_back_mat = StandardMaterial3D.new()
+	_crt_back_mat.albedo_color = Color(0.10, 0.34, 0.16)
+	_crt_back_mat.albedo_texture = vfd_tex
+	_crt_back_mat.emission_enabled = true
+	_crt_back_mat.emission = Color("#1e7d36")
+	_crt_back_mat.emission_texture = vfd_tex
+	_crt_back_mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+	_crt_back_mat.emission_energy_multiplier = 0.72
+	_crt_back_mat.roughness = 0.46
+	_crt_back_mat.metallic_specular = 0.14
+	_crt_sheen_mat = StandardMaterial3D.new()
+	_crt_sheen_mat.albedo_texture = _surfaces.acrylic_sheen(Vector2i(256, 96), 0.12, 0.06)
+	_crt_sheen_mat.albedo_color = Color(0.32, 0.92, 0.48, 0.24)
+	_crt_sheen_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_crt_sheen_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_crt_sheen_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_crt_sheen_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_crt_sheen_mat.render_priority = 1
 	_flap_mat = _make_chute_flap_material()
 	_cap_grad_tex = _surfaces.button_cap_gradient(Vector2i(256, 256))
 	_cap_lens_mat = _make_button_lens_material()
@@ -286,54 +304,105 @@ func _screw_cross(parent: Node3D, pos: Vector3, radius: float = 0.006, axis: Vec
 	slot_b.quaternion = rot * Quaternion(Vector3.BACK, 0.4)
 
 
+func _crt_label(parent: Node3D, pos: Vector3, caption: String, height: float, tint: Color = MINT) -> Label3D:
+	var label: Label3D = Label3D.new()
+	label.position = pos
+	label.font = _mono_font
+	label.font_size = 64
+	label.pixel_size = height / 64.0
+	label.outline_size = 5
+	label.outline_modulate = Color("#05170b")
+	label.modulate = tint
+	label.text = caption
+	parent.add_child(label)
+	return label
+
+
 func _build_cabinet() -> void:
-	# 前门接在主场景的金属柜体与灯箱下方，局部 z = 0 是门板表面。
-	_box(self, Vector3(0, 0.90, -0.10), Vector3(1.38, 1.515, 0.20), _metal, 0.029)
-	_box(self, Vector3(0, 1.235, 0.001), Vector3(1.318, 0.822, 0.029), _ink, 0.012)
+	# 前门接在主场景的石油蓝/灰绿分段主机柜体与灯箱下方，局部 z = 0 是门板表面。
+	_box(self, Vector3(0, 1.048, -0.10), Vector3(1.38, 1.218, 0.20), _metal, 0.028)
+	_box(self, Vector3(0, 0.292, -0.10), Vector3(1.38, 0.298, 0.20), _sage, 0.020)
+	_box(self, Vector3(0, 1.235, 0.001), Vector3(1.318, 0.822, 0.029), _metal, 0.012)
 
-	# 机身正面不锈钢竖向压边饰条、列间立柱与区隔横档
-	_box(self, Vector3(0, 1.651, 0.012), Vector3(1.348, 0.014, 0.036), _chrome, 0.004)
-	_box(self, Vector3(0, 0.818, 0.014), Vector3(1.306, 0.012, 0.036), _chrome, 0.003)
-	_box(self, Vector3(0, 0.436, 0.014), Vector3(1.306, 0.011, 0.034), _chrome, 0.003)
-	_box(self, Vector3(0, 0.148, 0.012), Vector3(1.348, 0.014, 0.036), _steel, 0.004)
+	# 机身正面石油蓝上中段厚壳框 + 深炭/枪灰压边饰条、列间立柱与区隔横档
+	_box(self, Vector3(0, 1.651, 0.012), Vector3(1.348, 0.016, 0.036), _metal, 0.004)
+	_box(self, Vector3(0, 0.818, 0.014), Vector3(1.318, 0.016, 0.036), _metal, 0.003)
+	_box(self, Vector3(0, 0.436, 0.014), Vector3(1.318, 0.014, 0.038), _bezel_metal, 0.003)
+	_box(self, Vector3(0, 0.148, 0.012), Vector3(1.348, 0.014, 0.036), _bezel_metal, 0.004)
 	for mullion_x: float in [-0.2135, 0.2135]:
-		_box(self, Vector3(mullion_x, 1.235, 0.032), Vector3(0.014, 0.814, 0.038), _chrome, 0.003)
+		_box(self, Vector3(mullion_x, 1.235, 0.032), Vector3(0.014, 0.814, 0.038), _panel, 0.003)
 	for side_trim: int in [-1, 1]:
-		_box(self, Vector3(side_trim * 0.648, 0.902, 0.018), Vector3(0.012, 1.494, 0.044), _chrome, 0.003)
+		_box(self, Vector3(side_trim * 0.648, 1.045, 0.018), Vector3(0.016, 1.210, 0.044), _metal, 0.003)
+		_box(self, Vector3(side_trim * 0.648, 0.292, 0.018), Vector3(0.014, 0.292, 0.044), _bezel_metal, 0.003)
 
-	# 左侧全高霓虹导轨 + 左侧重型门轴铰链；右侧霓虹导轨在腰部断开嵌入实体 T-Handle 安全门锁。
+	# 护笼灯管与房间左右同色；右侧在腰部断开嵌入实体 T-Handle 安全门锁。
 	for side: int in [-1, 1]:
-		var tint: Color = Color("c85bff") if side < 0 else Color("509fff")
+		var hue: Color = RoomNeon.hue(GameModeRegistry.MODE_PULL_TAB, side)
+		var tube: StandardMaterial3D = RoomNeon.pull_tab_rail(side)
 		var rail: Vector3 = Vector3(0.686 * side, 0.91, 0)
-		_box(self, rail, Vector3(0.064, 1.49, 0.076), _steel, 0.016)
-		_box(self, rail + Vector3(side * 0.032, 0.0, 0.004), Vector3(0.006, 1.475, 0.056), _chrome, 0.002)
+		_box(self, rail, Vector3(0.064, 1.49, 0.076), _bezel_metal, 0.016)
+		_box(self, rail + Vector3(side * 0.032, 0.0, 0.004), Vector3(0.006, 1.475, 0.056), _steel, 0.002)
 		if side < 0:
-			_box(self, rail + Vector3.BACK * 0.037, Vector3(0.036, 1.39, 0.014), _ink)
-			_box(self, rail + Vector3.BACK * 0.046, Vector3(0.016, 1.375, 0.013), _material(tint, 1.5))
-			_halo(rail + Vector3.BACK * 0.055, Vector2(0.11, 2.0), tint)
+			_box(self, rail + Vector3.BACK * 0.037, Vector3(0.036, 1.39, 0.014), _well_mat)
+			_box(self, rail + Vector3.BACK * 0.046, Vector3(0.015, 1.375, 0.012), tube)
+			_halo(rail + Vector3.BACK * 0.055, Vector2(0.075, 1.72), Color(hue, 0.32))
+			# 防爆护笼竖筋与横向箍环
+			for gx: float in [-0.011, 0.011]:
+				_box(self, rail + Vector3(gx, 0.0, 0.056), Vector3(0.0036, 1.370, 0.0048), _bezel_metal, 0.001)
+			for hi: int in range(11):
+				var hy: float = lerpf(0.27, 1.54, float(hi) / 10.0)
+				_box(self, Vector3(rail.x, hy, 0.0565), Vector3(0.036, 0.0058, 0.0065), _bezel_metal, 0.001)
 			for y: float in [0.2, 1.618]:
 				var pin: Vector3 = Vector3(rail.x, y, 0.056)
 				_box(self, pin, Vector3(0.065, 0.042, 0.024), _steel, 0.005)
-				_box(self, pin + Vector3(0, 0, 0.011), Vector3(0.056, 0.006, 0.004), _chrome, 0.001)
+				_box(self, pin + Vector3(0, 0, 0.011), Vector3(0.056, 0.006, 0.004), _bezel_metal, 0.001)
 				_screw_cross(self, pin + Vector3.BACK * 0.013, 0.0075)
 		else:
-			# 右侧霓虹分上下两段，中间留出 T-Handle 嵌入式门锁腔
+			# 右侧冷阴极灯管分上下两段，中间留出 T-Handle 嵌入式门锁腔
 			var upper_center: Vector3 = Vector3(rail.x, 1.285, 0.0)
 			var lower_center: Vector3 = Vector3(rail.x, 0.455, 0.0)
-			_box(self, upper_center + Vector3.BACK * 0.037, Vector3(0.036, 0.64, 0.014), _ink)
-			_box(self, upper_center + Vector3.BACK * 0.046, Vector3(0.016, 0.625, 0.013), _material(tint, 1.5))
-			_halo(upper_center + Vector3.BACK * 0.055, Vector2(0.11, 0.88), tint)
-			_box(self, lower_center + Vector3.BACK * 0.037, Vector3(0.036, 0.50, 0.014), _ink)
-			_box(self, lower_center + Vector3.BACK * 0.046, Vector3(0.016, 0.485, 0.013), _material(tint, 1.5))
-			_halo(lower_center + Vector3.BACK * 0.055, Vector2(0.11, 0.72), tint)
+			_box(self, upper_center + Vector3.BACK * 0.037, Vector3(0.036, 0.64, 0.014), _well_mat)
+			_box(self, upper_center + Vector3.BACK * 0.046, Vector3(0.015, 0.625, 0.012), tube)
+			_halo(upper_center + Vector3.BACK * 0.055, Vector2(0.075, 0.78), Color(hue, 0.32))
+			for gx: float in [-0.011, 0.011]:
+				_box(self, upper_center + Vector3(gx, 0.0, 0.056), Vector3(0.0036, 0.620, 0.0048), _bezel_metal, 0.001)
+			for hi: int in range(5):
+				var hy: float = lerpf(1.02, 1.54, float(hi) / 4.0)
+				_box(self, Vector3(rail.x, hy, 0.0565), Vector3(0.036, 0.0058, 0.0065), _bezel_metal, 0.001)
+			_box(self, lower_center + Vector3.BACK * 0.037, Vector3(0.036, 0.50, 0.014), _well_mat)
+			_box(self, lower_center + Vector3.BACK * 0.046, Vector3(0.015, 0.485, 0.012), tube)
+			_halo(lower_center + Vector3.BACK * 0.055, Vector2(0.075, 0.64), Color(hue, 0.32))
+			for gx: float in [-0.011, 0.011]:
+				_box(self, lower_center + Vector3(gx, 0.0, 0.056), Vector3(0.0036, 0.480, 0.0048), _bezel_metal, 0.001)
+			for hi: int in range(4):
+				var hy: float = lerpf(0.27, 0.65, float(hi) / 3.0)
+				_box(self, Vector3(rail.x, hy, 0.0565), Vector3(0.036, 0.0058, 0.0065), _bezel_metal, 0.001)
 			for y: float in [0.2, 1.618]:
 				var pin: Vector3 = Vector3(rail.x, y, 0.056)
 				_box(self, pin, Vector3(0.065, 0.042, 0.024), _steel, 0.005)
-				_box(self, pin + Vector3(0, 0, 0.011), Vector3(0.056, 0.006, 0.004), _chrome, 0.001)
+				_box(self, pin + Vector3(0, 0, 0.011), Vector3(0.056, 0.006, 0.004), _bezel_metal, 0.001)
 				_screw_cross(self, pin + Vector3.BACK * 0.013, 0.0075)
 
+	_build_feed_meter()
 	_build_door_hinges()
 	_build_t_handle_lock()
+
+
+func _build_feed_meter() -> void:
+	var meter: Node3D = _retrofit.build(self, _rubber_mat, _green_led)
+	_mesh(meter, Vector3(0, 0.019, 0.074), _geo.rounded_disc(Vector2(0.248, 0.150), 0.014, 6), _crt_back_mat)
+	_label(meter, Vector3(0.003, -0.096, 0.062), "FEED", 0.022, Color("f1c276"))
+	_feed_readout = _crt_label(meter, Vector3(0, 0.040, 0.077), "000", 0.091, CRT_BRIGHT)
+	_feed_channel = _crt_label(meter, Vector3(0, -0.025, 0.077), "", 0.034, MINT)
+
+
+func _show_feed_count(count: int) -> void:
+	_feed_readout.text = "%03d" % count
+	_feed_readout.pixel_size = 0.091 / 64.0 * 3.0 / _feed_readout.text.length()
+
+
+func _update_feed_channel() -> void:
+	_feed_channel.text = "CH%02d %s" % [_selected + 1, "RUN" if _dispensing else "RDY"]
 
 
 func _build_door_hinges() -> void:
@@ -396,7 +465,7 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 	column.name = "Column%d" % (index + 1)
 	column.position.x = (index - 1) * 0.427
 	add_child(column)
-	_frames.append(_box(column, Vector3(0, 1.235, 0.03), Vector3(0.411, 0.806, 0.04), _steel, 0.016))
+	_frames.append(_box(column, Vector3(0, 1.235, 0.03), Vector3(0.411, 0.806, 0.04), _bezel_metal, 0.016))
 	_box(column, Vector3(0, 1.235, 0.05), Vector3(0.394, 0.788, 0.028), _ink, 0.012)
 
 	var is_printed: bool = _is_printed_theme(theme.theme_id)
@@ -457,15 +526,16 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 	_mag_capacities.append(mag_cap)
 	_box_numbers.append(1)
 	_build_column_magazine(column, theme)
-	_build_feed_train(column, holder, holder_w * 1000.0, index, theme.primary_color)
+	_build_feed_train(column, holder, holder_w * 1000.0, index)
 
-	# 价格与余票信息条：凹嵌深色玻璃窗 + 金属细边 + 左价右余清晰分区
-	_box(column, Vector3(0, 0.976, 0.065), Vector3(0.368, 0.050, 0.005), _ink, 0.002)
-	_box(column, Vector3(0, 1.001, 0.067), Vector3(0.368, 0.003, 0.003), _chrome, 0.0)
-	_box(column, Vector3(0, 0.951, 0.067), Vector3(0.368, 0.003, 0.003), _steel, 0.0)
-	_label(column, Vector3(-0.132, 0.976, 0.072), "$%d" % theme.price, 0.050, WARM)
-	_box(column, Vector3(-0.078, 0.976, 0.070), Vector3(0.003, 0.034, 0.002), _chrome, 0.0)
-	var stock: Label3D = _label(column, Vector3(0.048, 0.976, 0.072), "", 0.032, Color("edf2ff"))
+	# 价格与余票信息条：凹嵌黑客磷光绿 CRT 扫描线玻璃窗 + 左价右余清晰分区
+	_box(column, Vector3(0, 0.976, 0.065), Vector3(0.368, 0.050, 0.005), _well_mat, 0.002)
+	_mesh(column, Vector3(0, 0.976, 0.0685), _geo.quad(Vector2(0.360, 0.044)), _crt_back_mat)
+	_box(column, Vector3(0, 1.001, 0.067), Vector3(0.368, 0.003, 0.003), _steel, 0.0)
+	_box(column, Vector3(0, 0.951, 0.067), Vector3(0.368, 0.003, 0.003), _bezel_metal, 0.0)
+	_crt_label(column, Vector3(-0.132, 0.976, 0.072), "$%d" % theme.price, 0.048, CRT_BRIGHT)
+	_box(column, Vector3(-0.078, 0.976, 0.070), Vector3(0.003, 0.032, 0.002), _steel, 0.0)
+	var stock: Label3D = _crt_label(column, Vector3(0.048, 0.976, 0.072), "", 0.031, MINT)
 	_stocks.append(stock)
 	_show_stock(index)
 	_set_stack_ratio(index, _magazine_ratio(index, _pools[index].get_remaining_count()), false)
@@ -609,41 +679,31 @@ func _feed_wheel(column: Node3D, y: float, driven: bool) -> Node3D:
 	return wheel
 
 
-func _build_feed_train(column: Node3D, holder: Node3D, width: float, index: int, tint: Color) -> void:
+func _build_feed_train(column: Node3D, holder: Node3D, width: float, index: int) -> void:
 	var d: Detail = Detail.new()
-	var bronze: Material = Detail.bronze()
-	var enamel: Material = _material(tint.darkened(0.79), 0.06)
-	# 海报托架随扫描仪让位，扇形嵌条留在固定背板上。
-	d.rim(Vector3(0, -179, 73), Vector2(width + 9, 366), 5, 6, 9, _gold)
+	# 海报托架随扫描仪让位；收束装饰金线与花纹，黄铜仅用于齿轮传动与机械压杆接触件。
+	d.rim(Vector3(0, -179, 73), Vector2(width + 9, 366), 5, 6, 9, _steel)
 	d.finish(holder, "PosterMount")
-	d.rim(Vector3(0, 1235, 63), Vector2(396, 791), 5, 7, 17, bronze)
+	_retrofit.cartridge(d, width, index)
+	var span: float = 183.0 - width * 0.5
+	if span >= 46:
+		_label(column, Vector3((span * 0.5 - 189.0) * 0.001, 1.526, 0.087),
+				"%02d" % (index + 1), 0.039, Color("fff2db"))
 	for s: int in [-1, 1]:
 		var x: float = s * 161.0
-		var span: float = 183.0 - width * 0.5
-		var cx: float = s * (189.0 - span * 0.5)
-		d.block(Vector3(cx, 1455, 65), Vector3(span - 4, 318, 4), enamel, 2)
-		for f: int in [-1, 1]:
-			var dx: float = span * f * 0.30
-			d.wire(PackedVector3Array([Vector3(cx + dx, 1607 - absf(dx), 68),
-					Vector3(cx + dx * 0.24, 1455, 68), Vector3(cx + dx, 1303 + absf(dx), 68)]), 2.6, bronze)
-		var diamond: Basis = Basis(Vector3.BACK, PI * 0.25)
-		var half: float = minf(span * 0.42, 30)
-		d.block(Vector3(cx, 1455, 70), Vector3(half, half, 6), _gold, 2, diamond)
-		d.block(Vector3(cx, 1455, 74), Vector3(half * 0.74, half * 0.74, 4), _ink, 1, diamond)
-		d.disc(Vector3(cx, 1455, 76), half * 0.17, 3, _gold)
 		d.block(Vector3(x, 1141, 65), Vector3(61, 246, 6), _well_mat, 3)
 	# 左侧标尺与滑块，右侧传动齿轮窗口。
-	d.disc(Vector3(-154, 1138, 76), 5, 218, _chrome, Basis.IDENTITY)
+	d.disc(Vector3(-154, 1138, 76), 5, 218, _steel, Basis.IDENTITY)
 	for j: int in range(11):
-		d.block(Vector3(-176, 1030 + j * 21.6, 77), Vector3(9 if j % 5 else 18, 2, 3), bronze)
+		d.block(Vector3(-176, 1030 + j * 21.6, 77), Vector3(9 if j % 5 else 18, 2, 3), _steel)
 	d.rim(Vector3(161, 1141, 72), Vector2(56, 113), 2, 6, 20, _rail)
 	d.finish(column, "MagazineEscutcheon")
 	_drives.append(_feed_wheel(column, 1.118, true))
 	_idlers.append(_feed_wheel(column, 1.164, false))
 	var half_stock: float = 66 if _is_slim_theme(_themes[index].theme_id) else 80
-	d.block(Vector3(0, 10, 12), Vector3(half_stock * 2, 7, 9), bronze, 2)
+	d.block(Vector3(0, 10, 12), Vector3(half_stock * 2, 7, 9), _steel, 2)
 	d.block(Vector3(-77, 6, 24), Vector3(155, 6, 5), _gold, 2)
-	d.block(Vector3(-154, 5, 19), Vector3(22, 16, 13), bronze, 3)
+	d.block(Vector3(-154, 5, 19), Vector3(22, 16, 13), _bezel_metal, 3)
 	d.block(Vector3(-160, 5, 26), Vector3(33, 4, 3), _amber_led, 1)
 	# 压板沿独立滑轨复位，换盒时不随票叠滑过上方海报。
 	var follower: Node3D = d.finish(column, "Follower")
@@ -653,7 +713,6 @@ func _build_feed_train(column: Node3D, holder: Node3D, width: float, index: int,
 
 func _build_delivery_drive() -> void:
 	var d: Detail = Detail.new()
-	var bronze: Material = Detail.bronze()
 	d.drum(1080, 13, 9, _rubber_mat, _rail)
 	_delivery_roller = d.finish(self, "DeliveryDrum")
 	_delivery_roller.position = Vector3(0, 0.376, 0.074)
@@ -664,22 +723,22 @@ func _build_delivery_drive() -> void:
 	for s: int in [-1, 1]:
 		d.ring(Vector3(404 + s * 164, 653, 78), 9, 5, 7, _gold)
 	d.finish(_high_bill_fx_rig, "FeedBushings")
-	d.block(Vector3(0, 232, 368), Vector3(1110, 40, 9), _ink, 4)
-	d.rim(Vector3(0, 232, 373), Vector2(1110, 40), 4, 5, 10, bronze)
+	d.block(Vector3(0, 232, 368), Vector3(1110, 40, 9), _well_mat, 4)
+	d.rim(Vector3(0, 232, 373), Vector2(1110, 40), 4, 5, 10, _bezel_metal)
 	for s: int in [-1, 1]:
 		for y: int in [260, 1580]:
-			d.block(Vector3(s * 685, y, 58), Vector3(65, 32, 16), bronze, 4)
+			d.block(Vector3(s * 685, y, 58), Vector3(65, 32, 16), _bezel_metal, 4)
 			d.screw(Vector3(s * 685, y, 68), 7, _chrome, _ink)
 		for j: int in range(3):
 			d.block(Vector3(404 + s * 201, 598 + j * 16, 74), Vector3(13, 4, 7), _rail, 1)
-		d.ring(Vector3(s * 560, 376, 76), 19, 11, 9, bronze)
+		d.ring(Vector3(s * 560, 376, 76), 19, 11, 9, _steel)
 		d.screw(Vector3(s * 560, 376, 82), 10, _chrome, _ink)
-	d.ring(Vector3(0, 232, 376), 22, 14, 8, _gold)
+	d.ring(Vector3(0, 232, 376), 22, 14, 8, _steel)
 	d.block(Vector3(0, 232, 377), Vector3(12, 12, 6), _active, 2, Basis(Vector3.BACK, PI / 4))
 	for s: int in [-1, 1]:
-		d.block(Vector3(s * 581, 301, 182), Vector3(24, 5, 313), _ink, 2)
+		d.block(Vector3(s * 581, 301, 182), Vector3(24, 5, 313), _well_mat, 2)
 		for z: int in [84, 318]:
-			d.block(Vector3(s * 581, 295, z), Vector3(43, 22, 20), bronze, 4)
+			d.block(Vector3(s * 581, 295, z), Vector3(43, 22, 20), _bezel_metal, 4)
 		for j: int in range(2):
 			var rx: float = s * (285 + 158 * j)
 			d.block(Vector3(rx, 214.5, 187), Vector3(19, 1, 270), _steel, 0.4)
@@ -687,36 +746,47 @@ func _build_delivery_drive() -> void:
 
 
 func _build_controls() -> void:
-	# 左侧购票控制区：金属外框 + 顶部凹嵌状态玻璃条 + 高质感街机发光按键
-	_box(self, Vector3(-0.25, 0.625, 0.018), Vector3(0.794, 0.368, 0.066), _steel, 0.018)
-	_box(self, Vector3(-0.25, 0.625, 0.022), Vector3(0.774, 0.352, 0.068), _ink, 0.016)
-	_box(self, Vector3(-0.25, 0.755, 0.056), Vector3(0.736, 0.066, 0.008), _steel, 0.004)
-	_box(self, Vector3(-0.25, 0.755, 0.058), Vector3(0.722, 0.054, 0.008), _ink, 0.002)
-	_wallet = _label(self, Vector3(-0.45, 0.755, 0.064), "", 0.044, WARM)
-	_status = _label(self, Vector3(-0.073, 0.755, 0.064), "", 0.043, MINT)
-	_box(self, Vector3(-0.27, 0.756, 0.063), Vector3(0.004, 0.040, 0.004), _chrome, 0.0)
-	var info_glass: MeshInstance3D = _mesh(self, Vector3(-0.25, 0.755, 0.066), _geo.quad(Vector2(0.718, 0.052)), _pouch_glass)
+	# 左侧购票控制区：原厂外壳 + 替换的电脑面板 + 磷光绿 CRT 状态屏 + 复古机械键帽
+	_box(self, Vector3(-0.25, 0.625, 0.018), Vector3(0.794, 0.368, 0.066), _metal, 0.018)
+	_box(self, Vector3(-0.25, 0.625, 0.022), Vector3(0.764, 0.342, 0.068), _retrofit.putty, 0.014)
+	_box(self, Vector3(-0.25, 0.755, 0.056), Vector3(0.736, 0.066, 0.008), _bezel_metal, 0.004)
+	_box(self, Vector3(-0.25, 0.755, 0.058), Vector3(0.722, 0.054, 0.008), _well_mat, 0.002)
+	_mesh(self, Vector3(-0.25, 0.755, 0.0628), _geo.quad(Vector2(0.716, 0.050)), _crt_back_mat)
+	_crt_label(self, Vector3(-0.592, 0.755, 0.064), ">", 0.036, CRT_HEADER)
+	_wallet = _crt_label(self, Vector3(-0.44, 0.755, 0.064), "", 0.042, MINT)
+	_status = _crt_label(self, Vector3(-0.073, 0.755, 0.064), "", 0.041, CRT_BRIGHT)
+	_box(self, Vector3(-0.27, 0.756, 0.063), Vector3(0.004, 0.040, 0.004), _steel, 0.0)
+	var info_glass: MeshInstance3D = _mesh(self, Vector3(-0.25, 0.755, 0.066), _geo.quad(Vector2(0.718, 0.052)), _crt_sheen_mat)
 	info_glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	_button(self, "BuyOne", Vector2(-0.541, 0.625), Vector2(0.108, 0.132), "BUY\n×1", 0.036, _buy_batch.bind(1), false, 0.056)
 	_button(self, "BuyFive", Vector2(-0.401, 0.625), Vector2(0.108, 0.132), "BUY\n×5", 0.036, _buy_batch.bind(5), false, 0.056)
 	_button(self, "BuyTwenty", Vector2(-0.261, 0.625), Vector2(0.108, 0.132), "BUY\n×20", 0.036, _buy_batch.bind(20), false, 0.056)
 	_button(self, "PlayAll", Vector2(-0.038, 0.625), Vector2(0.256, 0.132), "PLAY ALL", 0.048, _buy_batch.bind(0), false, 0.056)
-	_halo(Vector3(-0.038, 0.625, 0.0725), Vector2(0.38, 0.218), Color("ff1a2c"))
+	_halo(Vector3(-0.038, 0.625, 0.0725), Vector2(0.32, 0.18), Color(0.88, 0.20, 0.28, 0.36))
 
 	# 票仓扫描仪解锁：花 $5 强制换新盒快捷按钮（平时隐藏）
 	_reload_cover = Node3D.new()
 	_reload_cover.name = "ReloadBlankingPlate"
 	add_child(_reload_cover)
-	_box(_reload_cover, Vector3(-0.25, 0.492, 0.057), Vector3(0.720, 0.056, 0.008), _steel, 0.004)
+	_box(_reload_cover, Vector3(-0.25, 0.492, 0.057), Vector3(0.720, 0.056, 0.008), _bezel_metal, 0.004)
+	# 遮板整件随扫描仪解锁移走，不盖住「换新盒」按钮。
+	var seal: Detail = Detail.new()
+	for x: int in [-589, 89]:
+		seal.screw(Vector3(x, 492, 62), 9, _chrome, _ink)
+	for i: int in range(7):
+		seal.block(Vector3(-553 + 23 * i, 492, 62), Vector3(12, 39, 2), _well_mat, 0.5, Basis(Vector3.BACK, -0.29))
+	seal.block(Vector3(-100, 492, 63), Vector3(253, 39, 4), _gold, 1, Basis(Vector3.BACK, -0.024))
+	seal.finish(_reload_cover, "ServiceSeal")
+	_label(_reload_cover, Vector3(-0.100, 0.492, 0.066), "VOID  /  03-17", 0.031, Color("211521")).rotation.z = -0.024
 	_force_reload_root = Node3D.new()
 	_force_reload_root.name = "ForceReloadControl"
 	_force_reload_root.visible = false
 	add_child(_force_reload_root)
 	for sx: float in [-0.520, 0.020]:
-		_box(_force_reload_root, Vector3(sx, 0.492, 0.057), Vector3(0.150, 0.054, 0.008), _steel, 0.004)
+		_box(_force_reload_root, Vector3(sx, 0.492, 0.057), Vector3(0.150, 0.054, 0.008), _bezel_metal, 0.004)
 		for i: int in range(-1, 2):
-			_box(_force_reload_root, Vector3(sx + i * 0.031, 0.492, 0.061), Vector3(0.006, 0.027, 0.002), _ink, 0.001).rotation.z = -0.28
+			_box(_force_reload_root, Vector3(sx + i * 0.031, 0.492, 0.061), Vector3(0.006, 0.027, 0.002), _well_mat, 0.001).rotation.z = -0.28
 	_button(
 		_force_reload_root,
 		"ForceReload",
@@ -729,24 +799,26 @@ func _build_controls() -> void:
 		0.058
 	)
 
-	# 右侧纸币校验器面板（MEI / ICT 商业样式：磨砂工程塑料进钞导槽 + 防钓鱼挡舌 + 发光导引箭头 + 面额铭条 + 状态 LED）
-	_box(self, Vector3(0.404, 0.625, 0.019), Vector3(0.478, 0.364, 0.078), _steel, 0.018)
+	# 右侧纸币校验器面板（石油蓝大头电脑外框 + 深炭内嵌进钞舱）
+	_box(self, Vector3(0.404, 0.625, 0.019), Vector3(0.478, 0.364, 0.078), _metal, 0.018)
+	_box(self, Vector3(0.404, 0.625, 0.024), Vector3(0.452, 0.338, 0.076), _retrofit.petrol, 0.012)
 
-	# 顶部信用额七段数码管视窗（精简高度以拉开下方进钞区呼吸感，加镀铬细框与透明亚克力护窗）
-	_box(self, Vector3(0.404, 0.756, 0.059), Vector3(0.436, 0.080, 0.014), _chrome, 0.004)
-	_box(self, Vector3(0.404, 0.756, 0.062), Vector3(0.426, 0.070, 0.014), _ink, 0.003)
-	_label(self, Vector3(0.329, 0.756, 0.072), "CREDIT: $", 0.042, MINT)
-	_digits = _mesh(self, Vector3(0.529, 0.756, 0.072), _geo.quad(Vector2(1, 1)), _material(MINT))
+	# 顶部信用额磷光绿 CRT 视窗（深炭框 + CRT 绿底 + 等宽字 + 七段绿数码管）
+	_box(self, Vector3(0.404, 0.756, 0.059), Vector3(0.436, 0.080, 0.014), _steel, 0.004)
+	_box(self, Vector3(0.404, 0.756, 0.062), Vector3(0.426, 0.070, 0.014), _well_mat, 0.003)
+	_mesh(self, Vector3(0.404, 0.756, 0.070), _geo.quad(Vector2(0.420, 0.064)), _crt_back_mat)
+	_crt_label(self, Vector3(0.324, 0.756, 0.072), "> CREDIT $", 0.038, MINT)
+	_digits = _mesh(self, Vector3(0.532, 0.756, 0.072), _geo.quad(Vector2(1, 1)), _material(CRT_BRIGHT))
 	_digits.name = "CreditDigits"
-	var credit_lens: MeshInstance3D = _mesh(self, Vector3(0.404, 0.756, 0.075), _geo.quad(Vector2(0.420, 0.066)), _pouch_glass)
+	var credit_lens: MeshInstance3D = _mesh(self, Vector3(0.404, 0.756, 0.075), _geo.quad(Vector2(0.420, 0.066)), _crt_sheen_mat)
 	credit_lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# 一体化商业纸币校验器模块（紧凑收束、上下留足呼吸空间，严保 y = 0.625 畅通入钞通道）
+	# 一体化商业纸币校验器模块
 	_box(self, Vector3(0.404, 0.635, 0.063), Vector3(0.432, 0.136, 0.018), _polymer, 0.007)
-	# 顶部集成铭条 + 三枚微型状态 LED
-	_box(self, Vector3(0.375, 0.678, 0.072), Vector3(0.328, 0.034, 0.004), _ink, 0.002)
-	_box(self, Vector3(0.375, 0.695, 0.073), Vector3(0.328, 0.002, 0.002), _chrome, 0.0)
-	_label(self, Vector3(0.375, 0.678, 0.076), "INSERT BILL", 0.025, MINT)
+	# 顶部集成铭条 + 状态 LED
+	_box(self, Vector3(0.375, 0.678, 0.072), Vector3(0.328, 0.034, 0.004), _well_mat, 0.002)
+	_box(self, Vector3(0.375, 0.695, 0.073), Vector3(0.328, 0.002, 0.002), _steel, 0.0)
+	_crt_label(self, Vector3(0.375, 0.678, 0.076), "INSERT BILL", 0.024, MINT)
 	for led_i: int in range(2):
 		var lx: float = 0.558 + led_i * 0.022
 		var ly: float = 0.678
@@ -886,16 +958,16 @@ func _build_chute() -> void:
 	var chute: Node3D = Node3D.new()
 	chute.name = "Chute"
 	add_child(chute)
-	# 出票仓金属主体与防刮不锈钢包边
-	_box(chute, Vector3(0, 0.318, 0.013), Vector3(1.198, 0.212, 0.056), _steel, 0.016)
-	_box(chute, Vector3(0, 0.318, 0.040), Vector3(1.158, 0.180, 0.032), _ink, 0.004)
-	_box(chute, Vector3(0, 0.418, 0.046), Vector3(1.196, 0.014, 0.026), _chrome, 0.004)
+	# 出票仓金属主体与防刮包边（复古灰绿铁皮底座清晰分段 + 深炭护框）
+	_box(chute, Vector3(0, 0.318, 0.013), Vector3(1.198, 0.212, 0.056), _sage, 0.016)
+	_box(chute, Vector3(0, 0.318, 0.040), Vector3(1.158, 0.180, 0.032), _well_mat, 0.004)
+	_box(chute, Vector3(0, 0.418, 0.046), Vector3(1.196, 0.014, 0.026), _steel, 0.004)
 	_box(chute, Vector3(0, 0.404, 0.060), Vector3(1.08, 0.007, 0.010), _active, 0.002)
 
-	# 托盘底座与金属防刮护边（前唇加厚镀铬防撞条 + 黄铜顶边 + 角部护块）
-	_box(chute, Vector3(0, 0.194, 0.18), Vector3(1.194, 0.038, 0.362), _metal, 0.014)
-	_box(chute, Vector3(0, 0.226, 0.352), Vector3(1.194, 0.068, 0.030), _steel, 0.008)
-	_box(chute, Vector3(0, 0.259, 0.354), Vector3(1.186, 0.010, 0.034), _gold, 0.004)
+	# 托盘底座与金属防刮护边（复古灰绿铁皮机身 + 枪灰钢前唇）
+	_box(chute, Vector3(0, 0.194, 0.18), Vector3(1.194, 0.038, 0.362), _sage, 0.014)
+	_box(chute, Vector3(0, 0.226, 0.352), Vector3(1.194, 0.068, 0.030), _bezel_metal, 0.008)
+	_box(chute, Vector3(0, 0.259, 0.354), Vector3(1.186, 0.010, 0.034), Aged.polished_contact(_chrome), 0.004)
 	_box(chute, Vector3(0, 0.205, 0.366), Vector3(1.178, 0.012, 0.008), _chrome, 0.003)
 
 	# 底部耐磨防滑橡胶纹垫（顶面 y = 0.2145，严格低于落地票底面 y = 0.2155）
@@ -1141,51 +1213,52 @@ func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption
 	_mesh(parent, Vector3(center.x, center.y, mount_z + 0.0025),
 			_geo.rounded_disc(bezel_inner, r_bezel_in, 6), _well_mat)
 
-	# 3) 一体成型透光亚克力按帽（大圆弧倒角 + 微凸透镜面 + 高光泽清漆 + 内部暖亮背光）
+	# 3) 复古工业大头电脑机械按键（克制哑光键帽 + 柔和内背光；PLAY ALL 保留复古红主行动键）
 	var cap_depth: float = 0.022 if is_large else 0.017
 	var front_bevel: float = 0.0055 if is_large else 0.0034
-	var dome_height: float = 0.0018 if is_large else 0.0011
+	var dome_height: float = 0.0014 if is_large else 0.0009
 	var protrusion: float = 0.0105 if is_large else 0.0075
 	var press_travel: float = 0.0078 if is_large else 0.0056
 	var rest_z: float = bezel_front_z + protrusion - cap_depth * 0.5
 	var press_z: float = rest_z - press_travel
 
-	var base_col: Color = Color("b67818") if is_gold_bill else (Color("127b6d") if bill else (Color("e4182e") if is_hero else Color("d8162c")))
-	var glow_col: Color = Color("ffd052") if is_gold_bill else (Color("22c4aa") if bill else (Color("ff3242") if is_hero else Color("ff2b3f")))
-	var base_glow: float = 0.72 if is_gold_bill else (0.54 if bill else (0.68 if is_hero else 0.56))
-	var hover_glow: float = 1.24 if is_gold_bill else (1.04 if bill else (1.22 if is_hero else 1.06))
+	var is_select_key: bool = id == "Select"
+	var base_col: Color = Color("8f6822") if is_gold_bill else (Color("244a3c") if bill else (Color("b82230") if is_hero else (Color("2d383d") if is_batch_key else Color("4a473c"))))
+	var glow_col: Color = Color("e8b954") if is_gold_bill else (Color("2db86a") if bill else (Color("e03646") if is_hero else (Color("34b8cf") if is_batch_key else Color("7acbe0"))))
+	var base_glow: float = 0.44 if is_gold_bill else (0.34 if bill else (0.48 if is_hero else (0.22 if is_batch_key else 0.26)))
+	var hover_glow: float = 0.96 if is_gold_bill else (0.82 if bill else (1.02 if is_hero else 0.78))
 
 	var mat: StandardMaterial3D = _material(base_col, base_glow)
 	mat.emission = glow_col
+	mat.detail_enabled = true
+	mat.detail_albedo = Aged.scuffed_acrylic()
 	mat.albedo_texture = _cap_grad_tex
 	mat.emission_texture = _cap_grad_tex
 	mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
-	mat.roughness = 0.14
-	mat.metallic = 0.0
-	mat.metallic_specular = 0.72
+	mat.roughness = 0.34
+	mat.metallic = 0.08
+	mat.metallic_specular = 0.42
 	mat.clearcoat_enabled = true
-	mat.clearcoat = 0.85
-	mat.clearcoat_roughness = 0.08
+	mat.clearcoat = 0.28
+	mat.clearcoat_roughness = 0.24
 
 	var cap_mesh: ArrayMesh = _geo.arcade_button_cap(size, cap_depth, r_cap, front_bevel, dome_height, 6, 4)
 	var cap: MeshInstance3D = _mesh(parent, Vector3(center.x, center.y, rest_z), cap_mesh, mat)
 	cap.name = id + "Cap"
-	if is_batch_key or is_hero:
+	if is_hero:
 		var trim: Detail = Detail.new()
 		trim.rim(Vector3(0, 0, cap_depth * 500 + 0.1), size * 1000 - Vector2.ONE * 8,
-				2.1, 2.4, r_cap * 1000 - 3, Detail.bronze())
-		for end: int in [-1, 1]:
-			trim.block(Vector3(0, end * (size.y * 500 - 10), cap_depth * 500 + 1.5),
-					Vector3(46 if is_hero else 24, 2, 2), _gold, 0.5)
+				2.0, 2.2, r_cap * 1000 - 3, _bezel_metal)
 		trim.finish(cap, "KeycapPinstripe")
 	_cap_rest_z[cap] = rest_z
 	_cap_press_z[cap] = press_z
 	_cap_base_glow[cap] = base_glow
 	_cap_hover_glow[cap] = hover_glow
 
-	# 内嵌丝印字标 + 表层透明圆角亚克力高光护片（字标封装于清漆反光层之下）
+	# 内嵌丝印字标（复古米白/CRT 绿）+ 表层透明圆角护片
 	var label_z: float = cap_depth * 0.5 + dome_height + 0.0004
-	var lbl: Label3D = _label(cap, Vector3(0.0, 0.0, label_z), caption, height, Color(1.0, 0.96, 0.90, 0.94))
+	var lbl_tint: Color = Color("c8ffd8") if bill else (Color("f2e8d0") if (is_batch_key or is_select_key) else Color(1.0, 0.96, 0.90, 0.96))
+	var lbl: Label3D = _label(cap, Vector3(0.0, 0.0, label_z), caption, height, lbl_tint)
 	if bill:
 		lbl.position.y = 0.004
 	if id == "ForceReload":
@@ -1704,9 +1777,10 @@ func _reconcile_chute_count() -> void:
 
 func _select(index: int, play_sfx: bool = false) -> void:
 	_selected = index
+	_update_feed_channel()
 	_reload_caption.text = "换新盒 · 列%d   $%d" % [index + 1, Catalog.FORCE_RELOAD_COST]
 	for i: int in range(_frames.size()):
-		_frames[i].material_override = _active if i == index else _steel
+		_frames[i].material_override = _active if i == index else _bezel_metal
 	if play_sfx:
 		var pitch: float = SELECT_PITCHES[index] if index < SELECT_PITCHES.size() else 1.0
 		EventBus.sfx_requested.emit("column_select", pitch)
@@ -1715,6 +1789,7 @@ func _select(index: int, play_sfx: bool = false) -> void:
 
 func _set_dispensing(active: bool) -> void:
 	_dispensing = active
+	_update_feed_channel()
 	GameState.set_dispensing(active)
 
 
@@ -1987,13 +2062,13 @@ func _update_credit(credit: int) -> void:
 	]
 	var digits: String = "%02d" % credit
 	var panel: Image = Image.create(14 * digits.length(), 20, false, Image.FORMAT_RGB8)
-	panel.fill(Color("080912"))
+	panel.fill(Color("05140b"))
 	for i: int in range(digits.length()):
 		var mask: int = SEGMENTS[int(digits[i])]
 		for j: int in range(BARS.size()):
 			var bar: Rect2i = BARS[j]
 			bar.position.x += i * 14 + 1
-			panel.fill_rect(bar, MINT if (mask & (1 << j)) != 0 else Color("112722"))
+			panel.fill_rect(bar, CRT_BRIGHT if (mask & (1 << j)) != 0 else Color("0f2b17"))
 	var mat: StandardMaterial3D = _digits.material_override as StandardMaterial3D
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.albedo_texture = ImageTexture.create_from_image(panel)
@@ -2031,7 +2106,9 @@ func _process(delta: float) -> void:
 		_feed_time -= step
 		_drives[_feed_lane].rotation.z -= step * 8.0
 		_idlers[_feed_lane].rotation.z += step * 8.0
-		_delivery_roller.rotation.x += step * 16.0
+		var feed_angle: float = step * 16.0
+		_delivery_roller.rotation.x += feed_angle
+		_retrofit.advance_drive(feed_angle)
 		_flap.rotation.x = -0.22 - 0.65 * sin(PI * _feed_time / 0.24)
 
 	if GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE):
@@ -2165,6 +2242,7 @@ func _insert(amount: int) -> void:
 
 
 func _on_game_reset() -> void:
+	_show_feed_count(0)
 	_feed_time = 0.0
 	_flap.rotation.x = -0.22
 	_intake_time = 0.0
@@ -2236,9 +2314,11 @@ func _snap_dispense_stack_to_chute(col_index: int, total_drawn: int) -> void:
 		var sheet: Node3D = _stack[i]
 		if not is_instance_valid(sheet):
 			continue
-		var flight_tw: Tween = sheet.get_meta("flight_tween", null) as Tween
-		if flight_tw != null and flight_tw.is_valid():
-			flight_tw.kill()
+		# 快进时直接补到托盘的票没有飞行动画。
+		if sheet.has_meta("flight_tween"):
+			var flight_tw: Tween = sheet.get_meta("flight_tween") as Tween
+			if flight_tw != null and flight_tw.is_valid():
+				flight_tw.kill()
 		var landing: Vector2 = sheet.get_meta("landing", Vector2(randf_range(-0.174, 0.174), randf_range(0.184, 0.214))) as Vector2
 		var yaw: float = float(sheet.get_meta("yaw", 0.0))
 		sheet.position = Vector3(landing.x, 0.217 + float(i) * 0.0035, landing.y)
@@ -2264,6 +2344,7 @@ func _buy_batch(batch_count: int) -> void:
 		return
 
 	_skip_dispense_requested = false
+	_show_feed_count(0)
 	_set_dispensing(true)
 	_leave(_hovered)
 	_leave_chute()
@@ -2378,6 +2459,7 @@ func _buy_batch(batch_count: int) -> void:
 	var added: bool = GameState.add_dispensed_tickets(drawn)
 	_set_dispensing(false)
 	if added:
+		_show_feed_count(drawn.size())
 		_chute_count += drawn.size()
 		_show_stock(col_index)
 		_set_stack_ratio(col_index, _magazine_ratio(col_index, pool.get_remaining_count()), false)
@@ -2486,6 +2568,7 @@ func _show_draw(index: int, compared: bool) -> void:
 func _eject(index: int, count: int, col_index: int, visual_remaining: int, compared: bool = false) -> void:
 	_feed_lane = col_index
 	_feed_time = 0.24
+	_show_feed_count(index + 1)
 	_show_draw(col_index, compared)
 	_status.text = "出票 %d/%d" % [index + 1, count]
 	_show_stock(col_index, visual_remaining)

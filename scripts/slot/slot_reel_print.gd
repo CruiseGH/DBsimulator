@@ -92,7 +92,7 @@ static func create_reel_fallback_texture() -> ImageTexture:
 	var cell_h: int = 24
 	var h: int = strip.size() * cell_h
 	var img: Image = Image.create(w * 2, h, false, Image.FORMAT_RGBA8)
-	img.fill(Color("#0d0a20"))
+	img.fill(Color("#11142b"))
 	for idx: int in range(strip.size()):
 		var col: Color = _symbol_accent_color(strip[idx])
 		var y0: int = idx * cell_h
@@ -101,8 +101,8 @@ static func create_reel_fallback_texture() -> ImageTexture:
 				img.set_pixel(x, y, col)
 				img.set_pixel(x + w, y, col)
 		for x: int in range(w):
-			img.set_pixel(x, y0, Color("#241b48"))
-			img.set_pixel(x + w, y0, Color("#241b48"))
+			img.set_pixel(x, y0, Color("#343966"))
+			img.set_pixel(x + w, y0, Color("#343966"))
 	return ImageTexture.create_from_image(img)
 
 
@@ -223,32 +223,30 @@ class _ReelStripCanvas extends Control:
 		var count: int = maxi(1, strip.size())
 		var cell_h: float = h / float(count)
 
-		# 1) 连续整条深蓝复古赌场滚轮带基底（饱满皇室午夜蓝，横向柔和圆柱边缘收暗，纵向完全连贯）
-		draw_rect(Rect2(0.0, 0.0, w, h), Color("#0b1129"), true)
-		var horiz_bands: int = 24
+		# 深蓝背光胶片，靠近滚筒两边逐渐收暗。
+		draw_rect(Rect2(0.0, 0.0, w, h), Color("#11142b"), true)
+		var horiz_bands: int = 64
 		var strip_bw: float = w / float(horiz_bands)
 		for bx: int in range(horiz_bands):
 			var u: float = (float(bx) + 0.5) / float(horiz_bands)
-			var edge_d: float = absf(u - 0.5) * 2.0 # 0 at center, 1 at left/right edge
-			var center_sheen: float = pow(1.0 - edge_d * edge_d, 0.72)
-			var band_col: Color = Color("#060a19").lerp(Color("#121d42"), center_sheen)
+			var edge_d: float = absf(u - 0.5) * 2.0
+			var center_sheen: float = pow(1.0 - edge_d * edge_d, 0.65)
+			var band_col: Color = Color("#090a1e").lerp(Color("#262d55"), center_sheen)
 			draw_rect(Rect2(float(bx) * strip_bw, 0.0, strip_bw + 1.0, h), band_col, true)
 
-		# 2) 极细腻的滚轮印刷缎面横纹（增强物理印刷滚轮带材质感，不割裂连续性）
+		# 胶片上细微的横向压纹。
 		var wy: float = 3.0
 		while wy < h:
-			draw_line(Vector2(18.0, wy), Vector2(w - 18.0, wy), Color(0.75, 0.82, 1.0, 0.024), 1.0)
+			draw_line(Vector2(18.0, wy), Vector2(w - 18.0, wy), Color(0.50, 0.56, 0.85, 0.04), 1.0)
 			wy += 6.0
 
-		# 3) 贯通全带 16 格的连续拉丝暗金侧边饰线与内收暗槽（强化三列整条物理滚轮带连贯性）
-		var trim_gold: Color = Color(0.76, 0.60, 0.30, 0.42)
-		var trim_dark: Color = Color(0.02, 0.03, 0.08, 0.65)
+		# 3) 贯通全带的深枪灰机械侧边压条与步进对齐细线（去除金色花边）
+		var trim_steel: Color = Color(0.22, 0.25, 0.31, 0.58)
+		var trim_dark: Color = Color(0.11, 0.13, 0.17, 0.72)
 		draw_rect(Rect2(0.0, 0.0, 10.0, h), trim_dark, true)
 		draw_rect(Rect2(w - 10.0, 0.0, 10.0, h), trim_dark, true)
-		draw_line(Vector2(13.0, 0.0), Vector2(13.0, h), trim_gold, 2.5)
-		draw_line(Vector2(w - 13.0, 0.0), Vector2(w - 13.0, h), trim_gold, 2.5)
-		draw_line(Vector2(18.0, 0.0), Vector2(18.0, h), Color(0.03, 0.04, 0.10, 0.55), 1.5)
-		draw_line(Vector2(w - 18.0, 0.0), Vector2(w - 18.0, h), Color(0.03, 0.04, 0.10, 0.55), 1.5)
+		draw_line(Vector2(13.0, 0.0), Vector2(13.0, h), trim_steel, 2.2)
+		draw_line(Vector2(w - 13.0, 0.0), Vector2(w - 13.0, h), trim_steel, 2.2)
 
 		for idx: int in range(count):
 			var y0: float = float(idx) * cell_h
@@ -256,23 +254,18 @@ class _ReelStripCanvas extends Control:
 			var center: Vector2 = rect.get_center()
 			var sym: String = strip[idx]
 			var accent: Color = SlotReelPrint._symbol_accent_color(sym)
-			var glow_tint: Color = _symbol_backlight_color(sym, accent)
 
-			# 4) 克制的印刷分格微暗纹 + 左右侧边定位小刻度（不做独立方卡金框，保持连续带面）
-			draw_line(Vector2(24.0, y0 + 1.0), Vector2(w - 24.0, y0 + 1.0), Color(0.04, 0.05, 0.12, 0.52), 2.0)
-			draw_line(Vector2(38.0, y0 + 3.0), Vector2(w - 38.0, y0 + 3.0), Color(0.68, 0.56, 0.34, 0.18), 1.2)
-			draw_line(Vector2(13.0, y0 + 1.5), Vector2(26.0, y0 + 1.5), Color(0.84, 0.68, 0.36, 0.48), 2.0)
-			draw_line(Vector2(w - 26.0, y0 + 1.5), Vector2(w - 13.0, y0 + 1.5), Color(0.84, 0.68, 0.36, 0.48), 2.0)
+			# 4) 克制的机械停格分界线 + 两侧对准小刻度
+			draw_line(Vector2(24.0, y0 + 1.0), Vector2(w - 24.0, y0 + 1.0), Color(0.50, 0.45, 0.83, 0.29), 1.8)
+			draw_line(Vector2(13.0, y0 + 1.5), Vector2(26.0, y0 + 1.5), Color(0.22, 0.24, 0.29, 0.65), 2.2)
+			draw_line(Vector2(w - 26.0, y0 + 1.5), Vector2(w - 13.0, y0 + 1.5), Color(0.22, 0.24, 0.29, 0.65), 2.2)
 
-			# 5) 符号背后极柔和克制的中心衬托光晕（让彩绘符号自然跃出深蓝滚轮带，无硬框）
-			var max_r: float = cell_h * 0.46
-			var is_high: bool = Cfg.is_high_value_symbol(sym)
-			var peak_a: float = 0.19 if is_high else 0.12
-			for ring: int in range(6):
-				var rf: float = 1.0 - float(ring) / 6.0
-				var rad: float = max_r * (0.30 + rf * 0.70)
-				var ra: float = peak_a * (0.24 + (1.0 - rf) * 0.76) * 0.42
-				draw_circle(center, rad, Color(glow_tint.r, glow_tint.g, glow_tint.b, ra))
+						# 每枚符号的背光烘焙在滚筒图集里，随滚筒一起转动。
+			var aura: Color = _symbol_backlight_color(sym, accent)
+			var strength: float = 0.035 if Cfg.is_high_value_symbol(sym) else 0.018
+			for ring: int in range(10):
+				var rad: float = cell_h * (0.49 - 0.029 * float(ring))
+				draw_circle(center, rad, Color(aura, strength))
 
 			var icon_tex: Texture2D = SlotReelPrint.get_symbol_icon(sym)
 			if icon_tex != null:
@@ -290,13 +283,10 @@ class _ReelStripCanvas extends Control:
 					icon_side,
 					icon_side
 				)
-				# 烘焙进原图集的压印投影和金边，与图标共用透明轮廓。
-				draw_texture_rect(icon_tex, Rect2(dst.position + Vector2(2, 8), dst.size), false, Color(0.01, 0.01, 0.03, 0.88))
-				draw_texture_rect(icon_tex, dst.grow(3.0), false, Color(1.4, 1.16, 0.64, 0.86))
-				draw_texture_rect(icon_tex, Rect2(dst.position - Vector2(1, 3), dst.size), false, Color(1.8, 1.65, 1.35, 0.67))
+				# 丝印投影。
+				draw_texture_rect(icon_tex, Rect2(dst.position + Vector2(2, 6), dst.size), false, Color(0.14, 0.11, 0.08, 0.28))
 				draw_texture_rect(icon_tex, dst, false)
 				if sym == Cfg.SYM_WILD_2X and wild == 3:
-					# 保留原盾徽与下方 WILD 飘带，只重印倍率。
 					draw_rect(Rect2(dst.position + dst.size * Vector2(0.244, 0.241), dst.size * Vector2(0.512, 0.302)), Color("#931637"))
 					SlotReelPrint._draw_centered_outlined_text(self, _bold_font,
 						dst.position + dst.size * Vector2(0.5, 0.39), "3X",
@@ -304,20 +294,19 @@ class _ReelStripCanvas extends Control:
 			else:
 				_draw_symbol_fallback(sym, rect)
 
-			# 珠光丝印与边缘步进孔随实体滚筒移动，不增设覆盖中奖高亮的透明层。
+			# 边缘机械步进穿孔与居中对位线（随滚筒转动增强机械感）
 			for s: int in [-1, 1]:
-				var edge_x: float = center.x + s * (w * 0.5 - 33)
+				var edge_x: float = center.x + s * (w * 0.5 - 30)
 				for k: int in range(6):
 					var y: float = y0 + (k + 0.5) * cell_h / 6.0
-					draw_rect(Rect2(edge_x - 6, y - 9, 12, 19), Color("#544633"))
-					draw_rect(Rect2(edge_x - 5, y - 8, 10, 15), Color("#030511"))
-				for k: int in range(-1, 2):
-					var stem: Vector2 = center + Vector2(s * (w * 0.5 - 50), 13 * k)
-					draw_line(stem, stem - Vector2(s * (34 - 11 * absi(k)), 0), Color(accent, 0.48), 3.5)
+					draw_rect(Rect2(edge_x - 5, y - 8, 10, 16), Color("#465176"))
+					draw_rect(Rect2(edge_x - 4, y - 7, 8, 13), Color("#080a1d"))
+				var tick_x: float = center.x + s * (w * 0.5 - 46)
+				draw_line(Vector2(tick_x, center.y), Vector2(tick_x - s * 18.0, center.y), Color(0.22, 0.25, 0.30, 0.50), 3.0)
 			var sheen: PackedVector2Array = PackedVector2Array([
 				Vector2(16, y0 + cell_h * 0.16), Vector2(w - 16, y0 + cell_h * 0.05),
 				Vector2(w - 16, y0 + cell_h * 0.17), Vector2(16, y0 + cell_h * 0.32)])
-			draw_colored_polygon(sheen, Color(0.84, 0.90, 1.0, 0.045))
+			draw_colored_polygon(sheen, Color(0.75, 0.85, 1.0, 0.045))
 
 
 	func _symbol_backlight_color(sym: String, fallback: Color) -> Color:
@@ -358,49 +347,47 @@ class _SlotMarqueeCanvas extends Control:
 	func _init() -> void:
 		_bold_font = SlotReelPrint._make_font(900)
 		_sub_font = SystemFont.new()
-		_sub_font.font_names = PackedStringArray(["Bahnschrift", "Segoe UI", "Arial Black", "Arial"])
+		_sub_font.font_names = PackedStringArray(["Consolas", "Bahnschrift", "Segoe UI", "Arial"])
 		_sub_font.font_weight = 800
 
 	func _draw() -> void:
 		var w: float = size.x
 		var h: float = size.y
 		var c: Vector2 = Vector2(w * 0.5, h * 0.5)
-		var sx_unit: float = w / 2048.0
-		var sy_unit: float = h / 348.0
-
-		# 暗酒红底纹，留出两侧星徽和主标题的空间。
-		draw_rect(Rect2(0.0, 0.0, w, h), Color("#24081d"), true)
-		var rays: int = 16
-		var radius: float = w * 0.65
-		for i: int in range(rays):
-			var a0: float = TAU * float(i) / float(rays)
-			var a1: float = TAU * (float(i) + 0.5) / float(rays)
-			var ray_col: Color = Color(0.95, 0.22, 0.42, 0.14)
-			draw_colored_polygon(PackedVector2Array([
-				c,
-				c + Vector2(cos(a0), sin(a0)) * radius,
-				c + Vector2(cos(a1), sin(a1)) * radius,
-			]), ray_col)
-
-		# 单层金边
-		draw_rect(Rect2(16.0 * sx_unit, 16.0 * sy_unit, w - 32.0 * sx_unit, h - 32.0 * sy_unit), Color("#efc446"), false, 6.5)
-
-		# 左右霓虹五角星徽
-		for sx: float in [148.0 * sx_unit, w - 148.0 * sx_unit]:
-			_draw_star(Vector2(sx, c.y), 52.0 * sy_unit, 24.0 * sy_unit, Color("#efc446"), Color("#eb2a5b"))
-
-		# 立体主标题（亮度压在 Glow 阈值下防止起晕）+ 粗体大号英文副标
-		SlotReelPrint._draw_centered_outlined_text(
-			self, _bold_font, Vector2(c.x + 6.0 * sx_unit, c.y - 22.0 * sy_unit), "NEON 777 SLOTS", roundi(132.0 * sy_unit), Color("#320415"), Color("#180209"), 16
-		)
-		SlotReelPrint._draw_centered_outlined_text(
-			self, _bold_font, Vector2(c.x, c.y - 30.0 * sy_unit), "NEON 777 SLOTS", roundi(132.0 * sy_unit), Color("#f2e4a8"), Color("#d62452"), 11
-		)
-		draw_line(Vector2(250.0 * sx_unit, c.y + 72.0 * sy_unit), Vector2(460.0 * sx_unit, c.y + 72.0 * sy_unit), Color("#efc446"), 4.5)
-		draw_line(Vector2(w - 460.0 * sx_unit, c.y + 72.0 * sy_unit), Vector2(w - 250.0 * sx_unit, c.y + 72.0 * sy_unit), Color("#efc446"), 4.5)
-		SlotReelPrint._draw_centered_outlined_text(
-			self, _sub_font, Vector2(c.x, c.y + 75.0 * sy_unit), "3×3 5-LINE  •  %dX WILD  •  TITO PAYOUT" % wild, roundi(48.0 * sy_unit), Color("#f0d88c"), Color("#240513"), 6
-		)
+		# 酒红色玻璃底与两端灯管的色溢。所有发光层只在烘焙时绘制。
+		for band: int in range(128):
+			var u: float = float(band) / 127.0
+			var tint: Color = Color("#a11663").lerp(Color("#bf5728"), u)
+			var col: Color = Color("#210c29").lerp(tint, 0.50 * pow(absf(u * 2.0 - 1.0), 3.0))
+			draw_rect(Rect2(band * w / 128.0, 0, w / 128.0 + 1, h), col)
+		for i: int in range(24):
+			var angle: float = TAU * i / 24.0
+			var ray_a: Vector2 = Vector2.from_angle(angle) * w
+			var ray_b: Vector2 = Vector2.from_angle(angle + 0.12) * w
+			draw_colored_polygon(PackedVector2Array([c, c + ray_a, c + ray_b]), Color(0.94, 0.28, 0.53, 0.065))
+		draw_rect(Rect2(14, 14, w - 28, h - 28), Color("#d88959"), false, 5)
+		draw_rect(Rect2(28, 28, w - 56, h - 56), Color("#853949"), false, 3)
+		for side: int in [-1, 1]:
+			var star: Vector2 = c + Vector2(824 * side, 0)
+			var light: Color = Color("#ff4f9e") if side < 0 else Color("#ffb835")
+			for j: int in range(-1, 2):
+				var point: Vector2 = star + Vector2(-side * 72, j * 34)
+				draw_line(point, point - Vector2(side * (116 - absi(j) * 34), 0), light, 9, true)
+			draw_arc(star, 86, 0, TAU, 48, Color(light, 0.28), 21, true)
+			draw_arc(star, 86, 0, TAU, 48, light, 6, true)
+			_draw_star(star, 64, 31, Color("#fff3ac"), light)
+		# 独立的霓虹数字招牌与两侧背光字。
+		for side: int in [-1, 1]:
+			var word: String = "NEON" if side < 0 else "SLOTS"
+			var pos: Vector2 = c + Vector2(405 * side, -30)
+			SlotReelPrint._draw_centered_outlined_text(self, _bold_font, pos + Vector2(4, 9), word, 163, Color("#510e37"), Color("#13081c"), 16)
+			SlotReelPrint._draw_centered_outlined_text(self, _bold_font, pos, word, 163, Color("#fff1bf"), Color("#da375a"), 7)
+		var digits: Vector2 = c - Vector2(0, 33)
+		SlotReelPrint._draw_centered_outlined_text(self, _bold_font, digits, "777", 233, Color("#ff1e65"), Color("#7c1039"), 30)
+		SlotReelPrint._draw_centered_outlined_text(self, _bold_font, digits, "777", 233, Color("#ff2866"), Color("#ff5482"), 16)
+		SlotReelPrint._draw_centered_outlined_text(self, _bold_font, digits, "777", 233, Color("#ff1552"), Color("#fff1c6"), 7)
+		SlotReelPrint._draw_centered_outlined_text(self, _sub_font, c + Vector2(0, 103),
+			"5 LINES    ✦    %dX WILD    ✦    TITO PAYOUT" % wild, 47, Color("#ffd783"), Color("#280622"), 3)
 
 	func _draw_star(center: Vector2, r_out: float, r_in: float, fill: Color, rim: Color) -> void:
 		var pts: PackedVector2Array = PackedVector2Array()
@@ -409,6 +396,7 @@ class _SlotMarqueeCanvas extends Control:
 			var r: float = r_out if i % 2 == 0 else r_in
 			pts.append(center + Vector2(cos(a), sin(a)) * r)
 		draw_colored_polygon(pts, fill)
+		pts.append(pts[0])
 		draw_polyline(pts, rim, 4.5, true)
 
 
@@ -418,9 +406,11 @@ class _BellyGlassCanvas extends Control:
 	var _sub_font: SystemFont
 
 	func _init() -> void:
-		_bold_font = SlotReelPrint._make_font(900)
+		_bold_font = SystemFont.new()
+		_bold_font.font_names = PackedStringArray(["Consolas", "Bahnschrift", "Arial Black", "Arial"])
+		_bold_font.font_weight = 900
 		_sub_font = SystemFont.new()
-		_sub_font.font_names = PackedStringArray(["Bahnschrift", "Segoe UI", "Arial Black", "Arial"])
+		_sub_font.font_names = PackedStringArray(["Consolas", "Bahnschrift", "Segoe UI", "Arial"])
 		_sub_font.font_weight = 800
 
 	func _draw() -> void:
@@ -430,47 +420,44 @@ class _BellyGlassCanvas extends Control:
 		var sx: float = w / 2048.0
 		var sy: float = h / 368.0
 
-		# 复古黑紫霓虹太阳射线底纹
-		draw_rect(Rect2(0.0, 0.0, w, h), Color("#15071b"), true)
-		var rays: int = 28
-		var radius: float = w * 0.62
-		for i: int in range(rays):
-			var a0: float = TAU * float(i) / float(rays)
-			var a1: float = TAU * (float(i) + 0.5) / float(rays)
-			var ray_col: Color = Color(0.95, 0.16, 0.40, 0.15) if i % 2 == 0 else Color(0.16, 0.76, 0.95, 0.11)
-			draw_colored_polygon(PackedVector2Array([
-				c,
-				c + Vector2(cos(a0), sin(a0)) * radius,
-				c + Vector2(cos(a1), sin(a1)) * radius,
-			]), ray_col)
+		# 赔率与五线示意图印在深紫背光玻璃上。
+		draw_rect(Rect2(0.0, 0.0, w, h), Color("#190e2a"), true)
+		var gx: float = 64.0 * sx
+		while gx < w:
+			draw_line(Vector2(gx, 18.0 * sy), Vector2(gx, h - 18.0 * sy), Color(0.78, 0.33, 0.79, 0.06), 1.5)
+			gx += 64.0 * sx
+		var gy: float = 46.0 * sy
+		while gy < h:
+			draw_line(Vector2(18.0 * sx, gy), Vector2(w - 18.0 * sx, gy), Color(0.78, 0.33, 0.79, 0.06), 1.5)
+			gy += 46.0 * sy
 
-		draw_rect(Rect2(16.0 * sx, 16.0 * sy, w - 32.0 * sx, h - 32.0 * sy), Color("#efc446"), false, 6.0)
-		draw_rect(Rect2(30.0 * sx, 30.0 * sy, w - 60.0 * sx, h - 60.0 * sy), Color("#e6356b"), false, 3.5)
+		draw_rect(Rect2(18.0 * sx, 18.0 * sy, w - 36.0 * sx, h - 36.0 * sy), Color("#86526b"), false, 4.0)
+		draw_rect(Rect2(24.0 * sx, 24.0 * sy, 12.0 * sx, h - 48.0 * sy), Color("#ff3fa4"), true)
+		draw_rect(Rect2(w - 36.0 * sx, 24.0 * sy, 12.0 * sx, h - 48.0 * sy), Color("#ffd23f"), true)
 
-		# 左侧装饰钻石图标
+		# 左侧钻石标识框
+		draw_rect(Rect2(62.0 * sx, c.y - 106.0 * sy, 204.0 * sy, 212.0 * sy), Color("#11152c"), true)
+		draw_rect(Rect2(62.0 * sx, c.y - 106.0 * sy, 204.0 * sy, 212.0 * sy), Color("#54436d"), false, 3.0)
 		var dia_tex: Texture2D = SlotReelPrint.get_symbol_icon(Cfg.SYM_DIAMOND)
 		if dia_tex != null:
-			draw_texture_rect(dia_tex, Rect2(68.0 * sx, c.y - 96.0 * sy, 192.0 * sy, 192.0 * sy), false)
+			draw_texture_rect(dia_tex, Rect2(74.0 * sx, c.y - 90.0 * sy, 180.0 * sy, 180.0 * sy), false)
 
-		# 中左主头奖速览区（加大加粗英文倍率，清晰无晕边）
-		var info_cx: float = 850.0 * sx
+		# 头奖与赔率
+		var info_cx: float = 855.0 * sx
 		SlotReelPrint._draw_centered_outlined_text(
-			self, _bold_font, Vector2(info_cx + 4.0 * sx, 122.0 * sy), "3× DIAMOND  260× JACKPOT", roundi(82.0 * sy), Color("#08182a"), Color("#040d18"), 12
+			self, _bold_font, Vector2(info_cx, 114.0 * sy), "3× DIAMOND   ★   260× JACKPOT", roundi(70.0 * sy), Color("#ffdf9a"), Color("#8c1749"), 6
 		)
+		draw_line(Vector2(300.0 * sx, 188.0 * sy), Vector2(1400.0 * sx, 188.0 * sy), Color("#925272"), 3.0)
 		SlotReelPrint._draw_centered_outlined_text(
-			self, _bold_font, Vector2(info_cx, 116.0 * sy), "3× DIAMOND  260× JACKPOT", roundi(82.0 * sy), Color("#6ee4f2"), Color("#0c3d66"), 8
-		)
-		draw_line(Vector2(300.0 * sx, 194.0 * sy), Vector2(1400.0 * sx, 194.0 * sy), Color("#d89950"), 3.5)
-		SlotReelPrint._draw_centered_outlined_text(
-			self, _sub_font, Vector2(info_cx, 266.0 * sy), "%dX WILD 115×   •   777 42×   •   3-BAR 16×   •   BELL 7×" % wild, roundi(48.0 * sy), Color("#f0d88c"), Color("#200412"), 6
+			self, _sub_font, Vector2(info_cx, 266.0 * sy), "%dX WILD:115×  |  777:42×  |  3-BAR:16×  |  BELL:7×" % wild, roundi(42.0 * sy), Color("#ffd23f"), Color("#0c120e"), 5
 		)
 
-		# 竖向金线分隔右侧 5 线彩色示意图
-		draw_line(Vector2(1455.0 * sx, 48.0 * sy), Vector2(1455.0 * sx, h - 48.0 * sy), Color("#d89950"), 4.0)
+		# 竖向分隔线右侧 5 线电路图
+		draw_line(Vector2(1445.0 * sx, 42.0 * sy), Vector2(1445.0 * sx, h - 42.0 * sy), Color("#925272"), 3.5)
 
 		var diag_cx: float = 1735.0 * sx
 		SlotReelPrint._draw_centered_outlined_text(
-			self, _bold_font, Vector2(diag_cx, 84.0 * sy), "5 PAYLINES", roundi(48.0 * sy), Color("#f06590"), Color("#1a0410"), 6
+			self, _bold_font, Vector2(diag_cx, 82.0 * sy), "5 PAYLINES", roundi(48.0 * sy), Color("#ffbcdb"), Color("#08140d"), 5
 		)
 		var gx0: float = diag_cx - 165.0 * sx
 		var gx1: float = diag_cx + 165.0 * sx

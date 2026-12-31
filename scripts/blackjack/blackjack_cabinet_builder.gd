@@ -3,6 +3,9 @@ class_name BlackjackCabinetBuilder
 
 ## 机台正面朝 +Z。refs 按节点名索引，buttons / bill_buttons 直接指向拾取区。
 ## 不读取游戏状态，灯光、动画和升级外观均属于各自的 rig。
+const Wear = preload("res://scripts/scene/workshop_wear.gd")
+const RoomNeon = preload("res://scripts/scene/room_neon.gd")
+const Aged = preload("res://scripts/slot/slot_aged_surfaces.gd")
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Detail = preload("res://scripts/scene/machined_detail.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
@@ -10,9 +13,12 @@ const Print = preload("res://scripts/blackjack/card_print.gd")
 const Chips = preload("res://scripts/blackjack/casino_chip_builder.gd")
 const CLIP = preload("res://assets/shaders/prop_plane_clip.gdshader")
 const BOUNDS: AABB = AABB(Vector3(-0.743078, 0, -0.36), Vector3(1.486156, 2.0, 0.962))
-const GOLD: Color = Color("#ffdb87")
-const MINT: Color = Color("#5fffe1")
-const EMERALD: Color = Color("#12df82")
+const GOLD: Color = Color("#e8c46a")
+const TEAL: Color = Color("#2fe6d0")
+const MINT: Color = Color("#34d966")
+const CRT_BRIGHT: Color = Color("#3cff8a")
+const CRT_HEADER: Color = Color("#24a84d")
+const EMERALD: Color = Color("#2fe6d0")
 const CRIMSON: Color = Color("#e6294a")
 const STACK_HEIGHT: float = 0.154
 const GAUGE_WIDTH: float = 0.628
@@ -21,13 +27,20 @@ const SHOE_CAPACITY: int = 312
 var _geo: Geometry = Geometry.new()
 var _textures: Surfaces = Surfaces.new()
 var _font: SystemFont = SystemFont.new()
+var _mono_font: SystemFont = SystemFont.new()
 var _shell: StandardMaterial3D
+var _panel: StandardMaterial3D
+var _base_steel: StandardMaterial3D
+var _bezel: StandardMaterial3D
 var _well: StandardMaterial3D
 var _gold: StandardMaterial3D
 var _steel: StandardMaterial3D
 var _wine: StandardMaterial3D
+var _leather: StandardMaterial3D
+var _stitch: StandardMaterial3D
 var _amber: StandardMaterial3D
-var _red: StandardMaterial3D
+var _lock_led: StandardMaterial3D
+var _rail_tubes: Array[StandardMaterial3D] = []
 var _glass: StandardMaterial3D
 var _chrome: StandardMaterial3D
 var _rubber: StandardMaterial3D
@@ -38,22 +51,27 @@ var _paper: StandardMaterial3D
 func _init() -> void:
 	_font.font_names = PackedStringArray(["Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC"])
 	_font.font_weight = 800
-	_shell = _mat(Color("#24232f"), 0.36, 0.57, 0.12)
-	_textures.apply(_shell, &"slot_powder", 0.18)
-	_chrome = _mat(Color("#d9dee1"), 0.26, 0.8, 0.14)
-	_textures.apply(_chrome, &"chrome", 0.12)
-	_rubber = _mat(Color("#211f29"), 0.89, 0.0)
-	_textures.apply(_rubber, &"rubber_rib", 0.38)
-	_well = _mat(Color("#0b0912"), 0.58, 0.12)
-	_textures.apply(_well, &"polymer", 0.15)
-	_gold = _mat(Color("#e8b84b"), 0.32, 0.67, 0.22)
-	_textures.apply(_gold, &"slot_brass_fine", 0.11)
-	_steel = _mat(Color("#b4b7c6"), 0.31, 0.70, 0.12)
-	_textures.apply(_steel, &"brushed", 0.10)
-	_wine = _mat(Color("#0d4430"), 0.52, 0.08, 0.22)
-	_textures.apply(_wine, &"slot_leather", 0.28)
-	_amber = _mat(Color("#ffb747"), 0.26, 0.17, 1.35)
-	_red = _mat(EMERALD, 0.24, 0.12, 1.25)
+	_mono_font.font_names = PackedStringArray(["Consolas", "Bahnschrift", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI"])
+	_mono_font.font_weight = 900
+	# 墨绿烤漆、铆接的灰绿底柜与磨穿镀层的黄铜压条。
+	_shell = Aged.serviced_metal(&"jade", 1.85)
+	_panel = Aged.serviced_metal(&"blue", 2.1, Color("c4eacb"))
+	_base_steel = Aged.serviced_metal(&"blue", 1.85, Color("aacbbc"))
+	_bezel = Aged.serviced_metal(&"gunmetal", 2.2)
+	_chrome = Aged.serviced_metal(&"steel", 2.75)
+	_rubber = _mat(Color("#16191a"), 0.90, 0.0)
+	_textures.apply(_rubber, &"rubber_rib", 0.22)
+	_well = _mat(Color("#080b0c"), 0.94, 0.02)
+	_well.metallic_specular = 0.06
+	_gold = Aged.serviced_metal(&"brass", 2.65)
+	_steel = Aged.serviced_metal(&"steel", 2.35, Color("adaeb9"))
+	_wine = _mat(Color("#0f3827"), 0.88, 0.02)
+	_textures.apply(_wine, &"baize", 0.24)
+	_leather = Aged.cushion_material()
+	_leather.albedo_color = Color("c4c9a5")
+	_stitch = _mat(Color("#7e5f42"), 0.76, 0.04)
+	_amber = _mat(GOLD, 0.26, 0.14, 0.62)
+	_lock_led = _mat(TEAL, 0.24, 0.10, 0.58)
 	_glass = _mat(Color("#acddff28"), 0.14, 0.18)
 	_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_glass.render_priority = 1
@@ -87,6 +105,7 @@ func build_cabinet(parent: Node3D) -> Dictionary:
 	_build_deck(refs["ControlDeck"], refs)
 	_build_cage(refs["ChipDispenserBay"], refs)
 	_build_cabinet_trim(rig)
+	_build_shuffle_tap(rig, refs)
 	_build_dispensing_gate(refs["ChipDispenserBay"], refs)
 	refs["Mount_CabinetCardCounter"] = _node(rig, "Mount_CabinetCardCounter", Vector3(-0.748, 1.235, 0.448))
 	(refs["Mount_CabinetCardCounter"] as Node3D).rotation.y = 0.20
@@ -226,7 +245,9 @@ func animate_drive(refs: Dictionary, delta: float, time: float, feeding: bool, b
 	rig.fast = shuffling or feeding
 	var pulse: float = 0.5 + 0.5 * sin(rig.clock)
 	var power: float = 0.65 + pulse * (3.2 if rig.jackpot else (1.45 if rig.fast else 0.46))
-	_red.emission_energy_multiplier = power
+	_lock_led.emission_energy_multiplier = power
+	for tube: StandardMaterial3D in _rail_tubes:
+		tube.emission_energy_multiplier = power + 0.26
 	_amber.emission_energy_multiplier = power * 0.83
 	var sensor: StandardMaterial3D = refs["ShufflePulseMat"]
 	sensor.emission_energy_multiplier = power
@@ -325,52 +346,64 @@ func set_upgrade_visuals(refs: Dictionary, counter: bool, high_bill: bool) -> vo
 
 
 func _build_shell(body: Node3D) -> void:
+	_rail_tubes.clear()
+	# 严格保持 Back / Door / Base / Rail/Channel 外形尺寸与 BOUNDS 一致；下底座采用复古灰绿铁皮，上中段墨绿大头电脑壳体
 	_box(body, "Back", Vector3(0, 1.032, -0.17), Vector3(1.43, 1.834, 0.38), _shell, 0.026)
-	_box(body, "Base", Vector3(0, 0.08, 0.085), Vector3(1.39, 0.096, 0.87), _shell, 0.016)
-	_box(body, "KickTrim", Vector3(0, 0.068, 0.518), Vector3(1.368, 0.011, 0.014), _gold)
+	_box(body, "Base", Vector3(0, 0.08, 0.085), Vector3(1.39, 0.096, 0.87), _base_steel, 0.016)
+	_box(body, "KickTrim", Vector3(0, 0.068, 0.518), Vector3(1.368, 0.011, 0.014), _bezel)
 	_frame(body, Vector3(0, 1.02, 0.285), Vector2(1.38, 1.81), Vector2(1.282, 1.755), 0.53, _shell, 0.019).name = "Door"
 	for side: int in [-1, 1]:
 		for z: float in [-0.276, 0.36]:
 			_part(body, "Foot", Vector3(side * 0.58, 0.018, z), _geo.cylinder(0.054, 0.036), _rubber)
 		var column: Node3D = _node(body, "Rail", Vector3(side * 0.689, 1.02, 0))
 		_box(column, "Side", Vector3(-side * 0.016, 0, 0.27), Vector3(0.084, 1.81, 0.54), _shell, 0.012)
-		_box(column, "Channel", Vector3(0, 0, 0.555), Vector3(0.068, 1.81, 0.058), _steel, 0.009)
+		_box(column, "Channel", Vector3(0, 0, 0.555), Vector3(0.068, 1.81, 0.058), _bezel, 0.009)
 		_box(column, "Gasket", Vector3(0, 0, 0.583), Vector3(0.047, 1.79, 0.006), _well)
-		_part(column, "Neon", Vector3(0, 0, 0.586), _geo.cylinder(0.010, 1.747), _red)
-		_halo(column, Vector3(0, 0, 0.597), Vector2(0.062, 1.77), EMERALD, 0.24)
+		# 洗牌与开奖只改变亮度，左右颜色始终跟随房间。
+		var hue: Color = RoomNeon.hue(GameModeRegistry.MODE_TABLE_GAME, side)
+		var tube: StandardMaterial3D = RoomNeon.tube(GameModeRegistry.MODE_TABLE_GAME, side, 1.10)
+		_rail_tubes.append(tube)
+		_part(column, "Neon", Vector3(0, 0, 0.586), _geo.cylinder(0.009, 1.747), tube)
+		_halo(column, Vector3(0, 0, 0.596), Vector2(0.072, 1.72), hue, 0.25)
+		for gx: float in [-0.014, 0.014]:
+			_box(column, "CageBar", Vector3(gx, 0.0, 0.597), Vector3(0.004, 1.735, 0.005), _bezel, 0.001)
+		var hoops: Array[Vector3] = []
+		for hi: int in range(13):
+			hoops.append(Vector3(0.0, lerpf(-0.82, 0.82, float(hi) / 12.0), 0.5975))
+		_repeat(column, "CageHoops", hoops, _geo.box(Vector3(0.042, 0.006, 0.007), 0.001), _bezel)
 		var pins: Array[Vector3] = []
 		for y: float in [-0.884, -0.364, 0.109, 0.636, 0.884]:
-			_box(column, "Collar", Vector3(0, y, 0.574), Vector3(0.070, 0.032, 0.044), _gold, 0.005)
+			_box(column, "Collar", Vector3(0, y, 0.574), Vector3(0.070, 0.032, 0.044), _steel, 0.005)
 			for x: float in [-0.021, 0.021]:
 				pins.append(Vector3(x, y, 0.596))
 		_repeat(column, "Rivets", pins, _geo.dome(0.0045, 0.003), _chrome, PI / 2)
 		var panel: Node3D = _node(column, "ServicePanel", Vector3(side * 0.026, 0, 0.065))
 		panel.rotation.y = side * PI * 0.5
-		_frame(panel, Vector3.ZERO, Vector2(0.62, 1.596), Vector2(0.601, 1.565), 0.012, _steel)
+		_frame(panel, Vector3.ZERO, Vector2(0.62, 1.596), Vector2(0.601, 1.565), 0.012, _bezel)
 		_bolts(panel, Vector3(0, 0, 0.006), Vector2(0.565, 1.52))
 		var vents: Array[Vector3] = []
 		for i: int in range(10):
 			vents.append(Vector3(0, -0.67 + i * 0.032, 0.004))
 			vents.append(Vector3(0, 0.67 - i * 0.032, 0.004))
-		_repeat(panel, "Louvers", vents, _geo.box(Vector3(0.41, 0.018, 0.018), 0.003), _well, -0.42)
+		_repeat(panel, "Louvers", vents, _geo.box(Vector3(0.41, 0.018, 0.018), 0.003), _panel, -0.42)
 		_box(panel, "SerialPlate", Vector3(0, 0, 0.005), Vector3(0.39, 0.151, 0.01), _steel)
 		_label(panel, "Model", Vector3(0, 0.025, 0.011), "ROYAL   /   21", 0.052, Color.BLACK)
 		_label(panel, "Serial", Vector3(0, -0.034, 0.011), "R21    6D   •   N° 00884", 0.023, Color.BLACK)
 		_bolts(panel, Vector3(0, 0, 0.011), Vector2(0.353, 0.119))
 	for y: float in [0.372, 1.025, 1.576]:
 		var hinge: Node3D = _node(body, "Hinge", Vector3(-0.644, y, 0.571))
-		_box(hinge, "Leaf", Vector3(-0.004, 0, -0.021), Vector3(0.038, 0.175, 0.024), _steel)
+		_box(hinge, "Leaf", Vector3(-0.004, 0, -0.021), Vector3(0.038, 0.175, 0.024), _bezel)
 		for j: int in range(-2, 3):
-			_part(hinge, "Knuckle", Vector3(0, j * 0.032, 0), _geo.cylinder(0.015, 0.030), _chrome if j % 2 == 0 else _steel)
+			_part(hinge, "Knuckle", Vector3(0, j * 0.032, 0), _geo.cylinder(0.015, 0.030), _steel if j % 2 == 0 else _bezel)
 		for end: int in [-1, 1]:
 			_part(hinge, "PinCap", Vector3(0, end * 0.084, 0), _geo.cylinder(0.0155, 0.008), _gold)
 	var lock: Node3D = _node(body, "SecurityLock", Vector3(0.607, 0.434, 0.551))
 	_box(lock, "Socket", Vector3.ZERO, Vector3(0.086, 0.311, 0.028), _well, 0.011)
-	_frame(lock, Vector3(0, 0, 0.012), Vector2(0.087, 0.31), Vector2(0.075, 0.297), 0.012, _chrome)
-	_part(lock, "Spindle", Vector3(0, 0, 0.024), _geo.cylinder(0.021, 0.032), _steel).rotation.x = PI / 2
+	_frame(lock, Vector3(0, 0, 0.012), Vector2(0.087, 0.31), Vector2(0.075, 0.297), 0.012, _steel)
+	_part(lock, "Spindle", Vector3(0, 0, 0.024), _geo.cylinder(0.021, 0.032), _bezel).rotation.x = PI / 2
 	_box(lock, "THandle", Vector3(0, 0, 0.043), Vector3(0.028, 0.132, 0.026), _chrome, 0.01)
 	for y: float in [-0.106, 0.106]:
-		_part(lock, "AuditLock", Vector3(0, y, 0.018), _geo.cylinder(0.022, 0.012), _chrome).rotation.x = PI / 2
+		_part(lock, "AuditLock", Vector3(0, y, 0.018), _geo.cylinder(0.022, 0.012), _steel).rotation.x = PI / 2
 		_part(lock, "Keyway", Vector3(0, y, 0.024), _geo.cylinder(0.013, 0.003), _well).rotation.x = PI / 2
 		_part(lock, "Pin", Vector3(0, y, 0.026), _geo.cylinder(0.007, 0.002), _gold).rotation.x = PI / 2
 		for j: int in range(7):
@@ -380,48 +413,74 @@ func _build_shell(body: Node3D) -> void:
 
 func _build_cabinet_trim(rig: Node3D) -> void:
 	var d: Detail = Detail.new()
-	var bronze: StandardMaterial3D = Detail.bronze()
-	# 扇形角花、黑漆衬底和两侧连续的阶梯线脚。
+	# 控制金线与繁复装饰，改为克制深炭/枪灰工业包角 + 上肩外露改装供电线管（完全避让左侧记牌器挂点）
 	for side: int in [-1, 1]:
-		for y: int in [1681, 1899]:
-			var medallion: Vector3 = Vector3(side * 631, y, 573)
-			d.disc(medallion, 22, 9, _well)
-			d.ring(medallion + Vector3.BACK * 5, 21, 17, 5, bronze)
-			d.block(medallion + Vector3.BACK * 6, Vector3(17, 17, 5), _gold, 2, Basis(Vector3.BACK, PI / 4))
-			d.screw(medallion + Vector3.BACK * 9, 4, _chrome, _well)
-		for y: int in [135, 651, 1129, 1656]:
-			for j: int in range(3):
-				d.block(Vector3(side * 686, y + (j - 1) * 9, 596), Vector3(65 - 14 * j, 5, 5), bronze, 1)
-		for y: int in [1196, 1600]:
-			var corner: Vector3 = Vector3(side * 620, y, 562)
-			d.block(corner, Vector3(43, 54, 8), bronze, 4)
-			d.block(corner + Vector3.BACK * 5, Vector3(34, 43, 5), _shell, 3)
-			d.screw(corner + Vector3.BACK * 8, 10, _gold, _well)
-		for i: int in range(3):
-			d.block(Vector3(side * (622 + i * 7), 1398, 564), Vector3(3, 317 - 31 * i, 4), bronze, 1)
-		# 护角包住出筹口两侧，留出落筹轨迹与取料空间。
-		for j: int in range(4):
-			d.block(Vector3(side * (493 - j * 8), 245, 549), Vector3(7, 95 - j * 15, 13), bronze, 2)
-		d.block(Vector3(side * 408, 227, 718), Vector3(55, 59, 33), bronze, 8)
-		d.screw(Vector3(side * 408, 228, 735), 10, _chrome, _well)
-	d.block(Vector3(0, 1943, 598), Vector3(1380, 12, 8), bronze, 3)
-	d.block(Vector3(0, 1932, 599), Vector3(1350, 3, 5), _gold, 1)
-	d.rim(Vector3(0, 1398, 564), Vector2(1199, 460), 5, 6, 18, bronze)
-	d.rim(Vector3(0, 465, 553), Vector2(1098, 175), 8, 11, 18, bronze)
+		var sx: float = float(side)
+		d.block(Vector3(sx * 644, 1690, 560), Vector3(38, 22, 40), _bezel, 4)
+		d.wire(PackedVector3Array([
+			Vector3(sx * 665, 1682, 578),
+			Vector3(sx * 655, 1712, 574),
+			Vector3(sx * 632, 1726, 566),
+		]), 6.5, _steel)
+		d.screw(Vector3(sx * 644, 1690, 581), 5, _chrome, _well)
+		d.block(Vector3(sx * 408, 227, 718), Vector3(55, 59, 33), _bezel, 8)
+		d.screw(Vector3(sx * 408, 228, 735), 10, _chrome, _well)
+	d.block(Vector3(0, 1943, 598), Vector3(1380, 10, 8), _bezel, 3)
+	d.rim(Vector3(0, 1398, 564), Vector2(1199, 460), 5, 6, 18, _bezel)
+	d.rim(Vector3(0, 465, 553), Vector2(1098, 175), 8, 11, 18, _bezel)
 	d.finish(rig, "DecoMouldings")
 
 
+# 右灯槽上接出的手焊分线板，直接复用洗牌轨道的八路时序。
+func _build_shuffle_tap(rig: Node3D, refs: Dictionary) -> void:
+	var d: Detail = Detail.new()
+	var pcb: StandardMaterial3D = _mat(Color("16492e"), 0.58, 0.12)
+	var wire: StandardMaterial3D = _mat(Color("b63732"), 0.52, 0.02)
+	d.block(Vector3(623, 1406, 572), Vector3(68, 282, 16), _bezel, 4)
+	d.block(Vector3(623, 1406, 582), Vector3(61, 274, 6), pcb, 2)
+	for y: int in [1282, 1530]:
+		d.screw(Vector3(623, y, 586), 7, _chrome, _well)
+	for i: int in range(8):
+		var y: int = 1333 + i * 21
+		d.block(Vector3(625, y, 586), Vector3(42, 3, 2), _gold)
+		d.block(Vector3(608, y, 590), Vector3(12, 11, 8), refs["track_lights"][i], 2)
+		d.block(Vector3(641, y, 589), Vector3(8, 8, 5), _chrome)
+	for y: int in [1364, 1448]:
+		d.block(Vector3(626, y, 591), Vector3(15, 62, 10), _well, 1)
+	for i: int in range(2):
+		var x: float = 611 + 26 * i
+		var y: float = 1680 + 28 * i
+		d.cable(PackedVector3Array([
+			Vector3(x, 1508, 586), Vector3(x, 1531, 596), Vector3(x + 4, 1591, 596),
+			Vector3(x - 20, y - 46, 596), Vector3(546, y - 7, 595),
+			Vector3(464 - 51 * i, y - 7, 595), Vector3(449 - 51 * i, 1684, 578)]),
+			5.7, wire if i == 0 else _rubber)
+		d.disc(Vector3(449 - 51 * i, 1684, 575), 14, 17, _gold)
+		d.ring(Vector3(x, 1508, 590), 10, 6, 7, _gold)
+	d.block(Vector3(625, 1587, 591), Vector3(56, 15, 21), _steel, 3)
+	d.screw(Vector3(625, 1587, 601), 5, _chrome, _well)
+	# 筹码仓的封板被撬过，用两条不等长的铁片跨缝补强。
+	for i: int in range(2):
+		var angle: Basis = Basis(Vector3.BACK, -0.37 + i * 0.14)
+		var p: Vector3 = Vector3(-576, 396 + i * 102, 566)
+		d.block(p, Vector3(157 - 14 * i, 33, 16), _steel if i == 0 else _gold, 3, angle)
+		for side: int in [-1, 1]:
+			d.screw(p + angle * Vector3(side * (60 - 7 * i), 0, 9), 8, _chrome, _well)
+	d.finish(rig, "ShuffleTap")
+
+
 func _build_crown(crown: Node3D, rig: CabinetRig, refs: Dictionary) -> void:
+	# 严格维持 Cornice (max_z=0.60) 与 Cap (max_y=2.0) 几何包络
 	_box(crown, "LightBox", Vector3(0, 1.802, 0.281), Vector3(1.38, 0.27, 0.536), _shell, 0.015)
-	_part(crown, "Cornice", Vector3(0, 1.944, 0.12), _geo.visor(1.46, 0.052, 0.96, 0.006, 0.004), _shell)
-	_box(crown, "GiltLip", Vector3(0, 1.912, 0.586), Vector3(1.45, 0.011, 0.028), _gold)
-	_box(crown, "Tier", Vector3(0, 1.973, 0.09), Vector3(1.41, 0.012, 0.876), _gold, 0.006)
+	_part(crown, "Cornice", Vector3(0, 1.944, 0.12), _geo.visor(1.46, 0.052, 0.96, 0.006, 0.004), _bezel)
+	_box(crown, "GiltLip", Vector3(0, 1.912, 0.586), Vector3(1.45, 0.011, 0.028), _steel)
+	_box(crown, "Tier", Vector3(0, 1.973, 0.09), Vector3(1.41, 0.012, 0.876), _steel, 0.006)
 	_box(crown, "Cap", Vector3(0, 1.988, 0.10), Vector3(1.38, 0.024, 0.854), _shell, 0.009)
-	_frame(crown, Vector3(0, 1.79, 0.548), Vector2(1.38, 0.256), Vector2(1.222, 0.182), 0.044, _gold)
+	_frame(crown, Vector3(0, 1.79, 0.548), Vector2(1.38, 0.256), Vector2(1.222, 0.182), 0.044, _bezel)
 	_frame(crown, Vector3(0, 1.79, 0.568), Vector2(1.282, 0.244), Vector2(1.236, 0.194), 0.012, _well)
 	var print_mat: StandardMaterial3D = _mat(Color.WHITE, 0.8, 0.0)
 	print_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	print_mat.albedo_color = Color("#0b3a28")
+	print_mat.albedo_color = Color("#0c1816")
 	print_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_part(crown, "MarqueePrint", Vector3(0, 1.79, 0.55), _geo.quad(Vector2(1.23, 0.19)), print_mat)
 	# 复用全局 SubViewport 队列，灯箱只烘焙一次，完成后释放视口。
@@ -429,20 +488,19 @@ func _build_crown(crown: Node3D, rig: CabinetRig, refs: Dictionary) -> void:
 		_apply_print.bind(print_mat), 0, true, crown.is_inside_tree)
 	refs["MarqueePrintMat"] = print_mat
 	for phase: int in range(3):
-		rig.phases.append(_mat(Color("#ffbd56"), 0.24, 0.1, 1.0 + phase * 0.25))
+		rig.phases.append(_mat(GOLD, 0.24, 0.1, 0.72 + phase * 0.18))
 	refs["MarqueePhaseMats"] = rig.phases
-	_pane(crown, Vector3(0, 1.79, 0.563), Vector2(1.23, 0.19))
+	_pane(crown, Vector3(0, 1.79, 0.563), Vector2(1.23, 0.19), true)
+	# 收束原上下 42 颗嘉年华灯泡为顶部额眉 6 枚克制工业指示灯（保持 3 组 MarqueePhaseMats 动画相位）
 	var bulbs: Array[Vector3] = []
-	for i: int in range(21):
-		bulbs.append(Vector3((i - 10) * 0.059, 1.899, 0.577))
-	for i: int in range(21):
-		bulbs.append(Vector3((10 - i) * 0.059, 1.681, 0.577))
-	_repeat(crown, "Sockets", bulbs, _geo.cylinder(0.012, 0.009), _gold, PI * 0.5)
+	for i: int in range(6):
+		bulbs.append(Vector3(lerpf(-0.48, 0.48, float(i) / 5.0), 1.899, 0.577))
+	_repeat(crown, "Sockets", bulbs, _geo.cylinder(0.010, 0.008), _bezel, PI * 0.5)
 	for phase: int in range(3):
 		var points: Array[Vector3] = []
 		for i: int in range(phase, bulbs.size(), 3):
 			points.append(bulbs[i] + Vector3.BACK * 0.004)
-		_repeat(crown, "Bulbs%d" % phase, points, _geo.dome(0.008, 0.008), rig.phases[phase], PI * 0.5)
+		_repeat(crown, "Bulbs%d" % phase, points, _geo.dome(0.0068, 0.0065), rig.phases[phase], PI * 0.5)
 
 
 static func _apply_print(texture: ImageTexture, material: StandardMaterial3D) -> void:
@@ -451,54 +509,65 @@ static func _apply_print(texture: ImageTexture, material: StandardMaterial3D) ->
 
 
 class MarqueeArt extends Control:
-	var serif: SystemFont = SystemFont.new()
+	var bold_font: SystemFont = SystemFont.new()
+	var mono_font: SystemFont = SystemFont.new()
 
 	func _draw() -> void:
-		serif.font_names = PackedStringArray(["Georgia", "Cambria", "DejaVu Serif"])
-		serif.font_weight = 800
+		bold_font.font_names = PackedStringArray(["Bahnschrift", "Arial Black", "Segoe UI Black", "DejaVu Sans"])
+		bold_font.font_weight = 900
+		mono_font.font_names = PackedStringArray(["Consolas", "Courier New", "DejaVu Sans Mono"])
+		mono_font.font_weight = 800
+		# 深炭工业背光底板 + 克制 CRT 水平扫描线
+		draw_rect(Rect2(0, 0, 2460, 380), Color("#0e1615"))
 		for y: int in range(380):
 			var tint: float = sin(PI * y / 380.0)
-			draw_line(Vector2(0, y), Vector2(2460, y), Color("#071c15").lerp(Color("#0f5a3e"), tint), 1.0)
+			draw_line(Vector2(0, y), Vector2(2460, y), Color("#0d1514").lerp(Color("#152c28"), tint), 1.0)
+		for sy: int in range(0, 380, 5):
+			draw_line(Vector2(0, sy), Vector2(2460, sy), Color(0, 0, 0, 0.20), 1.4)
+		# 21 点专属绿青 (#2fe6d0) & 冷金 (#e8c46a) 项目标识细带
+		draw_rect(Rect2(24, 20, 2412, 340), Color("#3b4947"), false, 4.0)
+		draw_rect(Rect2(36, 30, 2388, 6), TEAL)
+		draw_rect(Rect2(36, 344, 2388, 5), Color(GOLD, 0.78))
+		# 左右工业刻度铭签（UNIT-21 / 6-DECK）
 		for side: int in [-1, 1]:
-			var center: Vector2 = Vector2(1230 + side * 1030, 190)
-			for i: int in range(24):
-				var ray: Vector2 = Vector2.from_angle(i * TAU / 24.0)
-				draw_line(center + 124 * ray, center + 210 * ray, Color("#3a8561"), 3.0)
-			draw_circle(center, 123, GOLD)
-			draw_circle(center, 115, Color("#0a2119"))
-			draw_arc(center, 102, 0, TAU, 64, Color("#c78c4c"), 3)
-			var ink: Color = GOLD if side < 0 else CRIMSON
-			for x: int in [-1, 1]:
-				draw_circle(center + Vector2(31 * x, -23 * side), 40, ink)
-			draw_colored_polygon(PackedVector2Array([center + Vector2(-66, 0), center + Vector2(66, 0),
-				center + Vector2(0, side * 68)]), ink)
-			if side < 0:
-				draw_colored_polygon(PackedVector2Array([center, center + Vector2(-31, 78), center + Vector2(31, 78)]), ink)
-			for i: int in range(3):
-				var start: Vector2 = Vector2(1230 + side * (492 + 55 * i), 290 + i * 12)
-				draw_line(start, Vector2(1230 + side * 819, start.y), GOLD, 4)
-		draw_rect(Rect2(27, 26, 2406, 328), Color("#dc9b52"), false, 5.0)
-		_title("ROYAL 21", 222, 224, 1280)
-		_title("BLACK MARKET  •  SIX DECKS", 316, 58, 910)
+			var bx: float = 72.0 if side < 0 else 2460.0 - 442.0
+			draw_rect(Rect2(bx, 68, 370, 244), Color("#09100f"))
+			draw_rect(Rect2(bx, 68, 370, 244), Color(TEAL, 0.48), false, 2.5)
+			for tk: int in range(9):
+				var ty: float = 92.0 + float(tk) * 24.0
+				var tw: float = 28.0 if (tk % 2 == 0) else 15.0
+				var tx: float = bx + 18.0 if side < 0 else bx + 352.0 - tw
+				draw_line(Vector2(tx, ty), Vector2(tx + tw, ty), Color(TEAL, 0.55), 2.5)
+			var t_top: String = "UNIT-21" if side < 0 else "6-DECK"
+			var t_bot: String = "CHIP TABLE" if side < 0 else "PAYS 3:2"
+			var tx_lbl: float = bx + 68.0 if side < 0 else bx + 36.0
+			draw_string(mono_font, Vector2(tx_lbl, 168), t_top, HORIZONTAL_ALIGNMENT_LEFT, -1, 48, GOLD)
+			draw_string(mono_font, Vector2(tx_lbl, 232), t_bot, HORIZONTAL_ALIGNMENT_LEFT, -1, 30, MINT)
+			draw_circle(Vector2(bx + 185.0, 278.0), 8.0, TEAL if side < 0 else GOLD)
+		_title("ROYAL 21", 218, 212, 1180, Color("#f2e8d0"), Color("#196b60"))
+		var sub: String = "> SYS // BLACK MARKET  ·  SIX DECKS"
+		var sub_len: float = mono_font.get_string_size(sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 44).x
+		draw_string_outline(mono_font, Vector2(1230 - sub_len * 0.5 + 2, 314), sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 44, 6, Color("#05140c"))
+		draw_string(mono_font, Vector2(1230 - sub_len * 0.5, 312), sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 44, MINT)
 
-	func _title(caption: String, baseline: int, px: int, width: int) -> void:
-		var length: float = serif.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
+	func _title(caption: String, baseline: int, px: int, width: int, fill: Color, rim: Color) -> void:
+		var length: float = bold_font.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
 		draw_set_transform(Vector2(1230 - width * 0.5, baseline), 0, Vector2(width / length, 1))
-		draw_string_outline(serif, Vector2(0, 8), caption, HORIZONTAL_ALIGNMENT_LEFT, -1, px, 10, Color("#180814"))
-		draw_string(serif, Vector2(0, 6), caption, HORIZONTAL_ALIGNMENT_LEFT, -1, px, Color("#ae612b"))
-		draw_string(serif, Vector2.ZERO, caption, HORIZONTAL_ALIGNMENT_LEFT, -1, px, Color("#ffe694"))
+		draw_string_outline(bold_font, Vector2(0, 8), caption, HORIZONTAL_ALIGNMENT_LEFT, -1, px, 14, Color("#07100e"))
+		draw_string_outline(bold_font, Vector2.ZERO, caption, HORIZONTAL_ALIGNMENT_LEFT, -1, px, 8, rim)
+		draw_string(bold_font, Vector2.ZERO, caption, HORIZONTAL_ALIGNMENT_LEFT, -1, px, fill)
 		draw_set_transform(Vector2.ZERO)
 
 
 func _build_showcase(window: Node3D, refs: Dictionary) -> void:
 	_box(window, "Lining", Vector3(0, 1.398, 0.174), Vector3(1.30, 0.54, 0.04), _wine)
 	for y: float in [1.154, 1.642]:
-		_box(window, "Shelf", Vector3(0, y, 0.278), Vector3(1.31, 0.046, 0.525), _shell)
+		_box(window, "Shelf", Vector3(0, y, 0.278), Vector3(1.31, 0.046, 0.525), _bezel)
 		_box(window, "WarmStrip", Vector3(0, y, 0.205), Vector3(1.16, 0.063, 0.012), _amber)
 	_frame(window, Vector3(0, 1.398, 0.52), Vector2(1.35, 0.54), Vector2(1.19, 0.45), 0.067, _shell)
-	_frame(window, Vector3(0, 1.398, 0.551), Vector2(1.236, 0.496), Vector2(1.194, 0.454), 0.022, _gold)
+	_frame(window, Vector3(0, 1.398, 0.551), Vector2(1.236, 0.496), Vector2(1.194, 0.454), 0.022, _bezel)
 	_bolts(window, Vector3(0, 1.398, 0.565), Vector2(1.205, 0.467))
-	var pulse: StandardMaterial3D = _mat(Color("#ffb43c"), 0.3, 0.1, 0.8)
+	var pulse: StandardMaterial3D = _mat(GOLD, 0.3, 0.1, 0.65)
 	refs["ShufflePulseMat"] = pulse
 	refs["rollers"] = []
 	refs["drive_gears"] = []
@@ -506,7 +575,7 @@ func _build_showcase(window: Node3D, refs: Dictionary) -> void:
 	_build_transmission(window, refs)
 	refs["track_lights"] = []
 	for i: int in range(8):
-		var diode: StandardMaterial3D = _mat(MINT, 0.24, 0, 0.48)
+		var diode: StandardMaterial3D = _mat(TEAL, 0.24, 0, 0.48)
 		refs["track_lights"].append(diode)
 		for side: int in [-1, 1]:
 			_box(window, "OpticalGate", Vector3(side * 0.559, 1.248 + i * 0.041, 0.45),
@@ -514,7 +583,7 @@ func _build_showcase(window: Node3D, refs: Dictionary) -> void:
 	for side: int in [-1, 1]:
 		_box(window, "Reveal", Vector3(0.607 * side, 1.398, 0.345), Vector3(0.038, 0.46, 0.332), _well)
 		_box(window, "Strip", Vector3(0.579 * side, 1.398, 0.453), Vector3(0.011, 0.451, 0.015), pulse)
-		_halo(window, Vector3(0.579 * side, 1.398, 0.465), Vector2(0.072, 0.49), GOLD, 0.31)
+		_halo(window, Vector3(0.579 * side, 1.398, 0.465), Vector2(0.064, 0.46), GOLD, 0.22)
 		_build_lift(window, side, pulse, refs)
 	_build_shoe(window, refs)
 	var light: OmniLight3D = OmniLight3D.new()
@@ -704,35 +773,45 @@ func _build_belt(belt: Node3D, refs: Dictionary) -> void:
 	belt.position = Vector3(0, 1.004, 0.525)
 	_box(belt, "Chassis", Vector3(0, 0, -0.214), Vector3(1.36, 0.258, 0.436), _shell, 0.009)
 	for side: int in [-1, 1]:
-		_box(belt, "Trim", Vector3(0, side * 0.123, 0.014), Vector3(1.305, 0.01, 0.038), _gold)
+		_box(belt, "Trim", Vector3(0, side * 0.123, 0.014), Vector3(1.305, 0.01, 0.038), _bezel)
 	var monitor: Node3D = _node(belt, "StatsMonitorScreen", Vector3(-0.245, 0, 0.007))
 	refs[monitor.name] = monitor
 	_pane(monitor, Vector3(0, 0, 0.024), Vector2(0.697, 0.185))
-	_frame(monitor, Vector3(0, 0, 0.014), Vector2(0.738, 0.223), Vector2(0.704, 0.191), 0.029, _steel)
-	_frame(monitor, Vector3(0, 0, 0.014), Vector2(0.708, 0.195), Vector2(0.693, 0.181), 0.019, _gold)
+	_frame(monitor, Vector3(0, 0, 0.014), Vector2(0.738, 0.223), Vector2(0.704, 0.191), 0.029, _bezel)
+	_frame(monitor, Vector3(0, 0, 0.014), Vector2(0.708, 0.195), Vector2(0.693, 0.181), 0.019, _steel)
 	_part(monitor, "Hood", Vector3(0, 0.11, 0.027), _geo.visor(0.744, 0.012, 0.052, 0.003, 0.012), _shell)
-	var display: StandardMaterial3D = _mat(Color.WHITE, 1.0, 0)
-	display.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	display.albedo_texture = _textures.vfd_backdrop()
+	# 黑客磷光绿 CRT 扫描线荧光屏底板
+	var vfd_tex: ImageTexture = _textures.vfd_backdrop(Vector2i(512, 160))
+	var display: StandardMaterial3D = StandardMaterial3D.new()
+	display.albedo_color = Color(0.10, 0.34, 0.16)
+	display.albedo_texture = vfd_tex
+	display.emission_enabled = true
+	display.emission = Color("#1e7d36")
+	display.emission_texture = vfd_tex
+	display.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+	display.emission_energy_multiplier = 0.72
+	display.roughness = 0.46
+	display.metallic_specular = 0.14
 	_part(monitor, "VfdGlass", Vector3(0, 0, 0.009), _geo.quad(Vector2(0.704, 0.192)), display)
-	refs["VfdChipsLabel"] = _label(monitor, "VfdChipsLabel", Vector3(-0.164, 0.048, 0.012), "CHIPS: $0", 0.044, GOLD, 0.272)
-	refs["VfdShoeLabel"] = _label(monitor, "VfdShoeLabel", Vector3(0.159, 0.048, 0.012), "CARDS: 312/312", 0.036, MINT, 0.292)
-	refs["VfdStatsLabel"] = _label(monitor, "VfdStatsLabel", Vector3(0, -0.015, 0.012), "WIN RATE  —    /    BEST WIN  $0", 0.036, MINT, 0.616)
-	refs["VfdStatusLabel"] = _label(monitor, "VfdStatusLabel", Vector3(0, -0.056, 0.012), "STAGE MAX BET  —", 0.033, GOLD, 0.616)
-	_box(monitor, "GaugeWell", Vector3(0, 0.011, 0.012), Vector3(GAUGE_WIDTH, 0.009, 0.002), _shell)
+	_crt_label(monitor, "VfdCliPrompt", Vector3(-0.320, 0.048, 0.012), ">", 0.036, CRT_HEADER)
+	refs["VfdChipsLabel"] = _crt_label(monitor, "VfdChipsLabel", Vector3(-0.156, 0.048, 0.012), "CHIPS: $0", 0.042, CRT_BRIGHT, 0.270)
+	refs["VfdShoeLabel"] = _crt_label(monitor, "VfdShoeLabel", Vector3(0.159, 0.048, 0.012), "CARDS: 312/312", 0.035, MINT, 0.292)
+	refs["VfdStatsLabel"] = _crt_label(monitor, "VfdStatsLabel", Vector3(0, -0.015, 0.012), "WIN RATE  —    /    BEST WIN  $0", 0.034, MINT, 0.616)
+	refs["VfdStatusLabel"] = _crt_label(monitor, "VfdStatusLabel", Vector3(0, -0.056, 0.012), "STAGE MAX BET  —", 0.032, CRT_HEADER, 0.616)
+	_box(monitor, "GaugeWell", Vector3(0, 0.011, 0.012), Vector3(GAUGE_WIDTH, 0.009, 0.002), _well)
 	refs["ShoeRatioBar"] = _box(monitor, "ShoeRatioBar", Vector3(0, 0.011, 0.014),
-		Vector3(GAUGE_WIDTH, 0.005, 0.002), _mat(MINT, 0.33, 0, 0.86))
+		Vector3(GAUGE_WIDTH, 0.005, 0.002), _mat(CRT_BRIGHT, 0.33, 0, 0.90))
 	var acceptor: Node3D = _node(belt, "BillAcceptor", Vector3(0.379, 0, 0.03))
 	refs[acceptor.name] = acceptor
 	_build_acceptor(acceptor, refs)
 
 
 func _build_acceptor(unit: Node3D, refs: Dictionary) -> void:
-	_box(unit, "Housing", Vector3(0, 0, -0.013), Vector3(0.483, 0.225, 0.031), _well, 0.009)
-	_frame(unit, Vector3.ZERO, Vector2(0.477, 0.218), Vector2(0.458, 0.20), 0.013, _gold)
-	_label(unit, "Plate", Vector3(0, 0.081, 0.005), "INSERT BILL", 0.028, GOLD)
+	_box(unit, "Housing", Vector3(0, 0, -0.013), Vector3(0.483, 0.225, 0.031), _bezel, 0.009)
+	_frame(unit, Vector3.ZERO, Vector2(0.477, 0.218), Vector2(0.458, 0.20), 0.013, _steel)
+	_crt_label(unit, "Plate", Vector3(0, 0.081, 0.005), "> INSERT BILL", 0.025, MINT)
 	_pane(unit, Vector3(0, 0.036, 0.017), Vector2(0.30, 0.041))
-	var mint: StandardMaterial3D = _mat(MINT, 0.24, 0.09, 1.1)
+	var mint: StandardMaterial3D = _mat(CRT_BRIGHT, 0.24, 0.09, 1.0)
 	refs["FeedLight"] = mint
 	refs["gold_leds"] = []
 	for side: int in [-1, 1]:
@@ -741,11 +820,11 @@ func _build_acceptor(unit: Node3D, refs: Dictionary) -> void:
 		_part(unit, "Led", Vector3(side * 0.123, 0.081, 0.005), _geo.dome(0.007, 0.005), lamp).rotation.x = PI * 0.5
 		_box(unit, "Guide", Vector3(side * 0.162, 0.035, 0.015), Vector3(0.016, 0.046, 0.035), _steel)
 		_part(unit, "Arrow", Vector3(side * 0.199, 0.035, 0.008), _geo.chevron_arrow(0.031, 0.025, 0.007, 0.005, true), _amber)
-	refs["BillSlotRim"] = _frame(unit, Vector3(0, 0.036, 0.012), Vector2(0.316, 0.054), Vector2(0.30, 0.041), 0.023, _gold.duplicate() as StandardMaterial3D)
+	refs["BillSlotRim"] = _frame(unit, Vector3(0, 0.036, 0.012), Vector2(0.316, 0.054), Vector2(0.30, 0.041), 0.023, _steel.duplicate() as StandardMaterial3D)
 	(refs["BillSlotRim"] as Node3D).name = "BillSlotRim"
-	_box(unit, "Ramp", Vector3(0, 0.022, 0.023), Vector3(0.30, 0.012, 0.044), _shell).rotation.x = 0.27
+	_box(unit, "Ramp", Vector3(0, 0.022, 0.023), Vector3(0.30, 0.012, 0.044), _bezel).rotation.x = 0.27
 	_box(unit, "FeedLight", Vector3(0, 0.046, 0.019), Vector3(0.279, 0.006, 0.009), mint)
-	_halo(unit, Vector3(0, 0.044, 0.026), Vector2(0.31, 0.03), MINT, 0.28)
+	_halo(unit, Vector3(0, 0.044, 0.026), Vector2(0.31, 0.03), CRT_BRIGHT, 0.24)
 	refs["BillSlotArea"] = _area(unit, "BillSlotArea", Vector3(0, 0.036, 0.025), Vector3(0.336, 0.057, 0.046))
 	var scanner: MeshInstance3D = _box(unit, "UvSweep", Vector3(0, 0.036, 0.048),
 		Vector3(0.009, 0.046, 0.008), _mat(Color("9963ff"), 0.22, 0.0, 3.0))
@@ -765,18 +844,18 @@ func _build_acceptor(unit: Node3D, refs: Dictionary) -> void:
 	var plate: Node3D = _node(unit, "HighBillBlankPlate", Vector3(0.11, -0.071, 0.01))
 	refs[group.name] = group
 	refs[plate.name] = plate
-	_box(plate, "Plate", Vector3.ZERO, Vector3(0.204, 0.04, 0.014), _shell)
-	_label(plate, "Locked", Vector3(0, 0, 0.008), "LOCKED", 0.026, Color("#a49789"))
+	_box(plate, "Plate", Vector3.ZERO, Vector3(0.204, 0.04, 0.014), _mat(Color("#3a3e44"), 0.65, 0.25))
+	_label(plate, "Locked", Vector3(0, 0, 0.008), "LOCKED", 0.025, Color("#8b909a"))
 	_bolts(plate, Vector3(0, 0, 0.008), Vector2(0.17, 0.0))
 	var d: Detail = Detail.new()
 	for side: int in [-1, 1]:
 		for y: int in [-85, 83]:
-			d.screw(Vector3(side * 213, y, 4), 6, _gold, _well)
-		d.ring(Vector3(side * 123, 81, 5), 11, 7, 5, Detail.bronze())
+			d.screw(Vector3(side * 213, y, 4), 6, _chrome, _well)
+		d.ring(Vector3(side * 123, 81, 5), 11, 7, 5, _steel)
 	for j: int in range(-6, 7):
-		d.block(Vector3(j * 21, 19, 43), Vector3(12, 5, 6), Detail.bronze(), 1)
+		d.block(Vector3(j * 21, 19, 43), Vector3(12, 5, 6), _steel, 1)
 	d.finish(unit, "FeedComb")
-	d.rim(Vector3(0, 0, 7), Vector2(203, 39), 4, 4, 6, Detail.bronze())
+	d.rim(Vector3(0, 0, 7), Vector2(203, 39), 4, 4, 6, _bezel)
 	d.finish(plate, "BlankTrim")
 	var bills: Dictionary = refs["bill_buttons"]
 	for amount: int in [10, 20, 50, 100]:
@@ -791,7 +870,7 @@ func _build_deck(deck: Node3D, refs: Dictionary) -> void:
 	var panel: Node3D = _node(deck, "Slope", Vector3(0, 0.766, 0.609))
 	panel.rotation.x = deg_to_rad(-32.0)
 	_box(panel, "Panel", Vector3.ZERO, Vector3(1.28, 0.207, 0.084), _shell, 0.013)
-	_frame(panel, Vector3(0, 0.004, 0.043), Vector2(1.24, 0.16), Vector2(1.224, 0.144), 0.009, _gold)
+	_frame(panel, Vector3(0, 0.004, 0.043), Vector2(1.24, 0.16), Vector2(1.224, 0.144), 0.009, _bezel)
 	_bolts(panel, Vector3(0, 0.004, 0.045), Vector2(1.201, 0.116))
 	var buttons: Dictionary = refs["buttons"]
 	buttons["cashout"] = _button(panel, refs, "CashoutBtn", Vector3(-0.456, 0.005, 0.044),
@@ -805,46 +884,56 @@ func _build_deck(deck: Node3D, refs: Dictionary) -> void:
 	var lock: Node3D = _node(refs["ReshuffleBtn"], "ReshuffleLock", Vector3(0, 0, 0.027))
 	refs[lock.name] = lock
 	var smoke: StandardMaterial3D = _glass.duplicate() as StandardMaterial3D
-	smoke.albedo_color = Color("#0c0a1b99")
+	smoke.albedo_color = Color("#0c1012aa")
 	smoke.render_priority = 5
 	_box(lock, "SmokedCover", Vector3.ZERO, Vector3(0.279, 0.111, 0.009), smoke, 0.004)
 	_box(lock, "Latch", Vector3(0, -0.051, 0.006), Vector3(0.069, 0.014, 0.009), _steel)
-	_box(lock, "LockLed", Vector3(0, -0.051, 0.011), Vector3(0.021, 0.005, 0.003), _red)
+	_box(lock, "LockLed", Vector3(0, -0.051, 0.011), Vector3(0.021, 0.005, 0.003), _lock_led)
 	var wrist: Node3D = _node(deck, "WristRest", Vector3(0, 0.678, 0.702))
-	_box(wrist, "Support", Vector3(0, 0.012, -0.067), Vector3(1.225, 0.072, 0.106), _shell, 0.01)
-	_part(wrist, "Leather", Vector3.ZERO, _geo.cylinder(0.035, 1.183), _wine).rotation.z = PI * 0.5
+	_box(wrist, "Support", Vector3(0, 0.012, -0.067), Vector3(1.225, 0.072, 0.106), _bezel, 0.01)
+	_part(wrist, "Leather", Vector3.ZERO, _geo.cylinder(0.035, 1.183), _leather).rotation.z = PI * 0.5
+	for i: int in range(3):
+		var tape: MeshInstance3D = _part(wrist, "Binding", Vector3(-0.398 + i * 0.027, 0, 0),
+			_geo.cylinder(0.036 + i * 0.0007, 0.038), _rubber)
+		tape.rotation.z = PI * 0.5 + 0.06 - 0.05 * i
 	var stitches: Array[Vector3] = []
 	for i: int in range(58):
 		stitches.append(Vector3((i - 28.5) * 0.02, 0.022, 0.027))
 		stitches.append(Vector3((i - 28.5) * 0.02, -0.011, 0.033))
-	_repeat(wrist, "Stitches", stitches, _geo.box(Vector3(0.012, 0.002, 0.002), 0.0), _gold)
+	_repeat(wrist, "Stitches", stitches, _geo.box(Vector3(0.012, 0.002, 0.002), 0.0), _stitch)
 	for side: int in [-1, 1]:
-		_part(wrist, "EndCap", Vector3(side * 0.61, 0, 0), _geo.cylinder(0.038, 0.041), _gold).rotation.z = PI * 0.5
+		_part(wrist, "EndCap", Vector3(side * 0.61, 0, 0), _geo.cylinder(0.038, 0.041), _bezel).rotation.z = PI * 0.5
 		_part(wrist, "Band", Vector3(side * 0.611, 0, 0), _geo.cylinder(0.038, 0.013), _well).rotation.z = PI * 0.5
-		_box(panel, "Cheek", Vector3(side * 0.636, 0, 0.004), Vector3(0.024, 0.211, 0.096), _steel, 0.009)
+		_box(panel, "Cheek", Vector3(side * 0.636, 0, 0.004), Vector3(0.024, 0.211, 0.096), _bezel, 0.009)
 
 
 func _button(parent: Node3D, refs: Dictionary, id: String, pos: Vector3, size: Vector2,
 		caption: String, subtitle: String, tint: Color) -> Area3D:
 	var key: Node3D = _node(parent, id, pos)
 	var small: bool = subtitle.is_empty()
-	var radius: float = 0.005 if small else 0.017
+	var radius: float = 0.005 if small else 0.014
 	var depth: float = 0.013 if small else 0.022
-	var rim: Vector2 = Vector2.ONE * (0.011 if small else 0.021)
-	var fill: Color = Color("#0d5747") if tint == MINT else Color("#30251c")
+	var rim: Vector2 = Vector2.ONE * (0.011 if small else 0.020)
+	# 复古大头电脑厚实机械键帽（深炭/灰绿/米灰哑光键帽，GO TO TABLE 绿青高亮主行动键）
+	var fill: Color = Color("#244a3c") if tint == MINT else Color("#30363a")
 	if tint == EMERALD:
-		fill = Color("#0d6c45")
+		fill = Color("#136b4f")
 	elif tint == CRIMSON:
-		fill = Color("#b40a32")
-	var enamel: StandardMaterial3D = _mat(fill, 0.4, 0.09, 0.52)
-	enamel.emission = tint.lerp(fill, 0.68)
+		fill = Color("#a82230")
+	elif small and tint == GOLD:
+		fill = Color("#7c5d20")
+	var enamel: StandardMaterial3D = _mat(fill, 0.36, 0.08, 0.34 if tint == EMERALD else 0.24)
+	enamel.emission = tint.lerp(fill, 0.72)
+	enamel.detail_enabled = true
+	enamel.detail_albedo = Aged.scuffed_acrylic()
 	enamel.albedo_texture = _textures.slot_button_cap_texture()
 	enamel.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
-	_halo(key, Vector3(0, 0, 0.001), size * 1.28, tint, 0.23)
-	_frame(key, Vector3(0, 0, 0.005), size + rim, size + Vector2.ONE * 0.003, 0.012, _gold, radius + 0.004)
+	_halo(key, Vector3(0, 0, 0.001), size * 1.18, tint, 0.14 if tint == EMERALD else 0.08)
+	var bezel_mat: StandardMaterial3D = _gold if (tint == EMERALD or (small and tint == GOLD)) else _bezel
+	_frame(key, Vector3(0, 0, 0.005), size + rim, size + Vector2.ONE * 0.003, 0.012, bezel_mat, radius + 0.004)
 	var cap: MeshInstance3D = _part(key, id + "Cap", Vector3(0, 0, depth * 0.66),
 		_geo.arcade_button_cap(size, depth, radius, depth * 0.18, 0.0009), enamel)
-	var style: Color = Color("#fff5e3") if tint != GOLD else GOLD
+	var style: Color = Color("#c8ffd8") if tint == MINT else (Color("#f2fff8") if tint == EMERALD else Color("#f2e8d0"))
 	var z: float = depth * 0.5 + 0.0018
 	var label: Label3D = _label(cap, "MainCaption", Vector3(0, 0.0 if small else 0.018, z),
 		caption, 0.028 if small else 0.037, style)
@@ -862,18 +951,17 @@ func _button(parent: Node3D, refs: Dictionary, id: String, pos: Vector3, size: V
 
 
 func _build_cage(cage: Node3D, refs: Dictionary) -> void:
+	# 下半段 VIP 筹码仓改为复古灰绿铁皮底座机柜（与老虎机/撕票机底座材质完全统一）
 	_box(cage, "Vault", Vector3(0, 0.392, 0.343), Vector3(1.33, 0.541, 0.043), _wine)
-	_frame(cage, Vector3(0, 0.391, 0.454), Vector2(1.36, 0.551), Vector2(1.102, 0.49), 0.19, _shell)
-	_frame(cage, Vector3(0, 0.391, 0.55), Vector2(1.138, 0.526), Vector2(1.103, 0.49), 0.015, _gold)
+	_frame(cage, Vector3(0, 0.391, 0.454), Vector2(1.36, 0.551), Vector2(1.102, 0.49), 0.19, _base_steel)
+	_frame(cage, Vector3(0, 0.391, 0.55), Vector2(1.138, 0.526), Vector2(1.103, 0.49), 0.015, _bezel)
 	_bolts(cage, Vector3(0, 0.391, 0.552), Vector2(1.202, 0.47))
-	_box(cage, "Header", Vector3(0, 0.576, 0.491), Vector3(1.1, 0.064, 0.22), _shell, 0.006)
-	_label(cage, "Plaque", Vector3(0, 0.568, 0.606), "V I P    C H I P    C A G E", 0.029, GOLD)
+	_box(cage, "Header", Vector3(0, 0.576, 0.491), Vector3(1.1, 0.064, 0.22), _bezel, 0.006)
+	_crt_label(cage, "Plaque", Vector3(0, 0.568, 0.606), "VIP  CHIP  CAGE", 0.028, GOLD)
 	for side: int in [-1, 1]:
-		for row: int in range(3):
-			_box(cage, "Wing", Vector3(side * 0.386, 0.579 - row * 0.010, 0.604),
-				Vector3(0.225 - row * 0.046, 0.004, 0.004), _gold)
+		_box(cage, "Wing", Vector3(side * 0.386, 0.568, 0.604), Vector3(0.20, 0.004, 0.004), _steel)
 	_box(cage, "Lamp", Vector3(0, 0.556, 0.466), Vector3(1.08, 0.007, 0.152), _amber)
-	_box(cage, "Manifold", Vector3(0, 0.347, 0.449), Vector3(1.098, 0.068, 0.202), _shell)
+	_box(cage, "Manifold", Vector3(0, 0.347, 0.449), Vector3(1.098, 0.068, 0.202), _base_steel)
 	refs["columns"] = []
 	refs["followers"] = []
 	refs["plungers"] = []
@@ -891,7 +979,7 @@ func _build_cage(cage: Node3D, refs: Dictionary) -> void:
 			var follower: MeshInstance3D = _part(column, "Follower", Vector3.UP * (0.005 + count * Chips.HEIGHT),
 				_geo.cylinder(0.023, 0.009), _chrome)
 			refs["followers"].append(follower)
-			refs["plungers"].append(_part(column, "Plunger", Vector3.ZERO, _geo.cylinder(0.0065, 0.1), Detail.bronze()))
+			refs["plungers"].append(_part(column, "Plunger", Vector3.ZERO, _geo.cylinder(0.0065, 0.1), _steel))
 			var stack: Node3D = _node(column, "Stack")
 			var positions: Array[Vector3] = []
 			for i: int in range(28):
@@ -902,24 +990,24 @@ func _build_cage(cage: Node3D, refs: Dictionary) -> void:
 			sleeves.append(Vector3(x, 0.467, 0.497))
 			for y: float in [0.386, 0.548]:
 				rings.append(Vector3(x, y, 0.497))
-		_frame(cage, Vector3(cx, 0.347, 0.552), Vector2(0.31, 0.057), Vector2(0.294, 0.045), 0.01, _gold)
-		_label(cage, "Denomination", Vector3(cx, 0.347, 0.554), "$%d" % values[bank], 0.04, GOLD)
-	_repeat(cage, "Ferrule", rings, _geo.cylinder(0.033, 0.015), _gold)
+		_frame(cage, Vector3(cx, 0.347, 0.552), Vector2(0.31, 0.057), Vector2(0.294, 0.045), 0.01, _bezel)
+		_crt_label(cage, "Denomination", Vector3(cx, 0.347, 0.554), "$%d" % values[bank], 0.038, GOLD)
+	_repeat(cage, "Ferrule", rings, _geo.cylinder(0.033, 0.015), _steel)
 	_repeat(cage, "Retainer", rings, _geo.cylinder(0.030, 0.021), _chrome)
 	_repeat(cage, "AcrylicTube", sleeves, _geo.cylinder(0.028, 0.165), _glass)
 	set_stock(refs, 0)
 	_pane(cage, Vector3(0, 0.467, 0.543), Vector2(1.096, 0.18))
 	_box(cage, "Hopper", Vector3(0, 0.228, 0.49), Vector3(1.1, 0.17, 0.106), _well)
-	_box(cage, "Chute", Vector3(0, 0.278, 0.545), Vector3(0.654, 0.068, 0.088), _shell)
+	_box(cage, "Chute", Vector3(0, 0.278, 0.545), Vector3(0.654, 0.068, 0.088), _base_steel)
 	_box(cage, "Slot", Vector3(0, 0.279, 0.59), Vector3(0.603, 0.039, 0.009), _well)
-	var exit: StandardMaterial3D = _mat(MINT, 0.32, 0.0, 0.32)
+	var exit: StandardMaterial3D = _mat(TEAL, 0.32, 0.0, 0.32)
 	refs["ExitLamp"] = exit
 	_box(cage, "ExitLamp", Vector3(0, 0.302, 0.596), Vector3(0.613, 0.006, 0.012), exit)
 	_box(cage, "CatchTray", Vector3(0, 0.205, 0.628), Vector3(0.88, 0.029, 0.21), _steel, 0.012)
 	_box(cage, "NonSlip", Vector3(0, 0.222, 0.636), Vector3(0.808, 0.006, 0.158), _rubber)
-	_box(cage, "Lip", Vector3(0, 0.226, 0.717), Vector3(0.88, 0.053, 0.027), _chrome, 0.012)
+	_box(cage, "Lip", Vector3(0, 0.226, 0.717), Vector3(0.88, 0.053, 0.027), _bezel, 0.012)
 	_box(cage, "Bumper", Vector3(0, 0.229, 0.731), Vector3(0.852, 0.029, 0.015), _rubber, 0.007)
-	_box(cage, "Sill", Vector3(0, 0.168, 0.554), Vector3(1.084, 0.06, 0.096), _shell)
+	_box(cage, "Sill", Vector3(0, 0.168, 0.554), Vector3(1.084, 0.06, 0.096), _base_steel)
 	var ribs: Array[Vector3] = []
 	for i: int in range(-5, 6):
 		ribs.append(Vector3(i * 0.073, 0.226, 0.626))
@@ -929,7 +1017,7 @@ func _build_cage(cage: Node3D, refs: Dictionary) -> void:
 		slots.append(Vector3((i - 19) * 0.027, 0.168, 0.602))
 	_repeat(cage, "Grille", slots, _geo.box(Vector3(0.012, 0.04, 0.004), 0.002), _well)
 	for side: int in [-1, 1]:
-		_box(cage, "Flank", Vector3(side * 0.425, 0.24, 0.63), Vector3(0.03, 0.078, 0.196), _steel, 0.011)
+		_box(cage, "Flank", Vector3(side * 0.425, 0.24, 0.63), Vector3(0.03, 0.078, 0.196), _bezel, 0.011)
 	refs["drops"] = []
 	for i: int in range(5):
 		var drop: Node3D = _chips.build(cage, values[i % 3], 0)
@@ -939,22 +1027,21 @@ func _build_cage(cage: Node3D, refs: Dictionary) -> void:
 
 func _build_dispensing_gate(cage: Node3D, refs: Dictionary) -> void:
 	var d: Detail = Detail.new()
-	var bronze: StandardMaterial3D = Detail.bronze()
 	for bank: int in range(-1, 2):
 		var cx: int = bank * 348
-		d.rim(Vector3(cx, 464, 539), Vector2(322, 166), 8, 10, 22, bronze)
+		d.rim(Vector3(cx, 464, 539), Vector2(322, 166), 8, 10, 22, _bezel)
 		for side: int in [-1, 1]:
 			for y: int in [400, 527]:
-				d.disc(Vector3(cx + side * 145, y, 481), 16, 26, bronze, Basis.IDENTITY)
-				d.screw(Vector3(cx + side * 145, y, 497), 7, _gold, _well)
+				d.disc(Vector3(cx + side * 145, y, 481), 16, 26, _steel, Basis.IDENTITY)
+				d.screw(Vector3(cx + side * 145, y, 497), 7, _chrome, _well)
 			d.screw(Vector3(cx + side * 131, 347, 555), 7, _chrome, _well)
 		for i: int in range(-1, 2):
 			var x: int = cx + i * 79
 			for side: int in [-1, 1]:
-				d.disc(Vector3(x + side * 27, 464, 506), 2.8, 145, _gold, Basis.IDENTITY)
-			d.ring(Vector3(x, 541, 497), 31, 25, 9, bronze, Basis.IDENTITY)
+				d.disc(Vector3(x + side * 27, 464, 506), 2.8, 145, _steel, Basis.IDENTITY)
+			d.ring(Vector3(x, 541, 497), 31, 25, 9, _bezel, Basis.IDENTITY)
 			d.block(Vector3(x, 539, 526), Vector3(23, 7, 5), _amber, 2)
-	d.rim(Vector3(0, 279, 593), Vector2(653, 64), 9, 10, 15, bronze)
+	d.rim(Vector3(0, 279, 593), Vector2(653, 64), 9, 10, 15, _bezel)
 	for side: int in [-1, 1]:
 		d.screw(Vector3(side * 313, 279, 596), 7, _chrome, _well)
 	d.finish(cage, "BankRetainers")
@@ -965,7 +1052,7 @@ func _build_dispensing_gate(cage: Node3D, refs: Dictionary) -> void:
 		d.disc(Vector3(i * 80, 0, 0), 8, 59, _rubber, Detail.ACROSS)
 		for j: int in range(6):
 			var axes: Basis = Basis(Vector3.RIGHT, j * TAU / 6)
-			d.block(axes * Vector3(i * 80, 8, 0), Vector3(50, 1, 2.8), bronze, 0, axes)
+			d.block(axes * Vector3(i * 80, 8, 0), Vector3(50, 1, 2.8), _gold, 0, axes)
 	d.finish(rotor, "PayoutRollers")
 
 
@@ -1037,15 +1124,15 @@ func _frame(parent: Node3D, pos: Vector3, outer: Vector2, inner: Vector2, depth:
 		radius * 0.6, minf(depth * 0.2, 0.004)), mat)
 
 
-func _pane(parent: Node3D, pos: Vector3, size: Vector2) -> void:
+func _pane(parent: Node3D, pos: Vector3, size: Vector2, smoked: bool = false) -> void:
 	var pane: StandardMaterial3D = _glass.duplicate() as StandardMaterial3D
-	pane.albedo_texture = _textures.acrylic_sheen(Vector2i(512, 192), 0.085, 0.15)
-	pane.albedo_color = Color.WHITE
+	pane.albedo_texture = Aged.smoked_glass() if smoked else _textures.acrylic_sheen(Vector2i(512, 192), 0.085, 0.15)
+	pane.albedo_color = Color(Color.WHITE, 0.22 if smoked else 1.0)
 	pane.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	pane.render_priority = 2
 	_part(parent, "SafetyGlass", pos, _geo.quad(size), pane)
 	var inner: StandardMaterial3D = pane.duplicate() as StandardMaterial3D
-	inner.albedo_color.a = 0.42
+	inner.albedo_color.a *= 0.42
 	inner.render_priority = 1
 	_part(parent, "LaminatedGlass", pos + Vector3.FORWARD * 0.005, _geo.quad(size), inner).rotation.z = PI
 
@@ -1057,6 +1144,15 @@ func _halo(parent: Node3D, pos: Vector3, size: Vector2, tint: Color, alpha: floa
 	glow.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	glow.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_part(parent, "Glow", pos, _geo.quad(size), glow)
+
+
+func _crt_label(parent: Node3D, id: String, pos: Vector3, caption: String, height: float,
+		tint: Color, max_width: float = 0.0) -> Label3D:
+	var label: Label3D = _label(parent, id, pos, caption, height, tint, max_width)
+	label.font = _mono_font
+	label.outline_size = 5
+	label.outline_modulate = Color("#05170b")
+	return label
 
 
 func _label(parent: Node3D, id: String, pos: Vector3, caption: String, height: float,

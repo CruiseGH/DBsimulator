@@ -1,6 +1,7 @@
 extends Node3D
 class_name CashoutTray
 
+const Aged = preload("res://scripts/slot/slot_aged_surfaces.gd")
 const Detail = preload("res://scripts/scene/machined_detail.gd")
 
 ## 兑奖发光托盘与现金回收循环：
@@ -1118,16 +1119,31 @@ func _build_tray_visuals() -> void:
 	_tray_light.omni_range = 0.88
 	add_child(_tray_light)
 
-	# 终端下屏实时待兑奖总额 Label3D（位于主场景 Terminal 下方暗窗框内，无遮挡）。
+	# 终端下屏实时待兑奖总额 Label3D（等宽黑客终端字体 + 独立 ">" 命令行提示符，保持 get_winnings_text() 精确格式）。
+	var crt_font: SystemFont = SystemFont.new()
+	crt_font.font_names = PackedStringArray(["Consolas", "Bahnschrift", "Microsoft YaHei", "DejaVu Sans Mono"])
+	crt_font.font_weight = 900
+	var cli_prompt: Label3D = Label3D.new()
+	cli_prompt.name = "WinningsCliPrompt"
+	cli_prompt.font = crt_font
+	cli_prompt.font_size = 56
+	cli_prompt.pixel_size = 0.00072
+	cli_prompt.position = Vector3(-0.205, 0.112, -0.125)
+	cli_prompt.modulate = Color("#24a84d")
+	cli_prompt.outline_size = 8
+	cli_prompt.outline_modulate = Color("#05160c")
+	cli_prompt.text = ">"
+	add_child(cli_prompt)
+
 	_winnings_label = Label3D.new()
 	_winnings_label.name = "WinningsDisplay"
-	_winnings_label.font = _font
+	_winnings_label.font = crt_font
 	_winnings_label.font_size = 64
 	_winnings_label.pixel_size = 0.00084
-	_winnings_label.position = Vector3(0.0, 0.112, -0.125)
+	_winnings_label.position = Vector3(0.010, 0.112, -0.125)
 	_winnings_label.modulate = MINT_COLOR
 	_winnings_label.outline_size = 10
-	_winnings_label.outline_modulate = Color("#081014")
+	_winnings_label.outline_modulate = Color("#05160c")
 	_winnings_label.text = "WINNINGS: $0"
 	add_child(_winnings_label)
 
@@ -1491,17 +1507,9 @@ func _init_resources() -> void:
 	_rim_mat.emission = MINT_COLOR
 	_rim_mat.emission_energy_multiplier = 0.55
 
-	_guide_steel_mat = StandardMaterial3D.new()
-	_guide_steel_mat.albedo_color = Color("#4a4f66")
-	_guide_steel_mat.metallic = 0.52
-	_guide_steel_mat.roughness = 0.34
-	_surfaces.apply(_guide_steel_mat, &"brushed", 0.11)
+	_guide_steel_mat = Aged.serviced_metal(&"steel", 2.35, Color("adaeb9"))
 
-	_guide_brass_mat = StandardMaterial3D.new()
-	_guide_brass_mat.albedo_color = Color("#d89950")
-	_guide_brass_mat.metallic = 0.60
-	_guide_brass_mat.roughness = 0.30
-	_surfaces.apply(_guide_brass_mat, &"brushed", 0.08)
+	_guide_brass_mat = Aged.serviced_metal(&"brass", 2.65)
 
 	_bill_mat = StandardMaterial3D.new()
 	_bill_mat.albedo_color = BILL_GREEN

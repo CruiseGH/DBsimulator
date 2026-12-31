@@ -7,6 +7,9 @@ class_name BlackjackTableBuilder
 ## - 支持单手居中 & 分牌左右展开的牌区、押注圈、点数牌与逐手胜负标签
 ## - 前缘左半区：实体嵌入式 5 槽赌场筹码槽（$25/$50/$100/$250/$500 直选注额）+ CHIPS 黄铜余额屏
 ## - 前缘右半区：紧凑嵌入式复古黄铜赌场按键组（DEAL + 2×2 HIT/STAND/DOUBLE/SPLIT）
+const Wear = preload("res://scripts/scene/workshop_wear.gd")
+const RoomNeon = preload("res://scripts/scene/room_neon.gd")
+const Aged = preload("res://scripts/slot/slot_aged_surfaces.gd")
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Detail = preload("res://scripts/scene/machined_detail.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
@@ -39,31 +42,50 @@ static var _shoe_block_mesh: ArrayMesh
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
 var _font: SystemFont = SystemFont.new()
+var _mono_font: SystemFont = SystemFont.new()
 var _ink: StandardMaterial3D
+var _jade: StandardMaterial3D
+var _bezel: StandardMaterial3D
 var _gold: StandardMaterial3D
 var _emerald: StandardMaterial3D
+var _teal: StandardMaterial3D
 var _amber: StandardMaterial3D
 var _ruby: StandardMaterial3D
 var _steel: StandardMaterial3D
 var _glass: StandardMaterial3D
+var _crt_back_mat: StandardMaterial3D
 var _chips: Chips = Chips.new()
 
 
 func _init() -> void:
 	_font.font_names = PackedStringArray(["Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", "Segoe UI", "Arial"])
 	_font.font_weight = 800
-	_ink = _material(Color("#101218"), 0.24, 0.44)
-	_gold = _material(Color("#e8b84b"), 0.30, 0.68, 0.16)
-	_surfaces.apply(_gold, &"slot_brass_fine", 0.11)
-	_steel = _material(Color("#9aa3b4"), 0.30, 0.72, 0.08)
-	_surfaces.apply(_steel, &"brushed", 0.10)
-	_emerald = _material(Color("#14e687"), 0.24, 0.18, 0.95)
-	_amber = _material(Color("#ffd54f"), 0.24, 0.18, 0.95)
-	_ruby = _material(Color("#d92b4b"), 0.26, 0.18, 0.90)
+	_mono_font.font_names = PackedStringArray(["Consolas", "Bahnschrift", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI"])
+	_mono_font.font_weight = 900
+	_ink = _material(Color("#0c1012"), 0.42, 0.25)
+	_jade = Aged.serviced_metal(&"jade", 1.85)
+	_bezel = Aged.serviced_metal(&"gunmetal", 2.2)
+	_gold = Aged.serviced_metal(&"brass", 2.65)
+	_steel = Aged.serviced_metal(&"steel", 2.35, Color("adaeb9"))
+	_emerald = _material(Color("#24c978"), 0.28, 0.12, 0.62)
+	_teal = _material(Color("#2fe6d0"), 0.24, 0.12, 0.62)
+	_amber = _material(Color("#e8c46a"), 0.26, 0.14, 0.58)
+	_ruby = _material(Color("#c43045"), 0.28, 0.14, 0.60)
 	_glass = _material(Color("#89a6a4"), 0.12, 0.12)
 	_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_glass.albedo_color.a = 0.28
 	_glass.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var vfd_tex: ImageTexture = _surfaces.vfd_backdrop(Vector2i(256, 128))
+	_crt_back_mat = StandardMaterial3D.new()
+	_crt_back_mat.albedo_color = Color(0.10, 0.34, 0.16)
+	_crt_back_mat.albedo_texture = vfd_tex
+	_crt_back_mat.emission_enabled = true
+	_crt_back_mat.emission = Color("#1e7d36")
+	_crt_back_mat.emission_texture = vfd_tex
+	_crt_back_mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+	_crt_back_mat.emission_energy_multiplier = 0.92
+	_crt_back_mat.roughness = 0.46
+	_crt_back_mat.metallic_specular = 0.14
 
 
 func build_table(parent: Node3D) -> Dictionary:
@@ -87,6 +109,7 @@ func _build_felt(parent: Node3D, refs: Dictionary) -> void:
 	# 经典赌场哑光羊毛绒布（独立细纤维法线/粗糙度，彻底摆脱底层撕撕乐格纹与缝线痕迹）
 	var felt: StandardMaterial3D = _material(Color.WHITE, 0.99, 0.0, 0.15)
 	_surfaces.apply(felt, &"baize", 0.34)
+	Wear.weather(felt, &"felt")
 	felt.metallic_specular = 0.08
 	felt.albedo_texture = Print.create_felt_artwork_texture()
 	felt.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
@@ -99,48 +122,58 @@ func _build_felt(parent: Node3D, refs: Dictionary) -> void:
 	overlay.rotation.x = FLAT
 	refs[overlay.name] = overlay
 	_frame(parent, "ObsidianRail", Vector3(0.0, 0.0042, 0.025), Vector2(1.062, 0.702),
-		Vector2(1.032, 0.672), 0.0085, 0.026, 0.018, _ink)
+		Vector2(1.032, 0.672), 0.0085, 0.026, 0.018, _bezel)
 	_frame(parent, "GoldPiping", Vector3(0.0, 0.0034, 0.025), Vector2(1.032, 0.672),
-		Vector2(1.024, 0.664), 0.006, 0.018, 0.016, _gold)
+		Vector2(1.024, 0.664), 0.006, 0.018, 0.016, _steel)
 	for side: int in [-1, 1]:
 		_box(parent, "RailLight", Vector3(side * 0.522, 0.0086, 0.025),
-			Vector3(0.0022, 0.0012, 0.50), _emerald, 0.0004)
+			Vector3(0.0022, 0.0012, 0.50), RoomNeon.tube(GameModeRegistry.MODE_TABLE_GAME, side, 0.86), 0.0004)
 
 
 func _build_rail_inlays(parent: Node3D, tray: Node3D, deck: Node3D) -> void:
 	var d: Detail = Detail.new()
-	var bronze: StandardMaterial3D = Detail.bronze()
-	var leather: StandardMaterial3D = _material(Color("44262b"), 0.61, 0.06, 0.12)
-	_surfaces.apply(leather, &"slot_leather", 0.32)
-	# 腕托位于按键区外的胡桃木桌沿，缝线随皮革弧度收边。
+	var leather: StandardMaterial3D = _material(Color("3a251c"), 0.56, 0.02)
+	leather.clearcoat_enabled = true
+	leather.clearcoat = 0.16
+	leather.clearcoat_roughness = 0.44
+	_surfaces.apply(leather, &"slot_leather", 0.22)
+	Wear.weather(leather, &"leather")
+	var stitch: StandardMaterial3D = _material(Color("7e5f42"), 0.76, 0.04)
+	# 复古深棕皮革腕托 + 枪灰压块 + 左后外露改装接线盒与编织线管（严格避让所有道具挂点）
 	_box(parent, "LeatherBolster", Vector3(0, 0.009, 0.407), Vector3(1.05, 0.026, 0.061), leather, 0.012)
+	Wear.mend(d, Vector3(342, 22.7, 407), 61, _bezel, _gold, _ink)
 	for side: int in [-1, 1]:
 		for i: int in range(-39, 40):
-			d.block(Vector3(i * 12, 21.6, 407 + side * 19), Vector3(7, 1.3, 1.3), bronze)
-		d.block(Vector3(side * 508, 9, 407), Vector3(36, 29, 64), bronze, 11)
-		d.block(Vector3(side * 493, 9, 407), Vector3(5, 30, 64), _gold, 2)
-		d.screw(Vector3(side * 511, 23, 407), 5.5, _gold, _ink, Detail.TOP)
+			d.block(Vector3(i * 12, 21.6, 407 + side * 19), Vector3(7, 1.3, 1.3), stitch)
+		d.block(Vector3(side * 508, 9, 407), Vector3(36, 29, 64), _bezel, 11)
+		d.block(Vector3(side * 493, 9, 407), Vector3(5, 30, 64), _steel, 2)
+		d.screw(Vector3(side * 511, 23, 407), 5.5, _steel, _ink, Detail.TOP)
 		for z: int in [-257, 307]:
-			d.block(Vector3(side * 522, 8, z), Vector3(14, 5, 42), bronze, 2)
-			d.screw(Vector3(side * 522, 10.5, z), 4, _gold, _ink, Detail.TOP)
-		for i: int in range(3):
-			d.block(Vector3(side * 266, 8.5, -318 + 2.8 * i), Vector3(428 - i * 52, 1, 1.4), bronze)
-	d.block(Vector3(0, 8.7, -318), Vector3(10, 1.4, 10), _gold, 0.3, Basis(Vector3.UP, PI / 4))
+			d.block(Vector3(side * 522, 8, z), Vector3(14, 5, 42), _bezel, 2)
+			d.screw(Vector3(side * 522, 10.5, z), 4, _steel, _ink, Detail.TOP)
+	# 左后缘加装黑市电源接线盒与短线管（位于 z = -260..-130，完全避开 z = -62 印章与 z = 127 记牌器）
+	d.block(Vector3(-548, 8, -210), Vector3(26, 16, 46), _bezel, 3)
+	d.block(Vector3(-548, 16.5, -220), Vector3(8, 2, 8), _teal, 1)
+	d.wire(PackedVector3Array([
+		Vector3(-548, 8, -187),
+		Vector3(-554, 8, -155),
+		Vector3(-532, 8, -135),
+	]), 3.5, _steel)
 	d.finish(parent, "RailHardware")
 	for side: int in [-1, 1]:
 		for z: int in [-54, 54]:
-			d.block(Vector3(side * 46, 36, z), Vector3(11, 54, 12), bronze, 2)
-			d.screw(Vector3(side * 46, 64, z), 3.8, _gold, _ink, Detail.TOP)
+			d.block(Vector3(side * 46, 36, z), Vector3(11, 54, 12), _bezel, 2)
+			d.screw(Vector3(side * 46, 64, z), 3.8, _steel, _ink, Detail.TOP)
 		for i: int in range(9):
 			d.block(Vector3(side * 46, 64, (i - 4) * 10), Vector3(5, 0.7, 1.6), _ink)
 	d.finish(tray, "TrayStanchions")
 	for i: int in range(5):
 		var x: float = -252 + (i - 2) * 90
 		for side: int in [-1, 1]:
-			d.block(Vector3(x + side * 31, 15, 8), Vector3(7, 10, 35), bronze, 3)
+			d.block(Vector3(x + side * 31, 15, 8), Vector3(7, 10, 35), _bezel, 3)
 		d.block(Vector3(x, 12, 47), Vector3(61, 3, 16), _ink, 1)
 		for off: int in [-27, 27]:
-			d.screw(Vector3(x + off, 13.5, 47), 2, _gold, _ink, Detail.TOP)
+			d.screw(Vector3(x + off, 13.5, 47), 2, _steel, _ink, Detail.TOP)
 	for x: int in [-481, -6, 481]:
 		for z: int in [-41, 41]:
 			d.screw(Vector3(x, 11, z), 4.5, _steel, _ink, Detail.TOP)
@@ -150,17 +183,17 @@ func _build_rail_inlays(parent: Node3D, tray: Node3D, deck: Node3D) -> void:
 func _build_discard_tray(parent: Node3D, refs: Dictionary) -> void:
 	var tray: Node3D = _node(parent, "DiscardTray", Vector3(-0.395, TOP, -0.228))
 	refs[tray.name] = tray
-	_box(tray, "Plinth", Vector3(0, 0.004, 0), Vector3(0.112, 0.008, 0.136), _gold)
+	_box(tray, "Plinth", Vector3(0, 0.004, 0), Vector3(0.112, 0.008, 0.136), _bezel)
 	_box(tray, "Liner", Vector3(0, 0.009, 0), Vector3(0.104, 0.004, 0.128), _ink, 0.001)
 	var acrylic: StandardMaterial3D = _glass.duplicate() as StandardMaterial3D
 	acrylic.albedo_color = Color(0.55, 0.65, 0.63, 0.24)
 	for side: int in [-1, 1]:
 		var x: float = side * 0.046
 		_box(tray, "AcrylicWall", Vector3(x, 0.036, 0), Vector3(0.008, 0.050, 0.124), acrylic)
-		_box(tray, "Lip", Vector3(x, 0.062, 0), Vector3(0.009, 0.003, 0.125), _gold, 0.001)
+		_box(tray, "Lip", Vector3(x, 0.062, 0), Vector3(0.009, 0.003, 0.125), _steel, 0.001)
 	_box(tray, "Stop", Vector3(0, 0.036, -0.058), Vector3(0.084, 0.050, 0.008), acrylic)
 	_box(tray, "Front", Vector3(0, 0.020, 0.058), Vector3(0.084, 0.018, 0.008), acrylic)
-	_box(tray, "Trim", Vector3(0, 0.030, 0.058), Vector3(0.084, 0.002, 0.008), _gold, 0.001)
+	_box(tray, "Trim", Vector3(0, 0.030, 0.058), Vector3(0.084, 0.002, 0.008), _steel, 0.001)
 
 	var paper: StandardMaterial3D = _make_card_edge_mat()
 	if _stack_mesh == null:
@@ -392,22 +425,21 @@ func _build_zones(parent: Node3D, refs: Dictionary) -> void:
 
 
 func _score(parent: Node3D, refs: Dictionary, id: String, x: float) -> void:
+	# 嵌入式上世纪大头电脑米白迷你 CRT 点数终端 + 磷光绿扫描线荧光屏
 	var panel: Node3D = _node(parent, id, Vector3(x, 0.012, 0))
 	panel.rotation.x = 0.18
 	refs[id + "Panel"] = panel
-	var frame: StandardMaterial3D = _gold.duplicate() as StandardMaterial3D
-	frame.emission_energy_multiplier = 0.50
+	var frame: StandardMaterial3D = _bezel.duplicate() as StandardMaterial3D
 	refs[id + "FrameMat"] = frame
-	_box(panel, "Housing", Vector3.ZERO, Vector3(0.108, 0.015, 0.056), _ink, 0.005)
+	_box(panel, "Housing", Vector3.ZERO, Vector3(0.108, 0.015, 0.056), _jade, 0.005)
 	_frame(panel, "Bezel", Vector3(0, 0.008, 0), Vector2(0.106, 0.054),
 		Vector2(0.098, 0.046), 0.004, 0.009, 0.005, frame)
-	# 翡翠绿底液晶窗，避免台灯高光过曝且与绿绒台呢协调。
-	var lcd: StandardMaterial3D = _material(Color("#54b38c"), 1.0, 0.0)
-	lcd.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	lcd.albedo_texture = _surfaces.vfd_backdrop()
 	_part(panel, "Display", Vector3(0, 0.008, 0),
-		_geo.rounded_disc(Vector2(0.098, 0.046), 0.005), lcd).rotation.x = FLAT
-	var label: Label3D = _label(panel, id + "Label", Vector3(0, 0.010, 0), "–", 0.036, Color("#ffe199"))
+		_geo.rounded_disc(Vector2(0.098, 0.046), 0.005), _crt_back_mat).rotation.x = FLAT
+	var label: Label3D = _label(panel, id + "Label", Vector3(0, 0.010, 0), "–", 0.036, Color("#34d966"))
+	label.font = _mono_font
+	label.outline_size = 6
+	label.outline_modulate = Color("#05170b")
 	refs[label.name] = label
 
 
@@ -424,25 +456,28 @@ func build_chip_stack(parent: Node3D, amount: int) -> Node3D:
 	return stack
 
 
-## 深度写实前缘控制台：左半「嵌入式 5 槽赌场筹码槽 + CHIPS 黄铜余额牌」+ 右半「紧凑嵌入式黄铜赌场按键组」
+## 深度写实前缘控制台：大头电脑米白/深炭双拼控制壳体 + CRT 绿余额条 + 5 槽筹码槽 + 机械键帽组
 func _build_deck(parent: Node3D, refs: Dictionary) -> void:
-	_box(parent, "DeckBase", Vector3(0, 0.007, 0.278), Vector3(0.985, 0.011, 0.088), _ink, 0.004)
+	_box(parent, "DeckBase", Vector3(0, 0.007, 0.278), Vector3(0.985, 0.011, 0.088), _bezel, 0.004)
 	var deck: Node3D = _node(parent, "TableControlDeck", Vector3(0, 0.016, 0.285))
 	refs[deck.name] = deck
 	deck.rotation.x = 0.16
-	_box(deck, "Console", Vector3.ZERO, Vector3(0.996, 0.018, 0.118), _ink, 0.007)
+	_box(deck, "Console", Vector3.ZERO, Vector3(0.996, 0.018, 0.118), _jade, 0.007)
 	_frame(deck, "ConsoleRim", Vector3(0, 0.009, 0), Vector2(0.990, 0.114),
-		Vector2(0.978, 0.102), 0.004, 0.014, 0.010, _gold)
-	_box(deck, "CenterDivider", Vector3(-0.006, 0.010, 0), Vector3(0.005, 0.004, 0.088), _gold, 0.001)
+		Vector2(0.978, 0.102), 0.004, 0.014, 0.010, _bezel)
+	_box(deck, "CenterDivider", Vector3(-0.006, 0.010, 0), Vector3(0.005, 0.004, 0.088), _steel, 0.001)
 
-	# === 左半区：嵌入式赌场筹码槽 + CHIPS 黄铜小屏 ===
+	# === 左半区：嵌入式赌场筹码槽 + 黑客磷光绿 CRT CHIPS 余额屏 ===
 	var rack_root: Node3D = _node(deck, "ChipRack", Vector3(-0.252, 0.009, 0.006))
 	refs["ChipRack"] = rack_root
-	# 顶部细长黄铜余额条（实时显示 CHIPS: $XXX）
 	_box(rack_root, "ChipsPlate", Vector3(0.0, 0.004, -0.044), Vector3(0.458, 0.006, 0.024), _ink, 0.002)
+	_part(rack_root, "ChipsCrtBack", Vector3(0.0, 0.0080, -0.044), _geo.plane(Vector2(0.446, 0.018)), _crt_back_mat)
 	_frame(rack_root, "ChipsBezel", Vector3(0.0, 0.0075, -0.044), Vector2(0.458, 0.024),
-		Vector2(0.448, 0.018), 0.0025, 0.005, 0.003, _gold)
-	var chips_lbl: Label3D = _label(rack_root, "TableChipsLabel", Vector3(0.0, 0.0092, -0.044), "CHIPS: $0  ·  点击筹码直选注额", 0.0155, Color("#7cffc4"))
+		Vector2(0.448, 0.018), 0.0025, 0.005, 0.003, _bezel)
+	var chips_lbl: Label3D = _label(rack_root, "TableChipsLabel", Vector3(0.0, 0.0092, -0.044), "CHIPS: $0  ·  点击筹码直选注额", 0.0155, Color("#34d966"))
+	chips_lbl.font = _mono_font
+	chips_lbl.outline_size = 4
+	chips_lbl.outline_modulate = Color("#05170b")
 	refs["TableChipsLabel"] = chips_lbl
 
 	# 5 个筹码槽（$25 / $50 / $100 / $250 / $500）
@@ -455,19 +490,18 @@ func _build_deck(parent: Node3D, refs: Dictionary) -> void:
 		refs["ChipRackBtn_%d" % tier] = cb
 	refs["chip_buttons"] = chip_buttons
 
-	# === 右半区：紧凑嵌入式复古黄铜赌场按键组 ===
-	# 左侧醒目纵置 DEAL 主键 + 右侧 2×2 紧凑打牌键（上：HIT / STAND，下：DOUBLE / SPLIT）
+	# === 右半区：大头电脑风格复古机械键帽组（DEAL 翡翠绿主行动键 + 2×2 深灰/灰绿/暗红机械键） ===
 	var buttons: Dictionary = {}
 	var deal_btn: ActionButton = _button(deck, "deal", "DEAL\n发牌", Vector3(0.072, 0.015, 0.0),
-		Vector2(0.118, 0.088), Color("#0d7448"), _emerald, Color("#f2fff8"), 0.022)
+		Vector2(0.118, 0.088), Color("#156b4c"), _teal, Color("#f2fff8"), 0.022)
 	buttons["deal"] = deal_btn
 	refs[deal_btn.name] = deal_btn
 
 	var action_specs: Array[Dictionary] = [
-		{"id": "hit", "caption": "HIT 要牌", "pos": Vector3(0.228, 0.015, -0.024), "fill": Color("#1d3b31"), "glow": _emerald, "text": Color("#b8ffdf")},
-		{"id": "stand", "caption": "STAND 停牌", "pos": Vector3(0.398, 0.015, -0.024), "fill": Color("#542029"), "glow": _ruby, "text": Color("#ffe8ec")},
-		{"id": "double", "caption": "DOUBLE 加倍", "pos": Vector3(0.228, 0.015, 0.024), "fill": Color("#382b18"), "glow": _amber, "text": Color("#ffe49e")},
-		{"id": "split", "caption": "SPLIT 分牌", "pos": Vector3(0.398, 0.015, 0.024), "fill": Color("#2a2434"), "glow": _amber, "text": Color("#ffe49e")},
+		{"id": "hit", "caption": "HIT 要牌", "pos": Vector3(0.228, 0.015, -0.024), "fill": Color("#28453a"), "glow": _teal, "text": Color("#c8ffd8")},
+		{"id": "stand", "caption": "STAND 停牌", "pos": Vector3(0.398, 0.015, -0.024), "fill": Color("#5c242c"), "glow": _ruby, "text": Color("#ffe8ec")},
+		{"id": "double", "caption": "DOUBLE 加倍", "pos": Vector3(0.228, 0.015, 0.024), "fill": Color("#35393d"), "glow": _amber, "text": Color("#f2e8d0")},
+		{"id": "split", "caption": "SPLIT 分牌", "pos": Vector3(0.398, 0.015, 0.024), "fill": Color("#35393d"), "glow": _amber, "text": Color("#f2e8d0")},
 	]
 	for spec: Dictionary in action_specs:
 		var aid: String = str(spec["id"])
@@ -559,6 +593,8 @@ func _button(parent: Node3D, action: String, caption: String, pos: Vector3, size
 	_part(area, "Halo", Vector3(0, -0.005, 0), _geo.plane(size + Vector2(0.022, 0.022)), halo)
 
 	var enamel: StandardMaterial3D = _material(fill, 0.28, 0.26, 0.45)
+	enamel.detail_enabled = true
+	enamel.detail_albedo = Aged.scuffed_acrylic()
 	enamel.albedo_texture = _surfaces.button_cap_gradient()
 	area.cap = _part(area, "KeyCap", Vector3.ZERO,
 		_geo.arcade_button_cap(size, 0.010, 0.008, 0.0035, 0.001), enamel)

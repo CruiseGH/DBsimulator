@@ -1,6 +1,8 @@
 extends Node3D
 class_name LicenseRack
 
+const Wear = preload("res://scripts/scene/workshop_wear.gd")
+const Aged = preload("res://scripts/slot/slot_aged_surfaces.gd")
 const Detail = preload("res://scripts/scene/machined_detail.gd")
 
 ## 右侧墙面实体「项目执照陈列与管理架」：
@@ -538,6 +540,22 @@ func _build_rack_dressing() -> void:
 			fittings.block(Vector3(side * (552 - j * 12), 427 + 10 * j, -149), Vector3(106 - 24 * j, 6, 13), _brass_mat, 2)
 		for j: int in range(5):
 			fittings.block(Vector3(side * (328 + j * 16), 448, -135), Vector3(5, 14 - j * 2, 4), _gold_mat, 1)
+	# 补接的匾额供电线沿牌架背板走，避开执照的翻转路径。
+	for i: int in range(2):
+		var x: int = 219 + i * 31
+		fittings.cable(PackedVector3Array([
+			Vector3(542, 410 + i * 14, -143), Vector3(554, 390, -115),
+			Vector3(547, 359, -107), Vector3(490, 338 - i * 22, -110),
+			Vector3(339, 300 - i * 26, -120), Vector3(x + 30, 267 - i * 23, -125),
+			Vector3(x, 213, -123), Vector3(x, 92, -123)]),
+			6, _ink_mat if i == 0 else _wax_red_mat)
+		fittings.disc(Vector3(x, 100, -123), 11, 26, _brass_mat, Basis.IDENTITY)
+	fittings.block(Vector3(234, 63, -144), Vector3(96, 70, 80), _dark_steel_mat, 6)
+	fittings.block(Vector3(234, 62, -102), Vector3(86, 59, 8), _steel_mat, 3)
+	for i: int in range(4):
+		fittings.block(Vector3(211 + 15 * i, 62, -97), Vector3(7, 35, 4), _ink_mat, 1)
+	fittings.block(Vector3(234, 159, -148), Vector3(80, 14, 74), _brass_mat, 3)
+	fittings.screw(Vector3(234, 159, -110), 6, _chrome_mat, _ink_mat)
 	fittings.finish(self, "GalleryColumns")
 	# 1) 典藏绒布展台垫 + 阶梯胡桃木/拉丝黄铜镶边与四角铆钉（严贴 y = 0.032，止于前护栏后方）
 	_box(self, Vector3(0.0, SHELF_TOP_Y + 0.0014, 0.018), Vector3(1.26, 0.0028, 0.194), _velvet_mat, 0.001)
@@ -1019,11 +1037,11 @@ func _init_resources() -> void:
 	_walnut_mat.metallic_specular = 0.24
 	_walnut_dark_mat = _make_mat("2b160d", 0.58, 0.04)
 	_walnut_dark_mat.metallic_specular = 0.22
-	_steel_mat = _make_mat("3c4156", 0.36, 0.52)
-	_dark_steel_mat = _make_mat("1a1d28", 0.52, 0.38)
-	_brass_mat = _make_mat("ca8f40", 0.30, 0.72)
-	_gold_mat = _make_mat("e6b454", 0.24, 0.80)
-	_chrome_mat = _make_mat("c8d0e2", 0.16, 0.90)
+	_steel_mat = Aged.serviced_metal(&"blue", 2.0, Color("c8c1e0"))
+	_dark_steel_mat = Aged.serviced_metal(&"gunmetal", 2.2)
+	_brass_mat = Aged.serviced_metal(&"brass", 2.65)
+	_gold_mat = Aged.serviced_metal(&"brass", 3.1)
+	_chrome_mat = Aged.serviced_metal(&"steel", 2.75)
 	_ink_mat = _make_mat("0d0e17", 0.82, 0.04)
 	_velvet_mat = _make_mat("24101c", 0.96, 0.0)
 	_velvet_mat.metallic_specular = 0.08
@@ -1031,12 +1049,9 @@ func _init_resources() -> void:
 	_wax_red_mat.metallic_specular = 0.36
 
 	_surfaces.apply(_walnut_mat, &"walnut", 0.26)
+	Wear.weather(_walnut_mat, &"wood")
 	_surfaces.apply(_walnut_dark_mat, &"walnut", 0.22)
-	_surfaces.apply(_steel_mat, &"brushed", 0.11)
-	_surfaces.apply(_dark_steel_mat, &"powder", 0.12)
-	_surfaces.apply(_brass_mat, &"brushed", 0.10)
-	_surfaces.apply(_gold_mat, &"brushed", 0.08)
-	_surfaces.apply(_chrome_mat, &"chrome", 0.06)
+	Wear.weather(_walnut_dark_mat, &"wood")
 	_surfaces.apply(_velvet_mat, &"polymer", 0.14)
 
 	_lock_veil_mat = StandardMaterial3D.new()

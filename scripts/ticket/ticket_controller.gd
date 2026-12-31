@@ -780,13 +780,12 @@ func _build_table_props() -> void:
 	_deck_label.name = "DeckCounter"
 	_deck_label.font = label_font
 	_deck_label.font_size = 48
-	_deck_label.pixel_size = 0.00045
-	_deck_label.position = Vector3(0.0, 0.003, 0.095)
+	_deck_label.position = Vector3(-0.300, 0.021, -0.392) # 桌沿待撕计数器玻璃面
 	_deck_label.rotation.x = -PI * 0.5
-	_deck_label.modulate = Color("#ffe599")
-	_deck_label.outline_size = 10
+	_deck_label.modulate = Color("#63ffa2")
+	_deck_label.outline_size = 3
 	_deck_label.outline_modulate = Color("#16111e")
-	_deck_root.add_child(_deck_label)
+	add_child(_deck_label)
 
 	# Soft warm inspection fill light placed far enough to illuminate without overexposing paper.
 	_inspect_light = OmniLight3D.new()
@@ -1001,9 +1000,9 @@ func _rebuild_deck_visuals() -> void:
 			_deck_print.transform = _deck_cards.back().transform
 			_deck_print.position.y += HALF_CARD + 0.00008
 
-	_deck_label.visible = count > 0
-	if count > 0:
-		_deck_label.text = "待撕 %d 张" % count
+	_deck_label.text = "待撕  %03d" % count
+	var width: float = _deck_label.font.get_string_size(_deck_label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 48).x
+	_deck_label.pixel_size = minf(0.00077, 0.174 / width)
 
 
 func _sync_table_state() -> void:
