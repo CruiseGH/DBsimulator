@@ -35,6 +35,12 @@ var slot_wins_count: int = 0
 var slot_best_win: int = 0
 var slot_total_tito_issued: int = 0
 var slot_state: Dictionary = {}
+var is_blackjack_playing: bool = false
+var bj_rounds_count: int = 0
+var bj_wins_count: int = 0
+var bj_best_win: int = 0
+var bj_total_chips_issued: int = 0
+var blackjack_state: Dictionary = {}
 var trash_count: int = 0
 var pity_tickets_required: int = PITY_TICKETS_REQUIRED
 var table_state: Dictionary = {}
@@ -46,6 +52,7 @@ var is_test_mode: bool = false
 var current_stage: int = 1
 var stages_cleared: int = 0
 var max_unlocked_slot_bet: int = Stages.DEFAULT_SLOT_MAX_BET
+var max_unlocked_blackjack_bet: int = Stages.DEFAULT_BLACKJACK_MAX_BET
 
 ## 多博彩项目模式管理状态
 var unlocked_game_modes: Array[String] = [GameModeRegistry.MODE_PULL_TAB]
@@ -59,6 +66,7 @@ var owned_upgrades: Dictionary = {}
 var double_stamp_charges: int = 0
 var near_miss_tape_charges: int = 0
 var slot_lucky_oil_charges: int = 0
+var bj_sleeve_swap_charges: int = 0
 var loss_streak: int = 0
 var is_vault_open: bool = false
 var is_license_rack_open: bool = false
@@ -156,11 +164,23 @@ func is_navigation_animating() -> bool:
 	return is_station_moving or is_vault_opening or bool(table_state.get("ticket_flying", false))
 
 
+func _is_mid_blackjack_topup_nav(target: String) -> bool:
+	return (
+		is_blackjack_playing
+		and active_game_mode == GameModeRegistry.MODE_TABLE_GAME
+		and target in ["table", "machine"]
+		and current_station in ["table", "machine"]
+		and not bool(blackjack_state.get("is_animating", false))
+	)
+
+
 func can_request_station(target: String) -> bool:
 	if target == current_station or target not in STATION_TARGETS:
 		return false
 	if is_navigation_animating() or is_mode_switching or is_slot_spinning or is_dispensing:
 		return false
+	if is_blackjack_playing:
+		return _is_mid_blackjack_topup_nav(target)
 	if _mode_switch_guard.is_valid() and not bool(_mode_switch_guard.call()):
 		return false
 	return true
@@ -169,9 +189,11 @@ func can_request_station(target: String) -> bool:
 func request_station(target: String) -> void:
 	if target not in STATION_TARGETS:
 		return
-	# 只记最后一次意图，重按当前工位可取消。出票、转轮和模式切换不排队。
+	# 只记最后一次意图，重按当前工位可取消。出票、转轮、牌局（除中槽补钞互切）和模式切换不排队。
 	clear_station_buffer()
 	if target == current_station or is_mode_switching or is_slot_spinning or is_dispensing:
+		return
+	if is_blackjack_playing and not _is_mid_blackjack_topup_nav(target):
 		return
 	if is_navigation_animating():
 		_buffer_station(target)
@@ -204,7 +226,7 @@ func clear_station_buffer() -> void:
 
 func _process(delta: float) -> void:
 	_station_buffer_left -= delta
-	if _station_buffer_left <= 0.0 or is_mode_switching or is_slot_spinning or is_dispensing:
+	if _station_buffer_left <= 0.0 or is_mode_switching or is_slot_spinning or is_blackjack_playing or is_dispensing:
 		clear_station_buffer()
 	elif not is_navigation_animating():
 		var target: String = _pending_station
@@ -442,6 +464,153 @@ func register_finished_slot_spin(result: SlotSpinResult) -> void:
 		add_pity_trash_points(pity_pts)
 
 	EventBus.slot_spin_finished.emit(result)
+
+
+## 黑市 21 点下注扣费（开局 / 加倍 / 分牌统一从 machine_credit 扣除并累加 total_spent）。
+func spend_blackjack_bet(amount: int) -> bool:
+	if amount <= 0 or machine_credit < amount:
+		return false
+	machine_credit -= amount
+	total_spent += amount
+	EventBus.machine_credit_changed.emit(machine_credit)
+	return true
+
+
+## 黑市 21 点主动退筹：将当前机台全部筹码额度退回手头现金（不重复计入 total_won，牌局进行中禁止退筹）。
+func cash_out_blackjack_credit() -> int:
+	if machine_credit <= 0 or is_blackjack_playing or is_slot_spinning or is_dispensing:
+		return 0
+	var amount: int = machine_credit
+	machine_credit = 0
+	EventBus.machine_credit_changed.emit(machine_credit)
+	add_cash(amount)
+	return amount
+
+
+## 脉冲记牌器解锁的 $10 现金强制洗新靴扣费（需拥有记牌器且非牌局中）。
+func pay_blackjack_reshuffle(cost: int = Catalog.BJ_FORCE_RESHUFFLE_COST) -> bool:
+	if is_blackjack_playing or not has_upgrade(Catalog.ID_BJ_CARD_COUNTER):
+		return false
+	if cost <= 0 or cash < cost:
+		return false
+	cash -= cost
+	total_spent += cost
+	EventBus.money_changed.emit(cash, -cost)
+	return true
+
+
+func set_blackjack_playing(playing: bool) -> void:
+	if is_blackjack_playing == playing:
+		return
+	is_blackjack_playing = playing
+
+
+func update_blackjack_state(state: Dictionary) -> void:
+	blackjack_state = state.duplicate()
+	EventBus.blackjack_state_changed.emit(blackjack_state)
+
+
+func consume_bj_sleeve_swap_charge() -> bool:
+	if bj_sleeve_swap_charges <= 0:
+		return false
+	bj_sleeve_swap_charges -= 1
+	EventBus.upgrade_state_changed.emit(Catalog.ID_BJ_SLEEVE_SWAP, bj_sleeve_swap_charges)
+	return true
+
+
+func get_bj_magnetic_shoe_chance() -> float:
+	return Catalog.get_bj_magnetic_shoe_chance(get_upgrade_level(Catalog.ID_BJ_MAGNETIC_SHOE))
+
+
+## 黑市 21 点单局结算：
+## - 纯赢局（total_payout > total_bet）：仅对净赢部分依次施加连输加奖保险单与狂热双倍印章，
+##   总赔付 >= $50 生成赌场筹码凭证送往右槽兑奖台（不在此处计入 total_won，待兑现时统一记账），
+##   < $50 自动回滚至 machine_credit 并计入 total_won。
+## - 纯平局（total_payout == total_bet > 0）：不消耗双倍印章、不动连输计数，直接退回本金至 machine_credit 并计入 total_won。
+## - 输局（total_payout < total_bet）：分牌若有部分回本先退回 machine_credit 并计入 total_won；
+##   全输（total_payout == 0）时递增 loss_streak 并按本局总下注累计保底碗积分。
+func register_finished_blackjack_round(result: BlackjackRoundResult) -> void:
+	if result == null or result.is_registered:
+		return
+	result.is_registered = true
+	bj_rounds_count += 1
+
+	result.cold_streak_stacks = 0
+	result.cold_streak_multiplier = 1.0
+	result.payout_multiplier = 1
+	result.recalculate_total_payout()
+
+	if result.base_payout > result.total_bet:
+		bj_wins_count += 1
+		# 1) 连输加奖保险单（作用于净赢部分）
+		var prev_streak: int = loss_streak
+		if has_upgrade(Catalog.ID_COLD_STREAK_POLICY):
+			var stacks: int = Catalog.get_cold_streak_stacks(loss_streak)
+			if stacks > 0:
+				result.cold_streak_stacks = stacks
+				result.cold_streak_multiplier = Catalog.get_cold_streak_multiplier(loss_streak)
+				result.recalculate_total_payout()
+				EventBus.sfx_requested.emit("insurance_claim", randf_range(0.98, 1.05))
+				EventBus.toast_requested.emit(
+					"保险赔付 %d 层，净赢加 %d%% 至总返 $%d" % [stacks, stacks * 10, result.total_payout],
+					"jackpot" if stacks >= 5 else "win"
+				)
+
+		if prev_streak != 0:
+			loss_streak = 0
+			EventBus.loss_streak_changed.emit(loss_streak)
+
+		# 2) 狂热双倍印章（作用于净赢部分 ×2，平局绝不消耗）
+		if double_stamp_charges > 0:
+			double_stamp_charges -= 1
+			EventBus.sfx_requested.emit("stamp_thud", 1.0)
+			result.payout_multiplier = 2
+			result.recalculate_total_payout()
+			EventBus.upgrade_state_changed.emit(Catalog.ID_DOUBLE_STAMP, double_stamp_charges)
+			EventBus.toast_requested.emit(
+				"印章将本局净赢翻倍，总返 $%d（余 %d 次）" % [result.total_payout, double_stamp_charges],
+				"jackpot"
+			)
+
+		if result.total_payout > bj_best_win:
+			bj_best_win = result.total_payout
+		bj_total_chips_issued += result.total_payout
+
+		if result.total_payout >= BlackjackConfig.CASHOUT_CHIP_THRESHOLD:
+			create_payout_voucher(
+				PayoutVoucher.MODE_TABLE_GAME,
+				PayoutVoucher.VISUAL_CASINO_CHIP,
+				result.total_payout,
+				result.total_bet,
+				result.get_display_title(),
+				result.is_big_win(),
+				result
+			)
+		else:
+			machine_credit += result.total_payout
+			total_won += result.total_payout
+			EventBus.machine_credit_changed.emit(machine_credit)
+			EventBus.blackjack_chip_auto_credited.emit(result.total_payout, machine_credit)
+	elif result.total_payout == result.total_bet and result.total_payout > 0:
+		# 纯平局退注：不消耗双倍印章，不涨也不清 loss_streak
+		machine_credit += result.total_payout
+		total_won += result.total_payout
+		EventBus.machine_credit_changed.emit(machine_credit)
+		EventBus.blackjack_chip_auto_credited.emit(result.total_payout, machine_credit)
+	else:
+		# 输局：分牌若有一手退注/小赢造成部分返还，退回 machine_credit 保持账目守恒
+		if result.total_payout > 0:
+			machine_credit += result.total_payout
+			total_won += result.total_payout
+			EventBus.machine_credit_changed.emit(machine_credit)
+			EventBus.blackjack_chip_auto_credited.emit(result.total_payout, machine_credit)
+		if result.total_payout == 0 and result.total_bet > 0:
+			loss_streak += 1
+			EventBus.loss_streak_changed.emit(loss_streak)
+			var pity_pts: int = BlackjackConfig.get_pity_points_for_bet(result.total_bet)
+			add_pity_trash_points(pity_pts)
+
+	EventBus.blackjack_round_finished.emit(result)
 
 
 ## 尝试对已全撕完的听牌未中奖票应用「老千补丁胶带」（幂等，不会重复消耗充能）。
@@ -736,6 +905,8 @@ func get_upgrade_level(item_id: String) -> int:
 		return near_miss_tape_charges
 	if item_id == Catalog.ID_SLOT_LUCKY_OIL:
 		return slot_lucky_oil_charges
+	if item_id == Catalog.ID_BJ_SLEEVE_SWAP:
+		return bj_sleeve_swap_charges
 	return int(owned_upgrades.get(item_id, 0))
 
 
@@ -790,6 +961,9 @@ func purchase_shop_item(item_id: String) -> bool:
 		elif item_id == Catalog.ID_SLOT_LUCKY_OIL:
 			slot_lucky_oil_charges += maxi(1, item.charge_grant)
 			new_value = slot_lucky_oil_charges
+		elif item_id == Catalog.ID_BJ_SLEEVE_SWAP:
+			bj_sleeve_swap_charges += maxi(1, item.charge_grant)
+			new_value = bj_sleeve_swap_charges
 		else:
 			new_value = current_val + maxi(1, item.charge_grant)
 			owned_upgrades[item_id] = new_value
@@ -869,8 +1043,8 @@ func check_switch_game_mode(mode_id: String) -> Dictionary:
 		var cfg: GameModeConfig = GameModeRegistry.get_mode(normalized)
 		var price_text: String = "$%d" % cfg.unlock_price if cfg != null else ""
 		return {"ok": false, "reason": "该项目尚未解锁，请前往右侧墙面项目执照架（[L]）解锁执照（%s）" % price_text}
-	if is_dispensing or is_slot_spinning:
-		return {"ok": false, "reason": "机台运转中，请等待当前操作完成后再切换项目"}
+	if is_dispensing or is_slot_spinning or is_blackjack_playing:
+		return {"ok": false, "reason": "当前牌局或机台运转中，请等待本局完成后再切换项目"}
 	if bool(table_state.get("ticket_flying", false)):
 		return {"ok": false, "reason": "桌面发收票动画进行中，请稍候再切换项目"}
 	if _mode_switch_guard.is_valid() and not bool(_mode_switch_guard.call()):
@@ -1243,6 +1417,11 @@ func debug_max_all_upgrades(consumable_charges: int = 10) -> int:
 					slot_lucky_oil_charges = target_charges
 					changed_count += 1
 					EventBus.upgrade_state_changed.emit(item.item_id, slot_lucky_oil_charges)
+			elif item.item_id == Catalog.ID_BJ_SLEEVE_SWAP:
+				if bj_sleeve_swap_charges < target_charges:
+					bj_sleeve_swap_charges = target_charges
+					changed_count += 1
+					EventBus.upgrade_state_changed.emit(item.item_id, bj_sleeve_swap_charges)
 			else:
 				var cur_val: int = get_upgrade_level(item.item_id)
 				if cur_val < target_charges:
@@ -1287,6 +1466,8 @@ func pay_stage_rent() -> bool:
 		double_stamp_charges += cfg.reward_double_stamps
 	if cfg.unlock_slot_max_bet > max_unlocked_slot_bet:
 		max_unlocked_slot_bet = cfg.unlock_slot_max_bet
+	if cfg.unlock_blackjack_max_bet > max_unlocked_blackjack_bet:
+		max_unlocked_blackjack_bet = cfg.unlock_blackjack_max_bet
 	stages_cleared += 1
 	current_stage += 1
 
@@ -1311,14 +1492,30 @@ func is_slot_bet_unlocked(bet_amount: int) -> bool:
 	return SlotMachineConfig.is_valid_bet(bet_amount) and bet_amount <= max_unlocked_slot_bet
 
 
+func get_unlocked_blackjack_bet_tiers() -> Array[int]:
+	var tiers: Array[int] = []
+	for tier: int in BlackjackConfig.BET_TIERS:
+		if tier <= max_unlocked_blackjack_bet:
+			tiers.append(tier)
+	if tiers.is_empty():
+		tiers.append(BlackjackConfig.DEFAULT_BET)
+	return tiers
+
+
+func is_blackjack_bet_unlocked(bet_amount: int) -> bool:
+	return BlackjackConfig.is_valid_bet(bet_amount) and bet_amount <= max_unlocked_blackjack_bet
+
+
 func get_min_playable_bet_for_active_mode() -> int:
 	if active_game_mode == GameModeRegistry.MODE_SLOT_MACHINE:
 		return SlotMachineConfig.BET_TIERS[0]
+	if active_game_mode == GameModeRegistry.MODE_TABLE_GAME:
+		return BlackjackConfig.BET_TIERS[0]
 	return 1
 
 
 func is_bankrupt() -> bool:
-	if not unopened_tickets.is_empty() or has_active_ticket or is_dispensing or is_slot_spinning:
+	if not unopened_tickets.is_empty() or has_active_ticket or is_dispensing or is_slot_spinning or is_blackjack_playing:
 		return false
 	if has_pending_vouchers() or trash_count >= pity_tickets_required:
 		return false
@@ -1347,6 +1544,12 @@ func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
 	slot_best_win = 0
 	slot_total_tito_issued = 0
 	slot_state.clear()
+	is_blackjack_playing = false
+	bj_rounds_count = 0
+	bj_wins_count = 0
+	bj_best_win = 0
+	bj_total_chips_issued = 0
+	blackjack_state.clear()
 	trash_count = 0
 	pity_tickets_required = PITY_TICKETS_REQUIRED
 	table_state.clear()
@@ -1358,6 +1561,7 @@ func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
 	double_stamp_charges = 0
 	near_miss_tape_charges = 0
 	slot_lucky_oil_charges = 0
+	bj_sleeve_swap_charges = 0
 	loss_streak = 0
 	is_vault_open = false
 	is_license_rack_open = false
@@ -1365,6 +1569,7 @@ func reset_game(starting_cash: int = DEFAULT_STARTING_CASH) -> void:
 	current_stage = 1
 	stages_cleared = 0
 	max_unlocked_slot_bet = Stages.DEFAULT_SLOT_MAX_BET
+	max_unlocked_blackjack_bet = Stages.DEFAULT_BLACKJACK_MAX_BET
 	last_cashout_bonus = 0
 	last_cashout_dice_result.clear()
 	last_bill_bonus_credit = 0

@@ -25,11 +25,19 @@ float grain(vec2 p) {
 void fragment() {
 	vec3 paper = texture(albedo_texture, UV).rgb;
 	if (is_edge) {
-		paper = mix(vec3(0.57, 0.51, 0.44), vec3(0.87, 0.84, 0.78), step(0.46, UV.y));
+		float skin = step(0.36, abs(UV.y - 0.5));
+		float pulp = grain(floor(UV * vec2(6.0, 13.0)));
+		paper = mix(vec3(0.68, 0.55, 0.43) + pulp * 0.15, vec3(0.98, 0.93, 0.82), skin);
+		paper *= 1.0 - 0.25 * (1.0 - smoothstep(0.01, 0.055, abs(UV.y - 0.2)));
 	} else {
 		float fiber = grain(floor(UV * vec2(880.0, 1440.0))) * 0.022;
 		fiber += grain(floor(UV * vec2(170.0, 560.0))) * 0.012;
+		vec2 margin = min(UV, 1.0 - UV) * vec2(80.0, 135.0);
+		float bevel = min(margin.x, margin.y);
+		fiber += grain(floor(UV * vec2(95.0, 420.0) + UV.yx * 11.0)) * 0.048;
 		paper *= 0.99 + fiber - 0.055 * UV.y + 0.024 * sin(5.0 * UV.x);
+		paper *= 0.73 + 0.27 * smoothstep(0.0, 0.85, bevel);
+		paper += vec3(0.10, 0.09, 0.08) * (1.0 - smoothstep(0.0, 0.34, abs(bevel - 0.94)));
 
 		if (shadow_window_count > 0) {
 			float total_shadow = 0.0;
@@ -76,6 +84,12 @@ void fragment() {
 				float crease_u = is_right ? mix(u_max, u_min, crease_p) : mix(u_min, u_max, crease_p);
 				// Positive sd lies on the uncovered/revealed side where numbers emerge from shadow.
 				float sd_norm = (is_right ? (UV.x - crease_u) : (crease_u - UV.x)) / u_span;
+
+				// 撕裂时留在纸底的纤维，沿揭开的距离增长。
+				float seam = min(abs(UV.y - v_min), abs(UV.y - v_max)) * 135.0;
+				float whisker = grain(vec2(floor(UV.x * 370.0), float(i)));
+				float torn = 1.0 - smoothstep(0.11, 0.58 + whisker * 0.65, seam);
+				paper = mix(paper, vec3(0.91, 0.83, 0.70), torn * smoothstep(0.0, 0.02, sd_norm) * x_mask);
 
 				float lift_in = smoothstep(0.0, 0.10, prog);
 				float settle_out = mix(1.0, 0.25, smoothstep(0.72, 1.0, prog));

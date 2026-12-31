@@ -81,7 +81,7 @@ func _test_payout_voucher_and_mode_registry() -> void:
 	var slot_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_SLOT_MACHINE)
 	assert(slot_cfg != null and slot_cfg.unlock_price > 0 and slot_cfg.is_implemented)
 	var table_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_TABLE_GAME)
-	assert(table_cfg != null and table_cfg.unlock_price > slot_cfg.unlock_price)
+	assert(table_cfg != null and table_cfg.unlock_price > slot_cfg.unlock_price and table_cfg.is_implemented)
 
 	# 动态注册与注销扩展校验
 	var custom_cfg: GameModeConfig = GameModeConfig.new(
@@ -282,7 +282,14 @@ func _test_main_scene_three_bay_round_trip_no_leaks() -> void:
 	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_TABLE_GAME)))
 	_finish_transitions(main_inst)
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_TABLE_GAME)
+	assert(str(gs.get("current_station")) == "table", "已有筹码额度切入黑市 21 点应智能对焦左桌")
+	var bj_m: StationModuleBase = main_inst.call("get_active_machine_module") as StationModuleBase
+	var bj_t: StationModuleBase = main_inst.call("get_active_table_module") as StationModuleBase
+	assert(bj_m != null and (bj_m.get_script() as GDScript).get_global_name() == &"BlackjackMachineModule", "table_game 中槽应挂载真实 BlackjackMachineModule")
+	assert(bj_t != null and (bj_t.get_script() as GDScript).get_global_name() == &"BlackjackTableModule", "table_game 左槽应挂载真实 BlackjackTableModule")
 
+	gs.call("request_station", "machine")
+	_finish_transitions(main_inst)
 	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_PULL_TAB)))
 	_finish_transitions(main_inst)
 	assert(str(gs.get("active_game_mode")) == GameModeRegistry.MODE_PULL_TAB)
@@ -298,6 +305,9 @@ func _test_main_scene_three_bay_round_trip_no_leaks() -> void:
 		assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_SLOT_MACHINE)))
 		_finish_transitions(main_inst)
 		assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_TABLE_GAME)))
+		_finish_transitions(main_inst)
+		assert(str(gs.get("current_station")) == "table")
+		gs.call("request_station", "machine")
 		_finish_transitions(main_inst)
 		assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_PULL_TAB)))
 		_finish_transitions(main_inst)
@@ -318,6 +328,34 @@ func _test_main_scene_three_bay_round_trip_no_leaks() -> void:
 	main_inst.call("dispose_mode_modules", GameModeRegistry.MODE_SLOT_MACHINE)
 	assert(int(main_inst.call("get_cached_machine_module_count")) == 2)
 	assert(int(main_inst.call("get_cached_table_module_count")) == 2)
+
+	# 用临时未实现自定义模式保留占位模块挂载覆盖率
+	var temp_cfg: GameModeConfig = GameModeConfig.new(
+		"stage2b_placeholder_demo",
+		"占位演示项目",
+		"$50 起步",
+		999,
+		Color("33ffaa"),
+		Color("ff66cc"),
+		"",
+		"",
+		PayoutVoucher.VISUAL_TITO_SLIP,
+		"",
+		"临时占位覆盖校验",
+		false
+	)
+	GameModeRegistry.register_mode(temp_cfg)
+	assert(bool(gs.call("unlock_game_mode", "stage2b_placeholder_demo")))
+	assert(bool(gs.call("request_switch_game_mode", "stage2b_placeholder_demo")))
+	_finish_transitions(main_inst)
+	var ph_m: StationModuleBase = main_inst.call("get_active_machine_module") as StationModuleBase
+	var ph_t: StationModuleBase = main_inst.call("get_active_table_module") as StationModuleBase
+	assert(ph_m != null and (ph_m.get_script() as GDScript).get_global_name() == &"PlaceholderMachineModule")
+	assert(ph_t != null and (ph_t.get_script() as GDScript).get_global_name() == &"PlaceholderTableModule")
+	assert(bool(gs.call("request_switch_game_mode", GameModeRegistry.MODE_PULL_TAB)))
+	_finish_transitions(main_inst)
+	main_inst.call("dispose_mode_modules", "stage2b_placeholder_demo")
+	GameModeRegistry.unregister_mode("stage2b_placeholder_demo")
 
 	_free_node_tree(main_inst)
 	gs.call("reset_game", 100)

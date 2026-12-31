@@ -39,6 +39,7 @@ func _ready() -> void:
 
 	EventBus.ticket_window_opened.connect(_on_ticket_window_opened)
 	EventBus.slot_spin_finished.connect(_on_slot_spin_finished)
+	EventBus.blackjack_round_finished.connect(_on_blackjack_round_finished)
 	EventBus.station_changed.connect(_on_station_changed)
 	EventBus.game_reset.connect(_on_game_reset)
 
@@ -126,6 +127,34 @@ func _on_slot_spin_finished(result: SlotSpinResult) -> void:
 		_pulse_vignette(Color("#ff2e63").lerp(COLOR_BIG_WIN_VIGNETTE, 0.55), 0.30, 0.04, 0.30)
 		_fire_emitter(_slot_sparkle_left)
 		_fire_emitter(_slot_sparkle_right)
+
+
+func _on_blackjack_round_finished(result: BlackjackRoundResult) -> void:
+	if result == null or result.total_payout <= result.total_bet:
+		return
+	_align_anchor_to_ticket(null)
+	if result.has_natural_blackjack() or result.total_payout >= 500:
+		_add_camera_trauma(0.52)
+		_pulse_light_jackpot(Color("#ffe56b"), 2.8)
+		_pulse_vignette_jackpot(Color("#e6294a").lerp(COLOR_BIG_WIN_VIGNETTE, 0.62), 0.64)
+		_fire_emitter(_big_confetti_left)
+		_fire_emitter(_big_confetti_right)
+		_fire_emitter(_big_confetti_top)
+		_fire_emitter(_small_sparkle_left)
+		_fire_emitter(_small_sparkle_right)
+	elif result.is_big_win():
+		_add_camera_trauma(0.34)
+		_pulse_light_jackpot(COLOR_BIG_WIN_LIGHT, 2.15)
+		_pulse_vignette_jackpot(COLOR_BIG_WIN_VIGNETTE, 0.48)
+		_fire_emitter(_big_confetti_left)
+		_fire_emitter(_big_confetti_right)
+		_fire_emitter(_big_confetti_top)
+	else:
+		_add_camera_trauma(0.16)
+		_pulse_light(Color("#ffd54f").lerp(COLOR_SMALL_WIN_LIGHT, 0.35), 1.25, 0.04, 0.30)
+		_pulse_vignette(Color("#f5b841"), 0.28, 0.04, 0.30)
+		_fire_emitter(_small_sparkle_left)
+		_fire_emitter(_small_sparkle_right)
 
 
 func _fire_slot_big_emitters(second_wave: bool) -> void:

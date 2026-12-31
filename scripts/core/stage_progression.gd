@@ -7,8 +7,9 @@ class_name StageProgression
 ## - Stage 4+ 自动进入无尽荣誉阶梯，并原生预留 recommended_mode_id 与动态注册钩子对接未来新项目（如「黑市筹码桌」）
 
 const DEFAULT_SLOT_MAX_BET: int = 25
-const ENDLESS_START_STAGE: int = 4
-const ENDLESS_BASE_RENT: int = 3500
+const DEFAULT_BLACKJACK_MAX_BET: int = 100
+const ENDLESS_START_STAGE: int = 5
+const ENDLESS_BASE_RENT: int = 6500
 const ENDLESS_RENT_LINEAR_STEP: int = 2000
 const ENDLESS_RENT_QUAD_STEP: int = 500
 const ENDLESS_BASE_REWARD_CASH: int = 600
@@ -26,6 +27,8 @@ class StageTierConfig extends RefCounted:
 	var reward_double_stamps: int = 0
 	## 清除该阶段后解锁的老虎机最高注额档位（0 表示不提升现有上限）
 	var unlock_slot_max_bet: int = 0
+	## 清除该阶段后解锁的黑市 21 点最高注额档位（0 表示不提升现有上限）
+	var unlock_blackjack_max_bet: int = 0
 	## 推荐关联的博彩项目模式 ID（原生预留对接未来新执照）
 	var recommended_mode_id: String = ""
 	var unlock_summary: String = ""
@@ -40,7 +43,8 @@ class StageTierConfig extends RefCounted:
 		p_unlock_slot_max_bet: int = 0,
 		p_recommended_mode_id: String = "",
 		p_unlock_summary: String = "",
-		p_is_endless: bool = false
+		p_is_endless: bool = false,
+		p_unlock_blackjack_max_bet: int = 0
 	) -> void:
 		stage_index = maxi(1, p_stage_index)
 		title = p_title
@@ -48,6 +52,7 @@ class StageTierConfig extends RefCounted:
 		reward_cash = maxi(0, p_reward_cash)
 		reward_double_stamps = maxi(0, p_reward_double_stamps)
 		unlock_slot_max_bet = maxi(0, p_unlock_slot_max_bet)
+		unlock_blackjack_max_bet = maxi(0, p_unlock_blackjack_max_bet)
 		recommended_mode_id = p_recommended_mode_id
 		unlock_summary = p_unlock_summary
 		is_endless = p_is_endless
@@ -107,6 +112,18 @@ static func get_unlocked_slot_max_bet_for_stage(stage_index: int) -> int:
 		var cfg: StageTierConfig = get_stage_config(s)
 		if cfg != null and cfg.unlock_slot_max_bet > max_bet:
 			max_bet = cfg.unlock_slot_max_bet
+	return max_bet
+
+
+## 计算达到指定阶段号（已通过 1..stage_index-1）时应解锁的黑市 21 点最高注额上限。
+static func get_unlocked_blackjack_max_bet_for_stage(stage_index: int) -> int:
+	_ensure_initialized()
+	var max_bet: int = DEFAULT_BLACKJACK_MAX_BET
+	var target: int = maxi(1, stage_index)
+	for s: int in range(1, target):
+		var cfg: StageTierConfig = get_stage_config(s)
+		if cfg != null and cfg.unlock_blackjack_max_bet > max_bet:
+			max_bet = cfg.unlock_blackjack_max_bet
 	return max_bet
 
 
@@ -172,8 +189,21 @@ static func _ensure_initialized() -> void:
 			2,
 			100,
 			GameModeRegistry.MODE_SLOT_MACHINE,
-			"解锁老虎机 $100 尊享注 + 回馈 $350 + 印章 +2",
-			false
+			"解锁老虎机 $100 & 21点 $250 + 回馈 $350 + 印章 +2",
+			false,
+			250
+		),
+		StageTierConfig.new(
+			4,
+			"黑市庄家",
+			4000,
+			800,
+			2,
+			0,
+			GameModeRegistry.MODE_TABLE_GAME,
+			"解锁 21 点 $500 VIP 筹码 + 回馈 $800 + 印章 +2",
+			false,
+			500
 		),
 	]
 	for cfg: StageTierConfig in defaults:

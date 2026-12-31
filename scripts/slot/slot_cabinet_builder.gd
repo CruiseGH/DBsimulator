@@ -1,6 +1,8 @@
 extends RefCounted
 class_name SlotCabinetBuilder
 
+const Detail = preload("res://scripts/scene/machined_detail.gd")
+
 ## 100% 纯 Godot 程序化老虎机精模构建器：
 ## 完全复刻撕撕乐（vending_machine.gd / main.gd）的 procedural_mesh_helper.gd + procedural_textures.gd 工艺，
 ## 每个倒角盒、斜檐、圆角护圈、弯管、车削轮与柱面滚筒均原生携带解析平滑法线、完整 UV 与切线，
@@ -61,6 +63,8 @@ func build_cabinet(parent: Node3D, geo: Geometry, mats: Dictionary) -> Dictionar
 	_build_control_deck(deck_node, chrome_node, brass_node, well_node)
 	_build_belly_frame_and_hopper(hopper_node, chrome_node, brass_node, well_node)
 	_build_neon_rails_and_hinges(rails_node, chrome_node, brass_node, well_node)
+	_build_inlaid_front(root)
+	_build_payout_fittings(hopper_node)
 
 	# 三根独立 16 格无缝柱面实体滚筒（原生 SurfaceTool 柱面 UV + 车削镀铬侧轮缘）
 	var drums: Array[MeshInstance3D] = []
@@ -97,6 +101,61 @@ func build_cabinet(parent: Node3D, geo: Geometry, mats: Dictionary) -> Dictionar
 
 
 #region Cabinet Structural Builders
+
+## 固定件以毫米定位，按材质合并。灯箱侧翼环绕画板原有的星徽。
+func _build_inlaid_front(root: Node3D) -> void:
+	var d: Detail = Detail.new()
+	var bronze: Material = Detail.bronze()
+	var gold: Material = _mat(&"brass_bezel")
+	var dark: Material = _mat(&"well")
+	for s: int in [-1, 1]:
+		var star: Vector3 = Vector3(470 * s, 1815, 455)
+		d.ring(star, 51, 43, 12, bronze)
+		for j: int in range(8):
+			var spoke: Basis = Basis(Vector3.BACK, TAU * j / 8)
+			d.block(star + spoke.y * 56, Vector3(4, 14, 6), gold, 1, spoke)
+		for j: int in range(2):
+			var len_mm: float = 148 - j * 47
+			d.block(Vector3(s * (412 - len_mm / 2), 1807 + j * 16, 455),
+					Vector3(len_mm, 6, 8), gold if j == 0 else bronze, 2)
+		var side: Basis = Basis(Vector3.UP, s * PI / 2)
+		d.rim(Vector3(s * 619, 1030, -40), Vector2(603, 1550), 11, 9, 38, bronze, side)
+	d.finish(root, "InlaidFascia")
+
+
+func _build_payout_fittings(hopper: Node3D) -> void:
+	var d: Detail = Detail.new()
+	var bronze: Material = Detail.bronze()
+	var dark: Material = _mat(&"well")
+	var steel: Material = _mat(&"steel")
+	var gold: Material = _mat(&"brass_bezel")
+	var silver: Material = _mat(&"chrome")
+	# 仪表带的三组面板和进出纸导口。
+	d.rim(Vector3(-445, 1004, 470), Vector2(182, 47), 5, 9, 9, bronze)
+	d.rim(Vector3(360, 1028, 472), Vector2(270, 56), 4, 6, 8, gold)
+	for s: int in [-1, 1]:
+		d.block(Vector3(360 + s * 157, 1028, 463), Vector3(32, 52, 7), dark, 3)
+		for j: int in range(3):
+			d.block(Vector3(360 + s * 157, 1010 + j * 18, 468), Vector3(26, 5, 8), steel, 1, Basis(Vector3.RIGHT, 0.43))
+		d.block(Vector3(-445 + s * 84, 993, 478), Vector3(12, 40, 24), steel, 3)
+	d.block(Vector3(0, 238, 578), Vector3(939, 47, 11), dark, 5)
+	d.ring(Vector3(0, 238, 584), 32, 24, 14, gold)
+	d.disc(Vector3(0, 238, 584), 24, 10, steel)
+	d.block(Vector3(0, 238, 590), Vector3(18, 18, 6), gold, 2, Basis(Vector3.BACK, PI / 4))
+	d.rim(Vector3(0, 376, 485), Vector2(280, 47), 5, 8, 12, bronze)
+	for s: int in [-1, 1]:
+		var slope: Basis = Basis(Vector3.RIGHT, -0.38)
+		d.block(Vector3(125 * s, 300, 467), Vector3(15, 117, 19), bronze, 4, slope)
+		d.block(Vector3(23 * s, 314, 458), Vector3(52, 8, 5), gold, 1, Basis(Vector3.BACK, 0.38 * s))
+		var wing: Basis = Basis(Vector3.BACK, 0.30 * s)
+		for j: int in range(3):
+			d.block(Vector3(s * (226 + j * 84), 320, 450), Vector3(36, 124, 18), steel, 5, wing)
+		for z: int in [463, 553]:
+			d.block(Vector3(s * 486, 376, z), Vector3(42, 24, 24), bronze, 5)
+		d.block(Vector3(s * 486, 321, 576), Vector3(28, 103, 10), bronze, 4)
+		d.screw(Vector3(s * 486, 356, 582), 7, silver, dark)
+	d.finish(hopper, "PayoutHardware")
+
 
 func _build_shell_and_crown(shell: Node3D, chrome: Node3D, brass: Node3D, well: Node3D) -> void:
 	var m_shell: StandardMaterial3D = _mat(&"shell")
@@ -167,7 +226,7 @@ func _build_door_and_sides(panels: Node3D, chrome: Node3D, brass: Node3D, well: 
 		# 上下检修门板装饰压条与节制铆钉
 		for trim_y: float in [1.70, 0.30]:
 			_box(brass, Vector3(sxf * 0.623, trim_y, -0.02), Vector3(0.005, 0.012, 0.52), m_brass, 0.0015)
-		for ry_riv: float in [1.66, 1.24, 0.72, 0.34]:
+		for ry_riv: float in [1.66, 0.34]:
 			for rz_riv: float in [-0.26, 0.22]:
 				_screw(chrome, well, Vector3(sxf * 0.6235, ry_riv, rz_riv), 0.0038, Vector3(sxf, 0.0, 0.0))
 		# 嵌入式百叶散热格栅（带深枪灰金属外框与清晰倒角百叶）
@@ -228,8 +287,8 @@ func _build_marquee_housing(mq: Node3D, chrome: Node3D, brass: Node3D, well: Nod
 
 	# 斜切倒角深蓝金属遮光檐口 + 拉丝黄铜前唇压条 + 下沿暗缝
 	_mesh(mq, Vector3(0.0, 1.958, 0.442), _geo.visor(1.30, 0.034, 0.195, 0.014, 0.014), m_panel)
-	_box(chrome, Vector3(0.0, 1.933, 0.535), Vector3(1.26, 0.007, 0.011), m_chrome, 0.002)
-	_box(brass, Vector3(0.0, 1.925, 0.518), Vector3(1.22, 0.008, 0.018), m_brass, 0.002)
+	_box(chrome, Vector3(0.0, 1.952, 0.535), Vector3(1.26, 0.007, 0.011), m_chrome, 0.002)
+	_box(brass, Vector3(0.0, 1.944, 0.531), Vector3(1.22, 0.008, 0.018), m_brass, 0.002)
 	_box(well, Vector3(0.0, 1.938, 0.448), Vector3(1.20, 0.006, 0.040), m_well, 0.001)
 
 	# 空心深腔灯箱外壳（深蓝烤漆主框 + 外暗缝 + 多级倒角拉丝黄铜内框 + 深色内衬暗框）
@@ -254,7 +313,7 @@ func _build_marquee_housing(mq: Node3D, chrome: Node3D, brass: Node3D, well: Nod
 	# 灯箱下沿洗墙灯槽深色防眩遮檐（避免强黄光条直接直射下方滚轮金框产生过曝反光）
 	_box(mq, Vector3(0.0, 1.685, 0.464), Vector3(1.14, 0.007, 0.024), m_bezel, 0.0015)
 
-	# 四角黄铜 L 型护片 + 镀铬角块 + 沉头十字螺丝
+	# 四角黄铜 L 型护片 + 镀铬角块
 	for sx: int in [-1, 1]:
 		for sy: int in [-1, 1]:
 			var sxf: float = float(sx)
@@ -264,21 +323,21 @@ func _build_marquee_housing(mq: Node3D, chrome: Node3D, brass: Node3D, well: Nod
 			_box(brass, Vector3(cx - sxf * 0.022, cy, 0.479), Vector3(0.062, 0.024, 0.009), m_brass, 0.002)
 			_box(brass, Vector3(cx, cy - syf * 0.018, 0.479), Vector3(0.024, 0.052, 0.009), m_brass, 0.002)
 			_box(chrome, Vector3(cx, cy, 0.481), Vector3(0.020, 0.020, 0.008), m_chrome, 0.002)
-			_screw(chrome, well, Vector3(cx - sxf * 0.034, cy, 0.484), 0.0046, Vector3.BACK)
-			_screw(chrome, well, Vector3(cx, cy - syf * 0.028, 0.484), 0.0046, Vector3.BACK)
 
-	# 32 枚环绕黄铜圆灯座（自动合批为 MultiMesh）
-	var cup_mesh: Mesh = _geo.cylinder(0.0070, 0.008)
-	for i: int in range(13):
-		var bx: float = lerpf(-0.505, 0.505, float(i) / 12.0)
-		for sy: int in [-1, 1]:
-			var c_h: MeshInstance3D = _mesh(brass, Vector3(bx, MARQUEE_Y + float(sy) * 0.114, 0.479), cup_mesh, m_brass)
-			c_h.rotation.x = PI * 0.5
-	for i: int in range(3):
-		var by: float = MARQUEE_Y - 0.052 + 0.052 * float(i)
-		for sx: int in [-1, 1]:
-			var c_v: MeshInstance3D = _mesh(brass, Vector3(float(sx) * 0.594, by, 0.479), cup_mesh, m_brass)
-			c_v.rotation.x = PI * 0.5
+	var cup_mesh: Mesh = _geo.cylinder(0.009, 0.008)
+	for pos: Vector3 in marquee_sockets():
+		var cup: MeshInstance3D = _mesh(brass, pos, cup_mesh, m_brass)
+		cup.rotation.x = PI * 0.5
+
+
+## 灯座与动态灯珠共用顺时针路径。
+static func marquee_sockets() -> Array[Vector3]:
+	var sockets: Array[Vector3] = []
+	for side: int in [1, -1]:
+		for i: int in range(-4, 5):
+			sockets.append(Vector3(side * i * 0.125, MARQUEE_Y + side * 0.114, 0.479))
+		sockets.append(Vector3(side * 0.594, MARQUEE_Y, 0.479))
+	return sockets
 
 
 func _build_3x3_reel_bay(well: Node3D, chrome: Node3D, brass: Node3D) -> void:
@@ -286,8 +345,6 @@ func _build_3x3_reel_bay(well: Node3D, chrome: Node3D, brass: Node3D) -> void:
 	var m_liner: StandardMaterial3D = _mat_fallback(&"liner", &"well")
 	var m_panel: StandardMaterial3D = _mat(&"panel")
 	var m_bezel: StandardMaterial3D = _mat(&"bezel")
-	var m_chrome: StandardMaterial3D = _mat(&"chrome")
-	var m_brass: StandardMaterial3D = _mat(&"brass")
 	var m_brass_bezel: StandardMaterial3D = _mat_fallback(&"brass_bezel", &"brass")
 	var m_rubber: StandardMaterial3D = _mat(&"rubber")
 
@@ -308,13 +365,7 @@ func _build_3x3_reel_bay(well: Node3D, chrome: Node3D, brass: Node3D) -> void:
 	_frame(well, Vector3(0.0, REEL_CENTER_Y, 0.436), Vector2(1.044, 0.548), Vector2(REEL_OPEN_W + 0.068, REEL_OPEN_H + 0.068), 0.018, 0.002, m_well)
 	_frame(chrome, Vector3(0.0, REEL_CENTER_Y, 0.439), Vector2(1.032, 0.538), Vector2(REEL_OPEN_W + 0.072, REEL_OPEN_H + 0.072), 0.016, 0.003, m_bezel)
 	_frame(well, Vector3(0.0, REEL_CENTER_Y, 0.440), Vector2(1.018, 0.526), Vector2(REEL_OPEN_W + 0.074, REEL_OPEN_H + 0.074), 0.016, 0.002, m_panel)
-	# 上下收口拉丝黄铜压线与精致暗缝（严格位于面板外缘 y = ±0.273，不切入螺钉或灯柱）
-	_box(well, Vector3(0.0, REEL_CENTER_Y + 0.270, 0.442), Vector3(1.038, 0.004, 0.014), m_well, 0.001)
-	_box(well, Vector3(0.0, REEL_CENTER_Y - 0.270, 0.442), Vector3(1.038, 0.004, 0.014), m_well, 0.001)
-	_box(brass, Vector3(0.0, REEL_CENTER_Y + 0.276, 0.448), Vector3(1.042, 0.010, 0.032), m_brass_bezel, 0.0025)
-	_box(brass, Vector3(0.0, REEL_CENTER_Y - 0.276, 0.448), Vector3(1.042, 0.010, 0.032), m_brass_bezel, 0.0025)
-
-	# 3) 多级真实倒角拉丝黄铜主视窗外框 + 外暗缝 + 深色内衬暗腔（正面宽平拉丝冠面 + 紧凑 45° 双级倒角，四边受光完全均匀不过曝）
+	# 转轮窗只留一圈黄铜斜边，内侧用暗色衬框收口。
 	var aperture: Vector2 = Vector2(REEL_OPEN_W, REEL_OPEN_H)
 	var bezel_z: float = 0.441
 	# 3a) 外圈 4.5mm 装配暗缝（shadow reveal，清晰分离深蓝面板与黄铜框）
@@ -326,11 +377,8 @@ func _build_3x3_reel_bay(well: Node3D, chrome: Node3D, brass: Node3D) -> void:
 	])
 	_mesh(well, Vector3(0.0, REEL_CENTER_Y, bezel_z), _geo.stepped_bezel_frame(aperture, outer_reveal_prof), m_well)
 
-	# 3b) 多级建筑感拉丝黄铜主框：紧凑外斜倒角 -> 阶梯平肩 -> 宽阔正向拉丝主冠面（法线纯 +Z，四边亮度完全均匀！）-> 柔和内倒角
 	var brass_bezel_prof: PackedVector2Array = PackedVector2Array([
 		Vector2(0.0490, 0.0010),
-		Vector2(0.0455, 0.0110),
-		Vector2(0.0390, 0.0110),
 		Vector2(0.0360, 0.0175),
 		Vector2(0.0145, 0.0175),
 		Vector2(0.0095, 0.0135),
@@ -378,27 +426,15 @@ func _build_3x3_reel_bay(well: Node3D, chrome: Node3D, brass: Node3D) -> void:
 			_rod(well, sc_pos - Vector3.BACK * 0.002, sc_pos + Vector3.BACK * 0.0005, 0.0068, m_well)
 			_screw(chrome, well, sc_pos, 0.0044, Vector3.BACK)
 
-	# 6) 左右集成式嵌入式线号灯柱（暗槽底座 + 倒角金属灯盒外框 + 5 枚独立深嵌铜环灯窗）
+	# 6) 左右集成式嵌入式线号灯柱（暗槽底座 + 倒角金属灯盒外框 + 5 枚暗底色标灯窗）
 	for side_x: float in [-PAYLINE_COL_X, PAYLINE_COL_X]:
 		# 整列嵌入式暗槽与机加工深枪灰灯盒底板
 		_box(well, Vector3(side_x, REEL_CENTER_Y, 0.445), Vector3(0.068, 0.464, 0.010), m_well, 0.002)
 		_box(well, Vector3(side_x, REEL_CENTER_Y, 0.449), Vector3(0.062, 0.456, 0.009), m_bezel, 0.0025)
-		# 灯柱上下拉丝黄铜收口压条 + 微型沉头铆钉
-		for sy_cap: float in [-0.224, 0.224]:
-			_box(brass, Vector3(side_x, REEL_CENTER_Y + sy_cap, 0.454), Vector3(0.058, 0.006, 0.005), m_brass_bezel, 0.0012)
-			_screw(chrome, well, Vector3(side_x, REEL_CENTER_Y + sy_cap * 0.945, 0.4545), 0.0026, Vector3.BACK)
 		# 5 个独立嵌入式色标灯窗槽
 		for dy: float in PAYLINE_DYS:
 			var by: float = REEL_CENTER_Y + dy
 			_box(well, Vector3(side_x, by, 0.4545), Vector3(0.048, 0.036, 0.006), m_well, 0.0015)
-			var plaque_prof: PackedVector2Array = PackedVector2Array([
-				Vector2(0.0055, 0.000),
-				Vector2(0.0040, 0.0045),
-				Vector2(0.0012, 0.0050),
-				Vector2(0.0000, 0.0032),
-				Vector2(0.0000, -0.0020),
-			])
-			_mesh(brass, Vector3(side_x, by, 0.4550), _geo.stepped_bezel_frame(Vector2(0.034, 0.022), plaque_prof), m_brass_bezel)
 			_box(well, Vector3(side_x, by, 0.4552), Vector3(0.034, 0.022, 0.003), m_well, 0.0006)
 
 
@@ -495,15 +531,14 @@ func _build_control_deck(deck: Node3D, chrome: Node3D, brass: Node3D, well: Node
 	_box(deck, Vector3(0.0, 0.728, 0.452), Vector3(1.13, 0.082, 0.126), m_steel, 0.010)
 	_box(well, Vector3(0.0, 0.684, 0.446), Vector3(1.12, 0.008, 0.024), m_well, 0.001)
 
-	# 细节 D：加厚深酒红缝线皮质手腕靠垫 + 37 道金色明线缝线 + 两端圆弧铸铬防撞护角
+	# 细节 D：加厚深酒红缝线皮质手腕靠垫 + 21 道金色明线缝线 + 两端圆弧铸铬防撞护角
 	var wrist_y: float = 0.714
 	var wrist_z: float = 0.560
 	_rod(deck, Vector3(-0.555, wrist_y, wrist_z), Vector3(0.555, wrist_y, wrist_z), 0.030, m_leather)
 	var cushion_top: MeshInstance3D = _box(deck, Vector3(0.0, wrist_y + 0.014, wrist_z - 0.012), Vector3(1.11, 0.024, 0.038), m_leather, 0.007)
 	cushion_top.rotation.x = tilt
-	for si: int in range(37):
-		var sx_st: float = -0.525 + float(si) * (1.05 / 36.0)
-		_box(brass, Vector3(sx_st, wrist_y + 0.028, wrist_z + 0.007), Vector3(0.013, 0.0022, 0.0025), m_stitch, 0.0)
+	for si: int in range(21):
+		var sx_st: float = -0.525 + float(si) * (1.05 / 20.0)
 		_box(brass, Vector3(sx_st, wrist_y + 0.004, wrist_z + 0.0295), Vector3(0.013, 0.0025, 0.0022), m_stitch, 0.0)
 	for sx: int in [-1, 1]:
 		var sxf: float = float(sx)
@@ -513,7 +548,7 @@ func _build_control_deck(deck: Node3D, chrome: Node3D, brass: Node3D, well: Node
 		_rod(chrome, Vector3(sxf * 0.570, wrist_y, wrist_z), Vector3(sxf * 0.594, wrist_y, wrist_z), 0.031, m_chrome)
 		_screw(chrome, well, Vector3(sxf * 0.596, wrist_y, wrist_z), 0.0052, Vector3(sxf, 0.0, 0.0))
 
-	# 斜面上的双区暗色阳极托板 + 暗铬倒角凹框 + 黄铜嵌线 + 中央动态微型 VFD 黄铜/暗铬双层凹框
+	# 斜面上的双区暗色阳极托板 + 暗铬倒角凹框 + 中央动态微型 VFD 黄铜/暗铬双层凹框
 	var normal: Vector3 = Vector3(0.0, cos(tilt), sin(tilt))
 	var up_slope: Vector3 = Vector3(0.0, sin(tilt), -cos(tilt))
 	var face_origin: Vector3 = DECK_CENTER + normal * (DECK_THICKNESS * 0.5)
@@ -537,21 +572,11 @@ func _build_control_deck(deck: Node3D, chrome: Node3D, brass: Node3D, well: Node
 			m_bezel
 		)
 		cluster_frame.rotation.x = face_rot_x
-		for sy_b: float in [-0.063, 0.063]:
-			var bp: Vector3 = pp + up_slope * sy_b + normal * 0.0026
-			var bar: MeshInstance3D = _box(brass, bp, Vector3(pw - 0.010, 0.0024, 0.0036), m_brass, 0.0005)
-			bar.rotation.x = tilt
-		for sx_s: float in [-pw * 0.5 + 0.011, pw * 0.5 - 0.011]:
-			for sy_s: float in [-0.054, 0.054]:
-				var sp: Vector3 = pp + Vector3(sx_s, 0.0, 0.0) + up_slope * sy_s + normal * 0.0026
-				_screw(chrome, well, sp, 0.0032, normal)
 
 	# 皮质手腕垫与拉丝中控斜台衔接处的金属收口压条
 	var lip_p: Vector3 = face_origin - up_slope * (DECK_SLOPE_LEN * 0.5 - 0.005) + normal * 0.0025
 	var lip_bar: MeshInstance3D = _box(chrome, lip_p, Vector3(1.11, 0.005, 0.009), m_chrome, 0.0015)
 	lip_bar.rotation.x = tilt
-	var lip_brass: MeshInstance3D = _box(brass, lip_p + up_slope * 0.0075 + normal * 0.0012, Vector3(1.10, 0.0022, 0.0032), m_brass, 0.0004)
-	lip_brass.rotation.x = tilt
 
 	# 中央动态微型 VFD 副屏：黄铜外斜框 + 暗铬内凹框 + 消光背槽（对齐 face_rot_x 零穿模）
 	var crest_p: Vector3 = face_origin + Vector3(-0.072, 0.0, 0.0) + up_slope * 0.002 + normal * 0.0052
@@ -561,8 +586,6 @@ func _build_control_deck(deck: Node3D, chrome: Node3D, brass: Node3D, well: Node
 	crest_inner.rotation.x = face_rot_x
 	var crest_well: MeshInstance3D = _box(well, crest_p - normal * 0.0014, Vector3(0.078, 0.004, 0.068), m_well, 0.001)
 	crest_well.rotation.x = tilt
-	for sy_r: float in [-0.048, 0.048]:
-		_screw(chrome, well, face_origin + Vector3(-0.072, 0.0, 0.0) + up_slope * (0.002 + sy_r) + normal * 0.0016, 0.0026, normal)
 
 
 func _build_belly_frame_and_hopper(hopper: Node3D, chrome: Node3D, brass: Node3D, well: Node3D) -> void:
@@ -574,7 +597,7 @@ func _build_belly_frame_and_hopper(hopper: Node3D, chrome: Node3D, brass: Node3D
 	var m_well: StandardMaterial3D = _mat(&"well")
 	var m_rubber: StandardMaterial3D = _mat(&"rubber")
 
-	# 全宽复古背光腹板双层阶梯画框（外暗缝 + 枪灰外框 + 拉丝黄铜斜框 + 深色内衬）+ 四角十字螺丝
+	# 赔率板保留一圈黄铜内沿。
 	_frame(well, Vector3(0.0, 0.556, 0.435), Vector2(1.072, 0.240), Vector2(1.052, 0.220), 0.016, 0.002, m_well)
 	_frame(chrome, Vector3(0.0, 0.556, 0.438), Vector2(1.060, 0.228), Vector2(0.972, 0.176), 0.026, 0.005, m_bezel)
 	var belly_brass_prof: PackedVector2Array = PackedVector2Array([
@@ -591,18 +614,12 @@ func _build_belly_frame_and_hopper(hopper: Node3D, chrome: Node3D, brass: Node3D
 	])
 	_mesh(well, Vector3(0.0, 0.556, 0.440), _geo.stepped_bezel_frame(Vector2(0.958, 0.166), belly_liner_prof), m_liner)
 	_box(well, Vector3(0.0, 0.556, 0.428), Vector3(0.968, 0.174, 0.008), m_well, 0.001)
-	for sx: int in [-1, 1]:
-		for sy: int in [-1, 1]:
-			_screw(chrome, well, Vector3(float(sx) * 0.510, 0.556 + float(sy) * 0.096, 0.452), 0.0045, Vector3.BACK)
 
 	# 精雕出币斗（外圈深暗缝 + 暗枪灰内壁 + 缎面不锈钢导流肋与防撞唇 + 拉丝黄铜顶沿）
 	_box(well, Vector3(0.0, 0.305, 0.418), Vector3(1.01, 0.228, 0.018), m_well, 0.003)
 	_box(hopper, Vector3(0.0, 0.305, 0.422), Vector3(0.98, 0.215, 0.028), m_bezel, 0.006)
 	_box(well, Vector3(0.0, 0.308, 0.432), Vector3(0.92, 0.182, 0.016), m_well, 0.002)
 	_box(chrome, Vector3(0.0, 0.410, 0.442), Vector3(0.99, 0.014, 0.032), m_chrome, 0.003)
-	for i: int in range(6):
-		var rx: float = lerpf(-0.36, 0.36, float(i) / 5.0)
-		_box(hopper, Vector3(rx, 0.302, 0.440), Vector3(0.010, 0.155, 0.009), m_chrome, 0.002)
 	_box(hopper, Vector3(0.0, 0.376, 0.458), Vector3(0.28, 0.044, 0.052), m_bezel, 0.006)
 	_box(well, Vector3(0.0, 0.357, 0.464), Vector3(0.24, 0.018, 0.038), m_well, 0.002)
 
@@ -638,11 +655,8 @@ func _build_neon_rails_and_hinges(rails: Node3D, chrome: Node3D, brass: Node3D, 
 		_box(well, Vector3(rx - float(sx) * 0.026, 1.045, 0.415), Vector3(0.008, 1.79, 0.072), m_well, 0.001)
 		_box(rails, Vector3(rx, 1.045, 0.415), Vector3(0.054, 1.78, 0.068), m_steel, 0.011)
 		_box(well, Vector3(rx, 1.045, 0.448), Vector3(0.028, 1.72, 0.012), m_well, 0.002)
-		for cy: float in [0.19, 0.68, 1.11, 1.67, 1.91]:
+		for cy: float in [0.19, 1.11, 1.91]:
 			_box(chrome, Vector3(rx, cy, 0.454), Vector3(0.058, 0.030, 0.024), m_chrome, 0.004)
-			_box(brass, Vector3(rx, cy + 0.017, 0.453), Vector3(0.054, 0.004, 0.020), m_brass, 0.001)
-			_box(brass, Vector3(rx, cy - 0.017, 0.453), Vector3(0.054, 0.004, 0.020), m_brass, 0.001)
-			_screw(chrome, well, Vector3(rx, cy, 0.467), 0.0052, Vector3.BACK)
 
 	# 左侧三组重型多节筒式门轴铰链（镀铬/钢交错轴套 + 黄铜销帽，完全复刻撕撕乐）
 	for hy: float in [0.34, 0.96, 1.54]:

@@ -72,6 +72,16 @@ const CANONICAL_SOUNDS: Array[StringName] = [
 	&"power_off",
 	&"power_on",
 	&"bankrupt_sting",
+	&"card_slide",
+	&"card_flip",
+	&"chip_stack",
+	&"shoe_shuffle",
+	&"bj_win",
+	&"bj_blackjack",
+	&"bj_bust",
+	&"sleeve_swap",
+	&"uv_scan",
+	&"mag_shoe_clamp",
 ]
 
 const ESSENTIAL_STARTUP_SOUNDS: Array[StringName] = [
@@ -505,6 +515,8 @@ func _load_external_music_for_mode(mode_id: String) -> AudioStream:
 			track = _load_loop("bgm_pull_tab")
 		GameModeRegistry.MODE_SLOT_MACHINE:
 			track = _load_loop("bgm_slot_machine")
+		GameModeRegistry.MODE_TABLE_GAME:
+			track = _load_loop("bgm_table_game")
 	if track != null:
 		return track
 	if _fallback_bgm == null:
@@ -734,6 +746,20 @@ func _default_volume_db(kind: StringName) -> float:
 			return -5.0
 		&"bankrupt_sting":
 			return -6.0
+		&"card_slide", &"card_flip":
+			return -7.5
+		&"chip_stack":
+			return -6.5
+		&"shoe_shuffle":
+			return -6.0
+		&"bj_win":
+			return -5.5
+		&"bj_blackjack":
+			return -4.0
+		&"bj_bust":
+			return -6.0
+		&"sleeve_swap", &"uv_scan", &"mag_shoe_clamp":
+			return -6.0
 		_:
 			return -6.0
 
@@ -838,6 +864,26 @@ static func _sound_length_static(kind: StringName) -> float:
 			return 0.34
 		&"bankrupt_sting":
 			return 0.72
+		&"card_slide":
+			return 0.11
+		&"card_flip":
+			return 0.13
+		&"chip_stack":
+			return 0.15
+		&"shoe_shuffle":
+			return 0.42
+		&"bj_win":
+			return 0.36
+		&"bj_blackjack":
+			return 0.78
+		&"bj_bust":
+			return 0.34
+		&"sleeve_swap":
+			return 0.28
+		&"uv_scan":
+			return 0.30
+		&"mag_shoe_clamp":
+			return 0.24
 		_:
 			return 0.14
 
@@ -1351,6 +1397,106 @@ static func _synthesize_pcm_static(kind: StringName) -> PackedByteArray:
 					spark = exp(-68.0 * st) * (0.26 * hp_mid + 0.22 * sin(TAU * 2420.0 * st))
 				var hum: float = smoothstep(0.04, 0.14, t) * exp(-5.2 * maxf(0.0, t - 0.10)) * (0.20 * sin(TAU * 120.0 * t) + 0.10 * sin(TAU * 240.0 * t))
 				sample = breaker_in + thud_in + spark + hum
+
+			&"card_slide":
+				# 扑克牌贴着台呢顺滑滑出：短促柔和纸面摩擦与轻微前缘轻触
+				var slide_env: float = sin(PI * u) * exp(-3.0 * u)
+				sample = slide_env * (0.42 * hp_fast + 0.18 * bp + 0.08 * sin(TAU * (460.0 + 320.0 * u) * t))
+
+			&"card_flip":
+				# 翻牌轻弹：纸片弯弹瞬态 + 柔和落桌轻拍
+				var snap_f: float = exp(-140.0 * t) * (0.34 * hp_fast + 0.20 * sin(TAU * 1450.0 * t))
+				var flap_f: float = sin(PI * u) * 0.26 * bp
+				var land_f: float = 0.0
+				if t >= 0.065:
+					var lt: float = t - 0.065
+					land_f = exp(-85.0 * lt) * (0.28 * sin(TAU * 260.0 * lt) + 0.22 * hp_mid)
+				sample = snap_f + flap_f + land_f
+
+			&"chip_stack":
+				# 赌场陶瓷筹码清脆碰撞叠加声（双拍高频瓷响）
+				var hit1: float = exp(-72.0 * t) * (
+					0.36 * sin(TAU * 2680.0 * t)
+					+ 0.22 * sin(TAU * 4210.0 * t)
+					+ 0.18 * hp_fast
+				)
+				var hit2: float = 0.0
+				if t >= 0.042:
+					var ct: float = t - 0.042
+					hit2 = exp(-66.0 * ct) * (
+						0.32 * sin(TAU * 2940.0 * ct)
+						+ 0.18 * sin(TAU * 4680.0 * ct)
+						+ 0.16 * hp_fast
+					)
+				sample = hit1 + hit2
+
+			&"shoe_shuffle":
+				# 机械洗牌机 6 副牌连续唰唰交错落牌声
+				var step_t: float = fmod(t, 0.026)
+				var riffle_env: float = sin(PI * u)
+				var card_tick: float = exp(-130.0 * step_t) * (0.34 * hp_fast + 0.22 * bp)
+				var motor_bed: float = 0.10 * sin(TAU * 185.0 * t)
+				sample = riffle_env * (card_tick + motor_bed)
+
+			&"bj_win":
+				# 黑市赌桌赢局：清亮爵士大三和弦上扬铃音
+				var bj_notes: Array[float] = [659.25, 830.61, 987.77, 1318.51]
+				var bj_idx: int = mini(int(t / 0.072), bj_notes.size() - 1)
+				var bj_dt: float = maxf(0.0, t - float(bj_idx) * 0.072)
+				var bj_f: float = bj_notes[bj_idx]
+				sample = exp(-8.8 * bj_dt) * (
+					0.36 * sin(TAU * bj_f * t)
+					+ 0.16 * sin(TAU * bj_f * 2.0 * t)
+					+ 0.08 * sin(TAU * bj_f * 3.0 * t)
+				)
+
+			&"bj_blackjack":
+				# Natural Blackjack 天牌礼赞：金筹清脆落桌 + 辉煌五音上行和弦
+				var jk_notes: Array[float] = [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98]
+				var jk_idx: int = mini(int(t / 0.082), jk_notes.size() - 1)
+				var jk_dt: float = maxf(0.0, t - float(jk_idx) * 0.082)
+				var jk_f: float = jk_notes[jk_idx]
+				var fanfare_bj: float = exp(-5.8 * jk_dt) * (
+					0.36 * sin(TAU * jk_f * t)
+					+ 0.18 * sin(TAU * jk_f * 2.0 * t)
+					+ 0.09 * sin(TAU * jk_f * 3.0 * t)
+				)
+				var chip_glint: float = exp(-55.0 * t) * 0.24 * sin(TAU * 3135.96 * t)
+				sample = fanfare_bj + chip_glint
+
+			&"bj_bust":
+				# 爆牌/输局：克制沉稳的下行双音提示
+				var bust_f: float = 329.63 if t < 0.14 else 246.94
+				var bust_dt: float = t if t < 0.14 else (t - 0.14)
+				sample = exp(-10.5 * bust_dt) * (
+					0.38 * sin(TAU * bust_f * bust_dt)
+					+ 0.14 * sin(TAU * bust_f * 1.5 * bust_dt)
+				)
+
+			&"sleeve_swap":
+				# 袖口藏牌器：弹簧滑轨弹射咔哒 + 牌面疾掠 + 神秘高音点亮
+				var spring_s: float = exp(-160.0 * t) * (0.36 * hp_fast + 0.28 * sin(TAU * 1880.0 * t))
+				var swish_s: float = sin(PI * clampf(t / 0.16, 0.0, 1.0)) * 0.30 * bp if t < 0.16 else 0.0
+				var spark_s: float = 0.0
+				if t >= 0.09:
+					var st2: float = t - 0.09
+					spark_s = exp(-12.0 * st2) * (0.30 * sin(TAU * 1174.66 * st2) + 0.18 * sin(TAU * 1760.0 * st2))
+				sample = spring_s + swish_s + spark_s
+
+			&"uv_scan":
+				# UV 透视灯紫光开启：轻柔高频镇流器起辉与紫光扫掠
+				var uv_env: float = smoothstep(0.0, 0.03, t) * (1.0 - smoothstep(0.18, length, t))
+				var uv_sweep: float = lerpf(820.0, 1640.0, u)
+				sample = uv_env * (0.24 * sin(TAU * uv_sweep * t) + 0.12 * sin(TAU * uv_sweep * 2.0 * t) + 0.08 * hp_fast)
+
+			&"mag_shoe_clamp":
+				# 磁控发牌靴卡爪择优夹紧：电磁脉冲嗡鸣 + 金属微爪落位脆响
+				var coil_hum: float = exp(-14.0 * t) * (0.32 * sin(TAU * lerpf(280.0, 620.0, u) * t) + 0.14 * sin(TAU * 1240.0 * t))
+				var clamp_hit: float = 0.0
+				if t >= 0.07:
+					var mt: float = t - 0.07
+					clamp_hit = exp(-95.0 * mt) * (0.36 * hp_fast + 0.26 * sin(TAU * 2120.0 * mt))
+				sample = coil_hum + clamp_hit
 
 		prev_n2 = prev_n1
 		prev_n1 = n

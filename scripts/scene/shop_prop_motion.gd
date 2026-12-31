@@ -15,6 +15,7 @@ const SEAL_SHELF_INK_TILT: float = 0.16
 const BILL_NOTE_LEN: float = 72.0
 const TAPE_PATCH_LEN: float = 44.0
 const TAPE_REST_EXPOSE: float = 24.0
+const BJ_LAMP_RATIO: float = 0.8
 
 
 static func set_blade_glint(
@@ -59,7 +60,7 @@ static func apply_transient_fade(root: Node3D, fade: float) -> void:
 			&"Feedback":
 				if part.has_meta("pulse_mat"):
 					(part.get_meta("pulse_mat") as StandardMaterial3D).albedo_color.a *= f
-			&"FieldPulse":
+			&"FieldPulse", &"UvSpot":
 				var fp: MeshInstance3D = part as MeshInstance3D
 				if fp != null and fp.material_override is StandardMaterial3D:
 					(fp.material_override as StandardMaterial3D).albedo_color.a *= f
@@ -100,6 +101,8 @@ static func sample_shelf_idle(root: Node3D, cycle: float, clock: float, hover_bl
 			_magnet_shelf_pose(root, cycle, idle_wave, hb)
 		&"ReinforcedBowl":
 			_bowl_shelf_pose(root, cycle, idle_wave, hb)
+		&"BjUVLamp", &"BjCardCounter", &"BjSleeveSwap", &"BjGoldenChip", &"BjMagneticShoeLv1", &"BjMagneticShoeLv2":
+			_bj_pose(root, 0.0, cycle, true, hb)
 
 
 static func sample_motion(root: Node3D, phase: float, clock: float = 0.0, crit: bool = false, ready: bool = false) -> void:
@@ -125,6 +128,8 @@ static func sample_motion(root: Node3D, phase: float, clock: float = 0.0, crit: 
 			_magnet_pose(root, p, idle)
 		&"ReinforcedBowl":
 			_bowl_pose(root, p, idle)
+		&"BjUVLamp", &"BjCardCounter", &"BjSleeveSwap", &"BjGoldenChip", &"BjMagneticShoeLv1", &"BjMagneticShoeLv2":
+			_bj_pose(root, p, clock, shelf, 0.0)
 
 
 static func policy_pose(root: Node3D, count: int, claim: float, clock: float, live: bool = false, partial: float = 0.0) -> void:
@@ -231,6 +236,95 @@ static func _light(mat: StandardMaterial3D, tint: Color, energy: float) -> void:
 	mat.emission_energy_multiplier = energy
 
 
+#region 黑市 21 点
+static func _bj_pose(root: Node3D, p: float, clock: float, shelf: bool, hover: float) -> void:
+	var wave: float = 0.5 + 0.5 * sin(clock * 2.1)
+	match root.name:
+		&"BjUVLamp":
+			_bj_lamp_pose(root, p, wave, shelf, hover)
+		&"BjCardCounter":
+			update_bj_meter(root, p, clock, hover)
+		&"BjSleeveSwap":
+			var rig: Node3D = root.get_node_or_null(^"Cradle") as Node3D
+			if rig == null:
+				rig = root
+			var snap: float = _window(p, 0.0, 0.115, 0.28, 0.72)
+			var stroke: float = wave * (7.0 + hover * 5.0) if shelf else (38.0 if rig != root else 35.0) * snap
+			(rig.get_node(^"Slide") as Node3D).position.y = stroke
+			(rig.get_node(^"Springs") as Node3D).scale.y = 1.0 + stroke / (36.0 if rig != root else 48.0)
+			_burst(root, clampf(p / 0.36, 0.0, 1.0), Color("fff1b0"))
+		&"BjGoldenChip":
+			var flash: float = _window(p, 0.0, 0.15, 0.24, 0.86)
+			var coin: Node3D = root.get_node(^"Medallion") as Node3D
+			var rest_y: float = float(root.get_meta("medallion_rest_y", 101.0))
+			coin.rotation.y = clock * 0.46 if shelf else 0.0
+			coin.position.y = rest_y + 13.0 * flash
+			_mat(root, &"gilt").emission_energy_multiplier = 0.15 + wave * 0.24 + hover * 0.22 + flash * 3.6
+			var halo: MeshInstance3D = root.get_node(^"Halo") as MeshInstance3D
+			(halo.material_override as StandardMaterial3D).albedo_color.a = 0.34 + wave * 0.28 + flash * 0.38
+			_burst(root, clampf(p / 0.76, 0.0, 1.0), Color("ffbc32"))
+		&"BjMagneticShoeLv1", &"BjMagneticShoeLv2":
+			var m_rig: Node3D = root.get_node_or_null(^"SideRig") as Node3D
+			if m_rig == null:
+				m_rig = root
+			var rest_x: float = float(root.get_meta("jaw_rest_x", 52.0))
+			var travel: float = float(root.get_meta("jaw_travel", 10.0))
+			var grip: float = _window(p, 0.0, 0.09, 0.24, 0.51)
+			(m_rig.get_node(^"Jaw-1") as Node3D).position.x = -rest_x + travel * grip
+			(m_rig.get_node(^"Jaw1") as Node3D).position.x = rest_x - travel * grip
+			var field: StandardMaterial3D = _mat(root, &"field")
+			field.emission_energy_multiplier = 0.55 + wave * 0.8 + hover * 0.4 + grip * 3.1
+			_mat(root, &"winding").emission_energy_multiplier = 0.12 + wave * 0.17 + grip * 1.4
+			var flux: MeshInstance3D = m_rig.get_node(^"Flux") as MeshInstance3D
+			flux.scale = Vector3.ONE * (0.65 + wave * 0.31 + grip * 0.22)
+			(flux.material_override as StandardMaterial3D).albedo_color.a = 0.24 + wave * 0.33 + grip * 0.4
+			if int(root.get_meta("level")) >= 2:
+				var arc_node: Node3D = m_rig.get_node(^"Arc") as Node3D
+				if m_rig != root:
+					arc_node.rotation.x = clock * 2.6 + TAU * smoothstep(0, 0.5, p)
+				else:
+					arc_node.rotation.z = clock * 0.72 + TAU * smoothstep(0, 0.5, p)
+			_burst(root, clampf(p / 0.41, 0.0, 1.0), field.emission)
+
+
+static func _bj_lamp_pose(root: Node3D, p: float, wave: float, shelf: bool, hover: float) -> void:
+	var scan: float = _window(p, 0.0, 0.13, 0.77, 1.0)
+	_mat(root, &"quartz").emission_energy_multiplier = 0.26 + 0.43 * wave + hover * 0.28 + scan * 1.7
+	_mat(root, &"indicator").emission_energy_multiplier = 0.24 + 0.32 * wave + scan * 3.8
+	var strength: float = 0.28 + wave * 0.12 + hover * 0.18 if shelf else scan
+	var source: Vector3 = root.get_meta("source") as Vector3
+	var spot: MeshInstance3D = root.get_node(^"UvSpot") as MeshInstance3D
+	var beam: MeshInstance3D = root.get_node(^"UvScanBeam") as MeshInstance3D
+	# 桌面挂点至庄家牌区沿 +Z 相距 105 mm，扫过左右两张牌，终点略高于牌面。
+	var target: Vector3 = Vector3(32, 2, 26)
+	if not shelf:
+		target = Vector3(lerpf(64, -64, smoothstep(0.12, 0.76, p)), 2, 105) / BJ_LAMP_RATIO
+	spot.position = target
+	beam.transform = Transform3D(Basis(Vector3.RIGHT * 42, source - target, Vector3.BACK * 44), target)
+	beam.visible = strength > 0.001
+	spot.visible = beam.visible
+	_mat(root, &"uv_scan_mat").albedo_color.a = strength * 0.42
+	(spot.material_override as StandardMaterial3D).albedo_color.a = strength
+
+
+static func update_bj_meter(root: Node3D, p: float = 0.0, clock: float = 0.0, hover: float = 0.0) -> void:
+	var count: int = int(root.get_meta("true_count"))
+	var bars: Array[MeshInstance3D] = root.get_meta("bars")
+	var peak: float = _window(p, 0.0, 0.1, 0.22, 0.65)
+	_mat(root, &"signal_mat").emission_energy_multiplier = 0.68 + 0.32 * hover + peak * 1.7
+	for i: int in range(-6, 7):
+		var bar: MeshInstance3D = bars[i + 6]
+		var active: bool = i >= mini(0, count) and i <= maxi(0, count)
+		var pulse: float = 0.5 + 0.5 * sin(clock * 4.6 + i * 1.17)
+		var height: float = 2.0 + pulse * 1.7
+		if active:
+			height = 10.0 + absi(i) + pulse * (4.0 + hover * 1.5) + peak * 2.5
+		bar.scale.y = height
+		bar.position.y = height * 0.5 - 1.0
+
+#endregion
+
+
 #region Continuous Shelf Showcase Motion (Slot-Machine Style)
 
 static func _card_shelf_pose(root: Node3D, cycle: float, idle: float, hb: float) -> void:
@@ -277,6 +371,7 @@ static func _stamp_shelf_pose(root: Node3D, cycle: float, idle: float, hb: float
 	press.position = Vector3(63.5, lift_h + bounce, 0.0)
 	press.rotation = Vector3(0.0, -0.16, -0.05 * hb * maxf(0.0, rise - drop))
 	press.scale = Vector3(1.0 + 0.035 * smash, 1.0 - 0.095 * smash, 1.0 + 0.035 * smash)
+	(press.get_node(^"ReturnSpring") as Node3D).scale.y = 1.0 - 0.3 * smash
 	var glow_beat: float = smash * 1.45 + maxf(0.0, rise - drop) * 0.45
 	_mat(root, &"pad_glow_mat").emission_energy_multiplier = lerpf(0.38, 1.15, hb) + 0.14 * idle + glow_beat * 0.55
 	_mat(root, &"stamp_glow_mat").emission_energy_multiplier = lerpf(0.46, 1.55, hb) + 0.18 * idle + glow_beat * 1.15
@@ -406,6 +501,7 @@ static func _magnet_shelf_pose(root: Node3D, cycle: float, idle: float, hb: floa
 	var chip: Node3D = magnet.get_node(^"GoldChip0") as Node3D
 	var wave: float = 0.5 - 0.5 * cos(cycle * 1.85)
 	var reach: float = wave * lerpf(0.16, 0.62, hb)
+	(magnet.get_node(^"FieldMeter/Needle") as Node3D).rotation.z = 0.95 - wave * lerpf(0.7, 2.08, hb)
 	var tilt: float = 1.18 - 0.24 * reach + 0.08 * sin(cycle * 1.85) * hb
 	chip.position = Vector3(38.0 + 36.0 * reach, cap_height(tilt) + 14.0 * reach, 48.0 * reach)
 	chip.rotation = Vector3(tilt, 0.0, 0.0)
@@ -511,6 +607,7 @@ static func _stamp_pose(root: Node3D, p: float, idle: float, shelf: bool) -> voi
 		press.position = Vector3(63.5, 0.0, 0.0)
 		press.rotation = Vector3(0.0, -0.16, 0.0)
 		press.scale = Vector3.ONE
+		(press.get_node(^"ReturnSpring") as Node3D).scale.y = 1.0
 		_mat(root, &"pad_glow_mat").emission_energy_multiplier = 0.38 + 0.14 * idle
 		_mat(root, &"stamp_glow_mat").emission_energy_multiplier = 0.42 + idle * 0.18
 		_hide_feedback(root)
@@ -532,6 +629,7 @@ static func _stamp_pose(root: Node3D, p: float, idle: float, shelf: bool) -> voi
 			-0.10 * _window(p, 0.04, 0.20, 0.25, 0.35) + 0.03 * bounce1
 		)
 		press.scale = Vector3(1.0 + 0.06 * smash, 1.0 - 0.14 * smash, 1.0 + 0.06 * smash)
+		(press.get_node(^"ReturnSpring") as Node3D).scale.y = 1.0 - 0.42 * smash + 0.08 * bounce1
 		_mat(root, &"pad_glow_mat").emission_energy_multiplier = 0.38 + 0.14 * idle + heat * 1.4
 		_mat(root, &"stamp_glow_mat").emission_energy_multiplier = 0.42 + idle * 0.18 + heat * 3.0 + smash * 1.5
 		_burst(root, smoothstep(0.36, 0.94, p), Color("ff5726"))
@@ -572,6 +670,7 @@ static func _magnet_pose(root: Node3D, p: float, idle: float) -> void:
 	# Keep phantom rejected chip permanently hidden.
 	grey.visible = false
 	var charge: float = _window(p, 0.02, 0.3, 0.63, 0.89)
+	(magnet.get_node(^"FieldMeter/Needle") as Node3D).rotation.z = 0.94 - 2.12 * charge + 0.09 * idle
 	var lift: float = smoothstep(0.02, 0.16, p)
 	var pull: float = smoothstep(0.16, 0.475, p)
 	var snap: float = smoothstep(0.475, MAGNET_CONTACT, p)

@@ -1092,6 +1092,29 @@ static func _build_tito_slip_image(size: Vector2i) -> Image:
 	return img
 
 
+## 押注圈贴面柔和暖金光晕（中心柔亮、边缘平滑衰减至零，平贴 21 点绒布不悬浮）。
+func bet_spot_glow(size: Vector2i = Vector2i(128, 128)) -> ImageTexture:
+	var key: Array = [&"bet_spot_glow", size]
+	if _overlays.has(key):
+		return _overlays[key] as ImageTexture
+	var img: Image = Image.create(size.x, size.y, false, Image.FORMAT_RGBA8)
+	var inv_x: float = 1.0 / float(maxi(1, size.x - 1))
+	var inv_y: float = 1.0 / float(maxi(1, size.y - 1))
+	for y: int in range(size.y):
+		var dy: float = (float(y) * inv_y - 0.5) * 2.0
+		for x: int in range(size.x):
+			var dx: float = (float(x) * inv_x - 0.5) * 2.0
+			var dist: float = sqrt(dx * dx + dy * dy)
+			var soft_pool: float = pow(clampf(1.0 - dist * 1.05, 0.0, 1.0), 1.75) * 0.48
+			var rim_kiss: float = exp(-pow((dist - 0.72) * 7.5, 2.0)) * 0.62
+			var edge_cut: float = 1.0 - smoothstep(0.84, 1.0, dist)
+			var alpha: float = clampf((soft_pool + rim_kiss) * edge_cut, 0.0, 0.88)
+			img.set_pixel(x, y, Color(1.0, 0.88, 0.52, alpha))
+	var tex: ImageTexture = _texture(img)
+	_overlays[key] = tex
+	return tex
+
+
 func _texture(image: Image) -> ImageTexture:
 	image.generate_mipmaps()
 	return ImageTexture.create_from_image(image)
@@ -1110,6 +1133,10 @@ static func _generate_images(kind: StringName) -> Array[Image]:
 	var size: Vector2i = Vector2i(192, 192)
 	if kind == &"felt":
 		size = Vector2i(780, 510)
+	elif kind == &"baize":
+		size = Vector2i(768, 512)
+	elif kind == &"marble_glaze":
+		size = Vector2i(256, 256)
 	elif kind == &"walnut" or kind == &"floor":
 		size = Vector2i(512, 320)
 	var color: Image = Image.create(size.x, size.y, false, Image.FORMAT_RGB8)
@@ -1181,6 +1208,50 @@ static func _generate_images(kind: StringName) -> Array[Image]:
 					shine = 0.92 - groove * 0.16 + grit * 0.05
 				&"marquee":
 					value = 0.98 - 0.45 * absf(y / 96.0 - 1.0) + sin((x + y) * 0.53) * 0.042
+				&"baize":
+					# 经典赌场哑光羊毛绒布（无边框无格纹）：多尺度细纤维绒毛微凹凸 + 极高粗糙度
+					var nap_a: float = noise.get_noise_2d(x * 1.85, y * 1.85)
+					var nap_b: float = noise.get_noise_2d(x * 4.4, y * 4.4)
+					var weave: float = 0.06 * sin(float(x + y) * 1.57) * sin(float(x - y) * 1.57)
+					h = clampf(0.5 + nap_a * 0.24 + nap_b * 0.16 + grit * 0.28 + weave, 0.04, 0.96)
+					value = clampf(0.95 + nap_a * 0.05 + grit * 0.06, 0.82, 1.0)
+					shine = clampf(0.96 + nap_b * 0.03 + grit * 0.03, 0.90, 1.0)
+				&"velvet_pad":
+					# 碗内哑光丝绒衬垫：各向同性细腻绒毛 + 径向凹陷环境光遮蔽（AO），彻底消除“平涂纯色圆片”感
+					var u_v: float = (float(x) / float(maxi(1, size.x - 1)) - 0.5) * 2.0
+					var v_v: float = (float(y) / float(maxi(1, size.y - 1)) - 0.5) * 2.0
+					var r_v: float = sqrt(u_v * u_v + v_v * v_v)
+					var fuzz: float = noise.get_noise_2d(x * 2.4, y * 2.4)
+					var nap: float = noise.get_noise_2d(x * 0.45, y * 0.45)
+					var ao: float = 1.0 - smoothstep(0.45, 0.98, r_v) * 0.52
+					var stitch_r: float = exp(-pow((r_v - 0.87) * 34.0, 2.0)) * 0.14
+					h = clampf(0.5 + fuzz * 0.28 + grit * 0.22 - stitch_r * 1.4, 0.06, 0.94)
+					value = clampf((0.98 + nap * 0.08 + fuzz * 0.06 + grit * 0.05) * ao - stitch_r * 0.35, 0.32, 1.0)
+					shine = clampf(0.95 + grit * 0.04, 0.89, 1.0)
+				&"coin_relief":
+					# 碗内立体金币微雕压纹：外圈滚珠压边 + 内凹环槽 + 中心四角星芒浮雕，金属高光层次鲜明
+					var u_c: float = (float(x) / float(maxi(1, size.x - 1)) - 0.5) * 2.0
+					var v_c: float = (float(y) / float(maxi(1, size.y - 1)) - 0.5) * 2.0
+					var r_c: float = sqrt(u_c * u_c + v_c * v_c)
+					var ang: float = atan2(v_c, u_c)
+					var rim_ridge: float = exp(-pow((r_c - 0.86) * 18.0, 2.0))
+					var bead: float = exp(-pow((r_c - 0.76) * 26.0, 2.0)) * (0.5 + 0.5 * cos(ang * 24.0))
+					var inner_ring: float = exp(-pow((r_c - 0.56) * 28.0, 2.0))
+					var star_d: float = pow(absf(u_c), 0.72) + pow(absf(v_c), 0.72)
+					var star: float = (1.0 - smoothstep(0.32, 0.44, star_d)) * 0.85
+					var relief: float = clampf(rim_ridge * 0.55 + bead * 0.35 + inner_ring * 0.38 + star * 0.48, 0.0, 1.0)
+					h = clampf(0.32 + relief * 0.58 + grit * 0.04, 0.08, 0.96)
+					value = clampf(0.84 + relief * 0.16 + grit * 0.03, 0.74, 1.0)
+					shine = clampf(0.34 - relief * 0.14 + grit * 0.04, 0.14, 0.46)
+				&"marble_glaze":
+					# 老虎机执照保底碗用温润大理石釉面：低频柔和云纹 + 细腻陶瓷釉泽，无拉伸刷痕
+					var warp_x: float = noise.get_noise_2d(x * 0.35 + 17.0, y * 0.35 + 5.0) * 18.0
+					var warp_y: float = noise.get_noise_2d(x * 0.35 + 41.0, y * 0.35 + 29.0) * 18.0
+					var cloud: float = noise.get_noise_2d((x + warp_x) * 0.22, (y + warp_y) * 0.22)
+					var vein: float = pow(1.0 - clampf(absf(sin((x * 0.035 + y * 0.025) + cloud * 3.8)), 0.0, 1.0), 5.0)
+					h = clampf(0.5 + cloud * 0.07 - vein * 0.08 + grit * 0.03, 0.25, 0.75)
+					value = clampf(0.94 + cloud * 0.05 - vein * 0.22, 0.62, 1.0)
+					shine = clampf(0.30 + vein * 0.14 + grit * 0.03, 0.22, 0.52)
 				&"felt":
 					var thread: float = 1.0 if (x + y * 2) % 4 < 2 else -1.0
 					h += thread * 0.14

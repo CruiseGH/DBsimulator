@@ -290,6 +290,10 @@ class _ReelStripCanvas extends Control:
 					icon_side,
 					icon_side
 				)
+				# 烘焙进原图集的压印投影和金边，与图标共用透明轮廓。
+				draw_texture_rect(icon_tex, Rect2(dst.position + Vector2(2, 8), dst.size), false, Color(0.01, 0.01, 0.03, 0.88))
+				draw_texture_rect(icon_tex, dst.grow(3.0), false, Color(1.4, 1.16, 0.64, 0.86))
+				draw_texture_rect(icon_tex, Rect2(dst.position - Vector2(1, 3), dst.size), false, Color(1.8, 1.65, 1.35, 0.67))
 				draw_texture_rect(icon_tex, dst, false)
 				if sym == Cfg.SYM_WILD_2X and wild == 3:
 					# 保留原盾徽与下方 WILD 飘带，只重印倍率。
@@ -299,6 +303,22 @@ class _ReelStripCanvas extends Control:
 						roundi(icon_side * 0.36), Color("#ffe187"), Color("#511025"), 3)
 			else:
 				_draw_symbol_fallback(sym, rect)
+
+			# 珠光丝印与边缘步进孔随实体滚筒移动，不增设覆盖中奖高亮的透明层。
+			for s: int in [-1, 1]:
+				var edge_x: float = center.x + s * (w * 0.5 - 33)
+				for k: int in range(6):
+					var y: float = y0 + (k + 0.5) * cell_h / 6.0
+					draw_rect(Rect2(edge_x - 6, y - 9, 12, 19), Color("#544633"))
+					draw_rect(Rect2(edge_x - 5, y - 8, 10, 15), Color("#030511"))
+				for k: int in range(-1, 2):
+					var stem: Vector2 = center + Vector2(s * (w * 0.5 - 50), 13 * k)
+					draw_line(stem, stem - Vector2(s * (34 - 11 * absi(k)), 0), Color(accent, 0.48), 3.5)
+			var sheen: PackedVector2Array = PackedVector2Array([
+				Vector2(16, y0 + cell_h * 0.16), Vector2(w - 16, y0 + cell_h * 0.05),
+				Vector2(w - 16, y0 + cell_h * 0.17), Vector2(16, y0 + cell_h * 0.32)])
+			draw_colored_polygon(sheen, Color(0.84, 0.90, 1.0, 0.045))
+
 
 	func _symbol_backlight_color(sym: String, fallback: Color) -> Color:
 		match sym:
@@ -348,29 +368,22 @@ class _SlotMarqueeCanvas extends Control:
 		var sx_unit: float = w / 2048.0
 		var sy_unit: float = h / 348.0
 
-		# 深酒红到黑紫渐变底 + 32 道 Art-Deco 太阳射线
+		# 暗酒红底纹，留出两侧星徽和主标题的空间。
 		draw_rect(Rect2(0.0, 0.0, w, h), Color("#24081d"), true)
-		var rays: int = 32
+		var rays: int = 16
 		var radius: float = w * 0.65
 		for i: int in range(rays):
 			var a0: float = TAU * float(i) / float(rays)
 			var a1: float = TAU * (float(i) + 0.5) / float(rays)
-			var ray_col: Color = Color(0.95, 0.22, 0.42, 0.22) if i % 2 == 0 else Color(0.95, 0.64, 0.14, 0.17)
+			var ray_col: Color = Color(0.95, 0.22, 0.42, 0.14)
 			draw_colored_polygon(PackedVector2Array([
 				c,
 				c + Vector2(cos(a0), sin(a0)) * radius,
 				c + Vector2(cos(a1), sin(a1)) * radius,
 			]), ray_col)
 
-		# 细腻菱形格子暗纹
-		var step: float = 58.0 * sx_unit
-		for x: int in range(-int(h), int(w + h), int(step)):
-			draw_line(Vector2(float(x), 0.0), Vector2(float(x) + h, h), Color(0.96, 0.82, 0.52, 0.05), 2.0)
-			draw_line(Vector2(float(x) + h, 0.0), Vector2(float(x), h), Color(0.96, 0.82, 0.52, 0.05), 2.0)
-
-		# 双层 Art-Deco 鎏金 + 绯红外框
+		# 单层金边
 		draw_rect(Rect2(16.0 * sx_unit, 16.0 * sy_unit, w - 32.0 * sx_unit, h - 32.0 * sy_unit), Color("#efc446"), false, 6.5)
-		draw_rect(Rect2(30.0 * sx_unit, 30.0 * sy_unit, w - 60.0 * sx_unit, h - 60.0 * sy_unit), Color("#eb4472"), false, 4.0)
 
 		# 左右霓虹五角星徽
 		for sx: float in [148.0 * sx_unit, w - 148.0 * sx_unit]:

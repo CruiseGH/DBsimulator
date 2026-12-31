@@ -6,6 +6,7 @@ class_name VaultShop
 
 const Props = preload("res://scripts/scene/shop_prop_builder.gd")
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
+const Detail = preload("res://scripts/scene/machined_detail.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
 
@@ -37,6 +38,8 @@ var _font: SystemFont
 var _left_door_pivot: Node3D
 var _right_door_pivot: Node3D
 var _door_tween: Tween
+var _cam_dial: Node3D
+var _bolt_carriers: Array[Node3D] = []
 var _cabinet_brightness: float = 0.0
 
 var _steel_mat: StandardMaterial3D
@@ -93,6 +96,7 @@ func get_lower_scope_text() -> String:
 func _ready() -> void:
 	_init_resources()
 	_build_interior_cabinet()
+	_build_vault_trim()
 	_build_item_pedestals()
 	_build_door_interaction()
 	_display_store = Node3D.new()
@@ -149,7 +153,7 @@ func _process(delta: float) -> void:
 		var anim_phase: float = float(slot.get("anim_phase", phase)) + delta * lerpf(1.0, 2.6, hb)
 		slot["anim_phase"] = anim_phase
 
-		# Unified slot-machine showcase carrier for all 15 props: gentle ambient float + smooth hover lift & Y-sway.
+		# Shared showcase carrier: gentle ambient float + smooth hover lift & Y-sway.
 		var bob: float = sin(anim_phase * 1.65 + phase) * lerpf(0.0014, 0.0045, hb)
 		var lift: float = 0.012 * hb
 		model_root.position.y = lerpf(model_root.position.y, base_y + lift + bob, minf(1.0, delta * 12.0))
@@ -223,6 +227,10 @@ func close_vault(return_to_origin: bool = true) -> void:
 
 func _set_cabinet_brightness(level: float) -> void:
 	_cabinet_brightness = level
+	if _cam_dial != null:
+		_cam_dial.rotation.z = -PI * 0.5 * smoothstep(0.0, 0.4, level)
+		for carrier: Node3D in _bolt_carriers:
+			carrier.position.x = -carrier.basis.x.x * 0.026 * smoothstep(0.0, 0.24, level)
 	for lamp: OmniLight3D in [_upper_light, _lower_light]:
 		lamp.visible = _is_open or level > 0.0
 		lamp.light_energy = 0.35 * level
@@ -316,11 +324,12 @@ func _on_money_changed(_new_amount: int, _delta: int) -> void:
 
 
 func _on_upgrade_state_changed(item_id: String, _value: int) -> void:
-	if item_id == Catalog.ID_LUCKY_MAGNET:
+	var item: Catalog.ShopItemData = Catalog.get_item(item_id)
+	if item != null and _has_level_preview(item):
 		for slot: Dictionary in _slots:
 			if slot["item_id"] == item_id:
 				var holder: Node3D = slot["model_root"] as Node3D
-				var next: Node3D = _prepare_display(Catalog.get_item(item_id))
+				var next: Node3D = _prepare_display(item)
 				if next.get_parent() != holder:
 					if holder.get_child_count() > 0:
 						holder.get_child(0).reparent(_display_store, false)
@@ -508,7 +517,8 @@ func _play_slot_nudge(slot_index: int, success: bool) -> void:
 
 ## 供主场景在空闲帧渐进预热 1 件未构建的黑市 3D 展品（优先老虎机专精道具）；全部就绪后返回 true。
 func prewarm_next_display() -> bool:
-	if _display_store == null or DisplayServer.get_name() == "headless":
+	# main.gd 在无头模式不启动后台预热，显式调用仍可逐件构建并检查缓存。
+	if _display_store == null:
 		return true
 	var items: Array[Catalog.ShopItemData] = Catalog.get_all_items()
 	for item: Catalog.ShopItemData in items:
@@ -524,11 +534,18 @@ func prewarm_next_display() -> bool:
 	return true
 
 
+func _has_level_preview(item: Catalog.ShopItemData) -> bool:
+	return item.item_id == Catalog.ID_LUCKY_MAGNET or item.mesh_type == "bj_magnetic_shoe"
+
+
 func _prepare_display(item: Catalog.ShopItemData) -> Node3D:
-	if item.item_id == Catalog.ID_LUCKY_MAGNET and GameState.get_upgrade_level(item.item_id) >= 1:
+	if _has_level_preview(item) and GameState.get_upgrade_level(item.item_id) >= 1:
 		var key: String = item.item_id + "_lv2"
 		if not _display_models.has(key):
-			_display_models[key] = _props.build_magnet(_display_store, true, 2)
+			if item.mesh_type == "bj_magnetic_shoe":
+				_display_models[key] = _props.build_bj_magnetic_shoe(_display_store, true, 2)
+			else:
+				_display_models[key] = _props.build_magnet(_display_store, true, 2)
 		return _display_models[key] as Node3D
 	if not _display_models.has(item.item_id):
 		_props.build_display(_display_store, item.mesh_type)
@@ -679,6 +696,120 @@ func _refresh_slot(slot_index: int) -> void:
 
 #region Procedural Interior & 3D Item Builders
 
+func _build_vault_trim() -> void:
+	var d: Detail = Detail.new()
+	var bronze: StandardMaterial3D = Detail.bronze()
+	var lining: StandardMaterial3D = _make_mat("11312d", 0.78, 0.06)
+	_surfaces.apply(lining, &"slot_leather", 0.32)
+	# 每个展位一块嵌皮背板，侧壁是连接顶板和搁板的带孔支架。
+	for row: int in range(2):
+		var y: float = -279 if row == 0 else -614
+		for col: int in range(-1, 2):
+			var center: Vector3 = Vector3(col * 358, y, -346)
+			d.block(center, Vector3(337, 278, 13), lining, 6)
+			d.rim(center + Vector3.BACK * 7, Vector2(338, 279), 7, 7, 27, bronze)
+			d.rim(center + Vector3.BACK * 7, Vector2(312, 253), 2.5, 3, 19, _steel_mat)
+			# 每个背板两侧的阶梯嵌条和皮面绗缝。
+			for s: int in [-1, 1]:
+				for j: int in range(3):
+					d.block(center + Vector3(s * (132 - 9 * j), 0, 8), Vector3(3, 184 - 34 * j, 4), bronze, 1)
+				for j: int in range(5):
+					var x: float = -92 + 46 * j
+					d.block(center + Vector3(x, 0, 6.5), Vector3(1.8, 214, 1.2), _dark_steel_mat, 0, Basis(Vector3.BACK, 0.36 * s))
+			for j: int in range(-2, 3):
+				d.disc(center + Vector3(j * 46, 0, 7), 3.5, 3, bronze)
+			for s: int in [-1, 1]:
+				for h: int in [-1, 1]:
+					d.screw(center + Vector3(s * 144, h * 114, 8), 4.5, _brass_mat, _ink_mat)
+		for side: int in [-1, 1]:
+			for z: int in [-125, 172, 306]:
+				d.block(Vector3(side * 542, y, z), Vector3(15, 298, 29), _steel_mat, 4)
+				for i: int in range(-4, 5):
+					d.block(Vector3(side * 534, y + i * 30, z), Vector3(3, 16, 9), _ink_mat, 1)
+				for end: int in [-1, 1]:
+					d.block(Vector3(side * 538, y + end * 137, z), Vector3(27, 24, 34), bronze, 4)
+			var sign_y: float = -146 if row == 0 else -486
+			d.block(Vector3(side * 357, sign_y + 11, 257), Vector3(250, 10, 16), bronze, 3)
+			d.block(Vector3(side * 235, sign_y, 268), Vector3(17, 36, 15), bronze, 3)
+			d.screw(Vector3(side * 235, sign_y, 276), 5, _brass_mat, _ink_mat)
+			for j: int in range(3):
+				d.block(Vector3(side * (272 - j * 6), sign_y - 5 - j * 4, 268), Vector3(57 - j * 12, 2, 5), _brass_mat)
+			# 导光灯嵌在上方托架内，不给展品额外增加实时光源。
+			var led: Material = _led_strip_amber if row == 0 else _led_strip_mint
+			d.block(Vector3(side * 382, sign_y + 6, 261), Vector3(194, 6, 8), led, 2)
+			for j: int in range(6):
+				d.block(Vector3(side * (287 + 38 * j), sign_y + 6, 265), Vector3(7, 13, 12), bronze, 2)
+	for side: int in [-1, 1]:
+		var col_x: float = side * 511
+		d.disc(Vector3(col_x, -445, 246), 12, 622, _dark_steel_mat, Basis.IDENTITY)
+		for y: int in [-751, -452, -427, -149]:
+			d.disc(Vector3(col_x, y, 246), 20, 19, bronze, Basis.IDENTITY)
+			d.disc(Vector3(col_x, y, 246), 21, 5, _brass_mat, Basis.IDENTITY)
+		for row: int in range(2):
+			for j: int in range(-1, 2):
+				d.block(Vector3(col_x + j * 7, -286 - row * 315, 257), Vector3(3, 237, 5), _brass_mat, 1)
+	d.finish(_interior_root, "ShelfFittings")
+	if _left_door_pivot == null or _right_door_pivot == null:
+		return
+	_build_door_hardware(_left_door_pivot, 1)
+	_build_door_hardware(_right_door_pivot, -1)
+	_cam_dial = Node3D.new()
+	_cam_dial.name = "CamDial"
+	_cam_dial.position = Vector3(0.356, 0.198, 0.014)
+	_left_door_pivot.add_child(_cam_dial)
+	d.ring(Vector3(0, 0, 9), 58, 42, 12, bronze)
+	d.ring(Vector3(0, 0, 16), 54, 43, 5, _ink_mat)
+	for j: int in range(40):
+		var rot: Basis = Basis(Vector3.BACK, TAU * j / 40)
+		d.block(rot.y * 49 + Vector3.BACK * 19, Vector3(2.5, 9 if j % 5 == 0 else 5, 2), _brass_mat, 0.4, rot)
+	d.block(Vector3(0, 49, 21), Vector3(8, 11, 4), _brass_mat, 1)
+	d.ring(Vector3(0, 0, 14), 30, 18, 9, _brass_mat)
+	for j: int in range(12):
+		var axis: Basis = Basis(Vector3.BACK, j * TAU / 12)
+		d.block(axis.y * 30 + Vector3.BACK * 16, Vector3(6, 9, 9), bronze, 1, axis)
+	d.finish(_cam_dial, "GraduatedRing")
+
+
+func _build_door_hardware(pivot: Node3D, facing: int) -> void:
+	var d: Detail = Detail.new()
+	var bronze: StandardMaterial3D = Detail.bronze()
+	var cx: int = facing * 298
+	for sx: int in [-1, 1]:
+		for sy: int in [-1, 1]:
+			var corner: Vector3 = Vector3(cx + sx * 266, sy * 325, 13)
+			d.block(corner - Vector3.RIGHT * sx * 36, Vector3(98, 22, 8), bronze, 3)
+			d.block(corner - Vector3.UP * sy * 36, Vector3(22, 98, 8), bronze, 3)
+			d.screw(corner + Vector3.BACK * 4, 7, _steel_mat, _ink_mat)
+	d.rim(Vector3(cx, -99, 13), Vector2(446, 361), 9, 8, 38, _dark_steel_mat)
+	d.rim(Vector3(cx, -99, 16), Vector2(422, 337), 4, 5, 29, bronze)
+	# 沉头盖板、检修百叶和拉手防滑包箍。
+	for j: int in range(7):
+		d.block(Vector3(cx, -190 + j * 29, 15), Vector3(324, 16, 6), _ink_mat, 2)
+		d.block(Vector3(cx, -185 + j * 29, 19), Vector3(325, 9, 12), _steel_mat, 2, Basis(Vector3.RIGHT, -0.44))
+	for j: int in range(-5, 6):
+		d.disc(Vector3(facing * 508, 188 + 9 * j, 50), 13, 5, _dark_steel_mat, Basis.IDENTITY)
+	d.rim(Vector3(cx, 0, -32), Vector2(494, 626), 12, 9, 30, bronze)
+	d.disc(Vector3(cx, 0, -38), 79, 15, _dark_steel_mat)
+	d.ring(Vector3(cx, 0, -49), 72, 59, 12, bronze, Detail.FRONT)
+	for y: int in [-210, 0, 210]:
+		d.block(Vector3(facing * 536, y, -43), Vector3(64, 49, 31), _steel_mat, 5)
+		d.ring(Vector3(facing * 565, y, -43), 19, 13, 15, bronze, Detail.ACROSS)
+	if facing < 0:
+		d.rim(Vector3(-356, 186, 25), Vector2(156, 184), 8, 8, 13, bronze)
+		d.ring(Vector3(-356, 138, 31), 19, 12, 7, bronze)
+	d.finish(pivot, "ArmourFittings")
+	var carrier: Node3D = Node3D.new()
+	carrier.name = "LockingBolts"
+	carrier.scale.x = facing
+	pivot.add_child(carrier)
+	_bolt_carriers.append(carrier)
+	d.block(Vector3(463, 0, -43), Vector3(26, 465, 18), bronze, 4)
+	for y: int in [-210, 0, 210]:
+		d.disc(Vector3(527, y, -43), 12, 132, _steel_mat, Detail.ACROSS)
+		d.screw(Vector3(463, y, -54), 9, _brass_mat, _ink_mat, Basis(Vector3.UP, PI))
+	d.finish(carrier, "ThreePointLatch")
+
+
 func _build_interior_cabinet() -> void:
 	_interior_root = Node3D.new()
 	_interior_root.name = "VaultInterior"
@@ -793,6 +924,7 @@ func _update_scope_signs() -> void:
 
 func _build_item_pedestals() -> void:
 	_slots.clear()
+	var fittings: Detail = Detail.new()
 	for slot_idx: int in range(Catalog.SHOP_SLOT_COUNT):
 		var shelf_row: int = slot_idx / 3
 		var shelf_col: int = slot_idx % 3
@@ -811,6 +943,19 @@ func _build_item_pedestals() -> void:
 		_box(root, Vector3(0, 0.027, ITEM_Z), Vector3(0.276, 0.012, 0.199), _brass_mat, 0.004)
 		_box(root, Vector3(0, 0.038, ITEM_Z), Vector3(0.272, 0.014, 0.195), _velvet_mat, 0.005)
 
+		var pad: Vector3 = Vector3(slot_x, shelf_y, ITEM_Z) * 1000
+		fittings.rim(pad + Vector3.UP * 45, Vector2(268, 191), 2.5, 1.4, 12, Detail.bronze(), Detail.TOP)
+		fittings.rim(pad + Vector3.UP * 41, Vector2(280, 201), 6, 8, 17, _velvet_mat, Detail.TOP)
+		for end: int in [-1, 1]:
+			for j: int in range(-9, 10):
+				fittings.block(pad + Vector3(j * 12, 45.2, end * 88), Vector3(7, 0.7, 1.6), _brass_mat)
+		for side: int in [-1, 1]:
+			for end: int in [-1, 1]:
+				var corner: Vector3 = pad + Vector3(side * 129, 36, end * 91)
+				fittings.block(corner, Vector3(22, 21, 19), Detail.bronze(), 4)
+				fittings.screw(corner + Vector3.UP * 10, 4.5, _brass_mat, _ink_mat, Detail.TOP)
+			for i: int in range(5):
+				fittings.block(pad + Vector3(side * (78 + i * 8), 35, 98), Vector3(4, 13, 4), _brass_mat, 1)
 		# 程序化 3D 商品模型挂点（动态生成与销毁）
 		var model_root: Node3D = Node3D.new()
 		model_root.name = "ItemModel"
@@ -874,6 +1019,7 @@ func _build_item_pedestals() -> void:
 			"bounce_tween": null,
 			"enter_tween": null,
 		})
+	fittings.finish(_interior_root, "PlinthHardware")
 
 
 func _build_door_interaction() -> void:
@@ -918,7 +1064,7 @@ func _init_resources() -> void:
 	_surfaces.apply(_steel_mat, &"brushed", 0.11)
 	_surfaces.apply(_dark_steel_mat, &"powder", 0.12)
 	_surfaces.apply(_brass_mat, &"brushed", 0.09)
-	_surfaces.apply(_velvet_mat, &"polymer", 0.18)
+	_surfaces.apply(_velvet_mat, &"velvet_pad", 0.26)
 
 	_led_strip_amber = _make_lit_mat(COLOR_AMBER, 0.0)
 	_led_strip_mint = _make_lit_mat(COLOR_MINT, 0.0)
@@ -1096,6 +1242,8 @@ func _preview_device(model: Node3D, hover: bool, hb: float, delta: float) -> voi
 			if ring != null and ring.material_override is StandardMaterial3D:
 				(ring.material_override as StandardMaterial3D).emission_energy_multiplier = (1.45 if hover else 0.72) + drive * 0.55
 		&"SlotMagneticBrake":
+			var spindle: Node3D = prop.get_node("BrakeSpindle") as Node3D
+			spindle.rotation.z += delta * (1.0 - drive) * (5.6 if hover else 2.2)
 			for child: Node in prop.get_children():
 				var c3: Node3D = child as Node3D
 				if c3 == null:
@@ -1112,6 +1260,8 @@ func _preview_device(model: Node3D, hover: bool, hb: float, delta: float) -> voi
 					if tip.material_override is StandardMaterial3D:
 						(tip.material_override as StandardMaterial3D).emission_energy_multiplier = (2.1 if hover else 0.95) + drive * 0.85
 		&"SlotHeatSensor":
+			var needle: Node3D = prop.get_node("ThermalNeedle") as Node3D
+			needle.rotation.z = 1.65 - drive * (3.35 if hover else 1.45)
 			for i: int in range(10):
 				var band: MeshInstance3D = prop.get_node_or_null("Band%d" % i) as MeshInstance3D
 				if band == null:
@@ -1127,6 +1277,8 @@ func _preview_device(model: Node3D, hover: bool, hb: float, delta: float) -> voi
 				if scan.material_override is StandardMaterial3D:
 					(scan.material_override as StandardMaterial3D).emission_energy_multiplier = 1.45 if hover else 0.32
 		&"SlotLuckyOil":
+			var pump: Node3D = prop.get_node("Pump") as Node3D
+			pump.position.y = 270.0 - drive * (10.0 if hover else 3.0)
 			var valve: Node3D = prop.get_node_or_null("Valve") as Node3D
 			if valve != null:
 				valve.rotation.z = drive * (1.57 if hover else 0.28)
@@ -1137,6 +1289,7 @@ func _preview_device(model: Node3D, hover: bool, hb: float, delta: float) -> voi
 				var men: Node3D = prop.get_node_or_null("Meniscus") as Node3D
 				if men != null:
 					men.position.y = 97.0 + fluid.scale.y * 98.0
+					men.rotation.z = 0.048 * sin(t * 3.8)
 				var top_y: float = 97.0 + fluid.scale.y * 92.0
 				for bi: int in range(4):
 					var bub: Node3D = prop.get_node_or_null("Bubble%d" % bi) as Node3D

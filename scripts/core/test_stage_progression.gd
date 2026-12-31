@@ -54,35 +54,41 @@ func _test_stage_configs_and_extensibility() -> void:
 	var s3: Stages.StageTierConfig = Stages.get_stage_config(3)
 	assert(s3.stage_index == 3 and s3.title == "金库大鳄")
 	assert(s3.rent_cost == 1800 and s3.reward_cash == 350 and s3.reward_double_stamps == 2)
-	assert(s3.unlock_slot_max_bet == 100 and s3.recommended_mode_id == GameModeRegistry.MODE_SLOT_MACHINE)
+	assert(s3.unlock_slot_max_bet == 100 and s3.unlock_blackjack_max_bet == 250 and s3.recommended_mode_id == GameModeRegistry.MODE_SLOT_MACHINE)
 	assert(not s3.is_endless)
 
 	var s4: Stages.StageTierConfig = Stages.get_stage_config(4)
+	assert(s4.stage_index == 4 and s4.title == "黑市庄家")
+	assert(s4.rent_cost == 4000 and s4.reward_cash == 800 and s4.reward_double_stamps == 2)
+	assert(s4.unlock_blackjack_max_bet == 500 and s4.recommended_mode_id == GameModeRegistry.MODE_TABLE_GAME)
+	assert(not s4.is_endless)
+
 	var s5: Stages.StageTierConfig = Stages.get_stage_config(5)
 	var s6: Stages.StageTierConfig = Stages.get_stage_config(6)
-	assert(s4.is_endless and s5.is_endless and s6.is_endless)
-	assert(s4.rent_cost == 3500 and s5.rent_cost == 6000 and s6.rent_cost > s5.rent_cost)
-	assert(s4.reward_cash == 600 and s5.reward_cash > s4.reward_cash and s5.reward_cash < s5.rent_cost)
-	assert(s4.reward_double_stamps >= 2 and s5.reward_double_stamps >= 2)
-	assert(not s4.recommended_mode_id.is_empty())
+	var s7: Stages.StageTierConfig = Stages.get_stage_config(7)
+	assert(s5.is_endless and s6.is_endless and s7.is_endless)
+	assert(s5.rent_cost == 6500 and s6.rent_cost == 9000 and s7.rent_cost > s6.rent_cost)
+	assert(s5.reward_cash == 600 and s6.reward_cash > s5.reward_cash and s6.reward_cash < s6.rent_cost)
+	assert(s5.reward_double_stamps >= 2 and s6.reward_double_stamps >= 2)
+	assert(not s5.recommended_mode_id.is_empty())
 
-	# 校验未来新项目（如第 3 张执照「黑市筹码桌」）挂载扩展钩子
-	var custom_s4: Stages.StageTierConfig = Stages.StageTierConfig.new(
-		4,
-		"黑市筹码桌",
-		3600,
-		700,
+	# 校验动态注册/覆盖阶段配置扩展钩子
+	var custom_s5: Stages.StageTierConfig = Stages.StageTierConfig.new(
+		5,
+		"自定义阶梯",
+		5500,
+		900,
 		2,
 		0,
 		GameModeRegistry.MODE_TABLE_GAME,
-		"解锁黑市筹码桌高阶玩法",
+		"自定义扩展阶段",
 		false
 	)
-	Stages.register_stage_config(custom_s4)
-	var fetched_custom: Stages.StageTierConfig = Stages.get_stage_config(4)
-	assert(fetched_custom.recommended_mode_id == GameModeRegistry.MODE_TABLE_GAME and fetched_custom.rent_cost == 3600)
+	Stages.register_stage_config(custom_s5)
+	var fetched_custom: Stages.StageTierConfig = Stages.get_stage_config(5)
+	assert(fetched_custom.recommended_mode_id == GameModeRegistry.MODE_TABLE_GAME and fetched_custom.rent_cost == 5500)
 	Stages.reset_custom_stages()
-	assert(Stages.get_stage_config(4).is_endless and Stages.get_stage_config(4).rent_cost == 3500)
+	assert(Stages.get_stage_config(5).is_endless and Stages.get_stage_config(5).rent_cost == 6500)
 
 
 func _test_full_progression_and_insufficient_cash_guard() -> void:
@@ -141,7 +147,7 @@ func _test_full_progression_and_insufficient_cash_guard() -> void:
 	gs.call("add_cash", 1649)
 	assert(int(gs.get("cash")) == 1799 and not bool(gs.call("pay_stage_rent")))
 
-	# Stage 3 -> 4（上缴 $1800 -> 回馈 $350 + 印章 +2，解锁老虎机 $100 尊享高注）
+	# Stage 3 -> 4（上缴 $1800 -> 回馈 $350 + 印章 +2，解锁老虎机 $100 & 21 点 $250）
 	gs.call("add_cash", 1)
 	assert(bool(gs.call("pay_stage_rent")))
 	assert(int(gs.get("current_stage")) == 4)
@@ -149,30 +155,32 @@ func _test_full_progression_and_insufficient_cash_guard() -> void:
 	assert(int(gs.get("cash")) == 350)
 	assert(int(gs.get("double_stamp_charges")) == 4)
 	assert(int(gs.get("max_unlocked_slot_bet")) == 100)
+	assert(int(gs.get("max_unlocked_blackjack_bet")) == 250)
 	assert(progressed_events.size() == 3 and int(progressed_events[2][0]) == 4)
 
-	# Stage 4 -> 5（无尽阶梯 1：上缴 $3,500 -> 回馈 $600 + 印章 +2）
+	# Stage 4 -> 5（黑市庄家：上缴 $4,000 -> 回馈 $800 + 印章 +2，解锁 21 点 $500）
 	var s4_cfg: Stages.StageTierConfig = gs.call("get_current_stage_config") as Stages.StageTierConfig
-	assert(s4_cfg.is_endless and s4_cfg.rent_cost == 3500)
-	gs.call("add_cash", 3149)
-	assert(int(gs.get("cash")) == 3499 and not bool(gs.call("pay_stage_rent")))
+	assert(not s4_cfg.is_endless and s4_cfg.rent_cost == 4000)
+	gs.call("add_cash", 3649)
+	assert(int(gs.get("cash")) == 3999 and not bool(gs.call("pay_stage_rent")))
 	gs.call("add_cash", 1)
 	assert(bool(gs.call("pay_stage_rent")))
 	assert(int(gs.get("current_stage")) == 5)
 	assert(int(gs.get("stages_cleared")) == 4)
-	assert(int(gs.get("cash")) == 600)
+	assert(int(gs.get("cash")) == 800)
 	assert(int(gs.get("double_stamp_charges")) == 6)
 	assert(int(gs.get("max_unlocked_slot_bet")) == 100)
+	assert(int(gs.get("max_unlocked_blackjack_bet")) == 500)
 	assert(progressed_events.size() == 4 and int(progressed_events[3][0]) == 5)
 
-	# Stage 5 -> 6（无尽阶梯 2：上缴 $6,000 -> 回馈 $1,000 + 印章 +2）
+	# Stage 5 -> 6（无尽阶梯 1：上缴 $6,500 -> 回馈 $600 + 印章 +2）
 	var s5_cfg: Stages.StageTierConfig = gs.call("get_current_stage_config") as Stages.StageTierConfig
-	assert(s5_cfg.is_endless and s5_cfg.rent_cost == 6000)
-	gs.call("add_cash", 5400)
+	assert(s5_cfg.is_endless and s5_cfg.rent_cost == 6500)
+	gs.call("add_cash", 5700)
 	assert(bool(gs.call("pay_stage_rent")))
 	assert(int(gs.get("current_stage")) == 6)
 	assert(int(gs.get("stages_cleared")) == 5)
-	assert(int(gs.get("cash")) == 1000)
+	assert(int(gs.get("cash")) == 600)
 	assert(int(gs.get("double_stamp_charges")) == 8)
 	assert(progressed_events.size() == 5 and int(progressed_events[4][0]) == 6)
 

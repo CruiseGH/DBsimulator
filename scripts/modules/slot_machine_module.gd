@@ -1,10 +1,13 @@
 extends StationModuleBase
 class_name SlotMachineModule
 
+const Detail = preload("res://scripts/scene/machined_detail.gd")
+const Mechanisms = preload("res://scripts/slot/slot_mechanisms.gd")
+
 ## 中槽经典 3×3 五线机械滚轮老虎机模块（"slot_machine"）：
 ## 100% 纯 Godot 程序化建模（SlotCabinetBuilder + procedural_mesh_helper.gd + procedural_textures.gd），
 ## 与撕撕乐（vending_machine.gd）共享同一套原生解析倒角法线、完整 UV/切线与法线微纹理工艺：
-## - 阶梯复古冠顶 + 零遮挡背光灯箱 + 32 颗三态动态跑马暖金灯珠
+## - 阶梯复古冠顶 + 零遮挡背光灯箱 + 20 颗三态动态跑马暖金灯珠
 ## - 方正 3×3 三排九窗丝印暗玻璃面罩 + 9 格逐格中奖高亮 + 左右 1–5 线背光金属指示铭牌
 ## - 中腰商业仪器带：TITO 出票槽 | 镀铬框 VFD 数码仪表窗 | MEI/ICT 圆角漏斗无缝双箭验钞器（2×2 投钞键）
 ## - 迎镜面双区宽松 4 键主控斜台（左下注区：循环切注+三灯指示 / MAX $25｜中央 777 黄铜铭牌｜右运行区：AUTO / 大红 SPIN）+ 缝线皮质手腕靠垫
@@ -16,6 +19,7 @@ const PropMotion = preload("res://scripts/scene/shop_prop_motion.gd")
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 const CabinetBuilder = preload("res://scripts/slot/slot_cabinet_builder.gd")
+const NAV_PICK_COLLISION_LAYER: int = 1 << 15
 const ReelPrint = preload("res://scripts/slot/slot_reel_print.gd")
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
 const CLIP_SHADER: Shader = preload("res://assets/shaders/prop_plane_clip.gdshader")
@@ -135,7 +139,7 @@ var _hopper_light: OmniLight3D
 var _hopper_coin_particles: CPUParticles3D
 var _cabinet_fx_time: float = 0.0
 
-## 顶部 32 颗跑马灯珠（3 相位共享材质，待机慢跑 / 旋转加速 / 中奖爆闪）
+## 顶部 20 颗跑马灯珠（3 相位共享材质，待机慢跑 / 旋转加速 / 中奖爆闪）
 var _marquee_phase_mats: Array[StandardMaterial3D] = []
 var _marquee_chase_time: float = 0.0
 var _tito_flash_time: float = 0.0
@@ -206,6 +210,8 @@ var _turbo_overclock_fx_time: float = 0.0
 var _oil_pulse_fx_time: float = 0.0
 var _wild_plaque_fx_time: float = 0.0
 var _jaws: Array[Node3D] = []
+var _thermal_needle: Node3D
+var _oil_pump: Node3D
 var _brake_flux_mats: Array[StandardMaterial3D] = []
 var _brake_shoe_mats: Array[StandardMaterial3D] = []
 var _brake_arc_mats: Array[StandardMaterial3D] = []
@@ -234,6 +240,7 @@ var _heat_anneal_btn_cap: MeshInstance3D
 var _speed_caption: Label3D
 var _heat_caption: Label3D
 var _feedback: Label3D
+var _feedback_panel: Node3D
 var _fast: bool = true
 var _fast_spin: bool = false
 var _oil_auto: bool = true
@@ -258,6 +265,7 @@ var _big_win_pause: bool = false
 
 ## 物理滚轮状态
 var _reel_angles: Array[float] = [0.0, 0.0, 0.0]
+var _mechanisms: Mechanisms = Mechanisms.new()
 var _reel_stops: Array[int] = [0, 0, 0]
 var _reel_target_stops: Array[int] = [0, 0, 0]
 var _reel_stopped_flags: Array[bool] = [true, true, true]
@@ -630,7 +638,7 @@ func _begin_spin() -> SlotSpinResult:
 		return null
 	_heat_anneal_armed = false
 	_fast_spin = _fast and GameState.has_upgrade(Catalog.ID_SLOT_TURBO_MOTOR)
-	_feedback.text = ""
+	_set_device_feedback("")
 	_reset_magnetic_brake_fx()
 	return _engine.spin(
 		_selected_bet, GameState.has_upgrade(Catalog.ID_SLOT_WEIGHTED_LEVER),
@@ -693,6 +701,7 @@ func _process(delta: float) -> void:
 		return
 
 	_instrument_time += delta
+	_mechanisms.advance_feeds(delta)
 	if _turbo_overclock_fx_time > 0.0:
 		_turbo_overclock_fx_time = maxf(0.0, _turbo_overclock_fx_time - delta)
 	if _oil_pulse_fx_time > 0.0:
@@ -744,17 +753,19 @@ func _process(delta: float) -> void:
 		var mag_breath: float = 0.5 + 0.5 * sin(_instrument_time * 2.8)
 		var spin_boost: float = 0.40 if _is_spinning else 0.0
 		for fm: StandardMaterial3D in _brake_flux_mats:
-			fm.emission_energy_multiplier = 0.62 + mag_breath * 0.30 + spin_boost
+			fm.emission_energy_multiplier = 0.18 + mag_breath * 0.12 + spin_boost
 		for sm: StandardMaterial3D in _brake_shoe_mats:
-			sm.emission_energy_multiplier = 0.45 + mag_breath * 0.22 + spin_boost
+			sm.emission_energy_multiplier = 0.12 + mag_breath * 0.08 + spin_boost
 		if _brake_prop_lv2 != null and _brake_prop_lv2.visible:
 			for am: StandardMaterial3D in _brake_arc_mats:
-				am.emission_energy_multiplier = 0.95 + mag_breath * 0.48 + spin_boost * 1.1
+				am.emission_energy_multiplier = 0.30 + mag_breath * 0.18 + spin_boost * 1.1
 
 	# 4) 热机频谱探测仪动效：10 柱实时起伏 + 随真实连黑冷蓝->琥珀->热红渐变 + 武装态扫描线 + 高连黑按键呼吸
 	if _heat_sensor_root != null and _heat_sensor_root.visible:
 		var streak: int = GameState.loss_streak
 		var heat_t: float = clampf(float(streak) / 7.0, 0.0, 1.0)
+		var reading: float = 1.0 if _heat_anneal_armed else heat_t
+		_thermal_needle.rotation.z = lerpf(_thermal_needle.rotation.z, lerpf(1.98, -1.98, reading), minf(1.0, delta * 8.0))
 		var bar_tint: Color = Color("#36d6ff").lerp(Color("#ffaa30"), minf(1.0, heat_t * 2.0))
 		if heat_t > 0.5:
 			bar_tint = Color("#ffaa30").lerp(Color("#ff2e52"), (heat_t - 0.5) * 2.0)
@@ -799,6 +810,8 @@ func _process(delta: float) -> void:
 		if _valve != null:
 			_valve.rotation.z = lerp_angle(_valve.rotation.z, turn, minf(1.0, delta * 13.0))
 		var oil_charges: int = GameState.slot_lucky_oil_charges
+		var stroke: float = 0.5 - 0.5 * cos(_instrument_time * 16.0) if _oil_respin or _oil_pulse_fx_time > 0 else 0.0
+		_oil_pump.position.y = lerpf(_oil_pump.position.y, 270.0 - stroke * 11.0, minf(1.0, delta * 19))
 		if _fluid != null:
 			if oil_charges > 0:
 				_fluid.visible = true
@@ -812,6 +825,7 @@ func _process(delta: float) -> void:
 				if _oil_meniscus != null:
 					_oil_meniscus.visible = true
 					_oil_meniscus.position.y = top_y
+					_oil_meniscus.rotation.z = sin(_instrument_time * 4.1) * (0.064 if _oil_respin else 0.028)
 				for bi: int in range(_oil_bubbles.size()):
 					var bub: Node3D = _oil_bubbles[bi]
 					bub.visible = top_y > 112.0
@@ -889,7 +903,7 @@ func _update_marquee_bulbs(delta: float) -> void:
 	else:
 		var active_phase: int = int(floor(_marquee_chase_time)) % 3
 		for p: int in range(3):
-			var target_e: float = 1.78 if p == active_phase else 0.56
+			var target_e: float = 1.10 if p == active_phase else 0.22
 			_marquee_phase_mats[p].emission_energy_multiplier = lerpf(
 				_marquee_phase_mats[p].emission_energy_multiplier,
 				target_e,
@@ -1045,9 +1059,7 @@ func _spin_single_reel(
 		tw.tween_interval(stagger)
 	tw.tween_method(
 		func(a: float) -> void:
-			_reel_angles[reel_idx] = a
-			if is_instance_valid(drum):
-				drum.rotation.x = a,
+			_set_reel_pose(reel_idx, a),
 		current_ang,
 		kick_ang,
 		0.065 * speed_scale
@@ -1066,18 +1078,14 @@ func _spin_single_reel(
 	# 3) 重型过冲回弹沉稳落位（+6.6°~7.8° -> 0.14s TRANS_BACK）
 	tw.tween_method(
 		func(a: float) -> void:
-			_reel_angles[reel_idx] = a
-			if is_instance_valid(drum):
-				drum.rotation.x = a,
+			_set_reel_pose(reel_idx, a),
 		overshoot_ang,
 		dest_ang,
 		0.14 * speed_scale
 	).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw.tween_callback(func() -> void:
-		_reel_angles[reel_idx] = fposmod(dest_ang, TAU)
+		_set_reel_pose(reel_idx, fposmod(dest_ang, TAU))
 		_reel_last_tick_step[reel_idx] = int(floor(_reel_angles[reel_idx] / STEP_ANGLE))
-		if is_instance_valid(drum):
-			drum.rotation.x = _reel_angles[reel_idx]
 		_reel_stops[reel_idx] = target_stop
 		_on_reel_stopped(reel_idx)
 	)
@@ -1112,31 +1120,30 @@ func _slam_single_reel(reel_idx: int, target_stop: int, order: int) -> void:
 	).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	tw.tween_method(
 		func(a: float) -> void:
-			_reel_angles[reel_idx] = a
-			if is_instance_valid(drum):
-				drum.rotation.x = a,
+			_set_reel_pose(reel_idx, a),
 		overshoot_ang,
 		dest_ang,
 		0.10
 	).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw.tween_callback(func() -> void:
-		_reel_angles[reel_idx] = fposmod(dest_ang, TAU)
+		_set_reel_pose(reel_idx, fposmod(dest_ang, TAU))
 		_reel_last_tick_step[reel_idx] = int(floor(_reel_angles[reel_idx] / STEP_ANGLE))
-		if is_instance_valid(drum):
-			drum.rotation.x = _reel_angles[reel_idx]
 		_reel_stops[reel_idx] = target_stop
 		_on_reel_stopped(reel_idx)
 	)
 
 
 ## 角度跨格同步 tick（每跨过 STEP_ANGLE = 22.5° 触发一次真实节拍音，减速/听牌自动同步节奏）
+func _set_reel_pose(reel_idx: int, angle: float) -> void:
+	_reel_angles[reel_idx] = angle
+	if is_instance_valid(_reel_drums[reel_idx]):
+		_reel_drums[reel_idx].rotation.x = angle
+		_mechanisms.sync_reel(reel_idx, angle)
+
+
 func _set_reel_angle_and_tick(reel_idx: int, angle: float) -> void:
 	var prev_ang: float = _reel_angles[reel_idx]
-	_reel_angles[reel_idx] = angle
-	if reel_idx >= 0 and reel_idx < _reel_drums.size():
-		var drum: MeshInstance3D = _reel_drums[reel_idx]
-		if drum != null and is_instance_valid(drum):
-			drum.rotation.x = angle
+	_set_reel_pose(reel_idx, angle)
 
 	var cur_step: int = int(floor(angle / STEP_ANGLE))
 	var prev_step: int = _reel_last_tick_step[reel_idx]
@@ -1223,17 +1230,13 @@ func _play_lucky_oil_nudge(result: SlotSpinResult) -> void:
 	tw.tween_interval(0.18)
 	tw.tween_method(
 		func(a: float) -> void:
-			_reel_angles[2] = a
-			if is_instance_valid(drum):
-				drum.rotation.x = a,
+			_set_reel_pose(2, a),
 		current_ang,
 		dest_ang,
 		0.52
 	).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw.tween_callback(func() -> void:
-		_reel_angles[2] = fposmod(dest_ang, TAU)
-		if is_instance_valid(drum):
-			drum.rotation.x = _reel_angles[2]
+		_set_reel_pose(2, fposmod(dest_ang, TAU))
 		_reel_stops[2] = result.stop_indices[2]
 		EventBus.sfx_requested.emit("reel_stop", 1.12)
 		_finalize_spin()
@@ -1247,12 +1250,12 @@ func _clamp_jaws(amount: float) -> void:
 		var side_sign: float = -1.0 if i == 0 else 1.0
 		_jaws[i].position.x = -side_sign * (6.0 + amount * travel)
 	for fm: StandardMaterial3D in _brake_flux_mats:
-		fm.emission_energy_multiplier = 0.72 + amount * (2.4 if lv2 else 1.8)
+		fm.emission_energy_multiplier = 0.24 + amount * (2.4 if lv2 else 1.8)
 	for sm: StandardMaterial3D in _brake_shoe_mats:
-		sm.emission_energy_multiplier = 0.55 + amount * (2.6 if lv2 else 1.9)
+		sm.emission_energy_multiplier = 0.16 + amount * (2.6 if lv2 else 1.9)
 	if lv2:
 		for am: StandardMaterial3D in _brake_arc_mats:
-			am.emission_energy_multiplier = 1.10 + amount * 3.1
+			am.emission_energy_multiplier = 0.39 + amount * 3.1
 
 
 func _reset_magnetic_brake_fx() -> void:
@@ -1310,8 +1313,18 @@ func _device_result(result: SlotSpinResult) -> void:
 	if _weighted_arm != null and _weighted_arm.visible and _spin_has_wild_win(result):
 		_wild_plaque_fx_time = 1.45
 		_pulse_lever_knob_ready()
-	_feedback.text = "   /   ".join(tags)
-	_feedback.scale = Vector3.ONE * minf(1.0, 32.0 / maxf(1.0, float(_feedback.text.length())))
+	_set_device_feedback("   /   ".join(tags))
+
+
+func _set_device_feedback(caption: String) -> void:
+	_feedback.text = caption
+	_feedback_panel.visible = not caption.is_empty()
+	if caption.is_empty():
+		return
+	var width: float = _feedback.font.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, _feedback.font_size).x * _feedback.pixel_size
+	var fit: float = minf(1.0, 0.82 / maxf(0.01, width))
+	_feedback.scale = Vector3.ONE * fit
+	_feedback_panel.scale.x = maxf(0.33, width * fit + 0.06)
 
 
 func _finalize_spin() -> void:
@@ -1496,6 +1509,7 @@ func _set_lever_pull_ratio(ratio: float) -> void:
 	_lever_pull_ratio = clampf(ratio, 0.0, 1.0)
 	# Allow spring travel only in the visual pose, never in the trigger ratio.
 	var pose: float = clampf(ratio, -0.035, 1.0)
+	_mechanisms.set_pull(pose)
 	if _weighted_drum_rotor != null:
 		_weighted_drum_rotor.rotation.z = -pose * 1.35
 	if _lever_pivot != null:
@@ -1604,7 +1618,7 @@ func _init_materials() -> void:
 
 	_marquee_phase_mats.clear()
 	for p: int in range(3):
-		var bm: StandardMaterial3D = _make_lit(WARM_BULB, 1.55 if p == 0 else 0.65)
+		var bm: StandardMaterial3D = _make_lit(WARM_BULB, 1.10 if p == 0 else 0.22)
 		bm.roughness = 0.14
 		_marquee_phase_mats.append(bm)
 
@@ -1748,6 +1762,7 @@ func _mount_procedural_rig() -> void:
 	_rig_root = built["rig_root"] as Node3D
 	_lever_pivot = built["lever_pivot"] as Node3D
 	_lever_knob = built["lever_knob"] as MeshInstance3D
+	_mechanisms.build(_rig_root, _lever_pivot, _lever_knob, mats_dict, _marquee_phase_mats, _hopper_strip_mat)
 	_candle_root = built.get("candle_root") as Node3D
 	_candle_amber_lens = built.get("candle_amber") as MeshInstance3D
 	_candle_crimson_lens = built.get("candle_crimson") as MeshInstance3D
@@ -1776,7 +1791,7 @@ func _mount_procedural_rig() -> void:
 	var fallback: ImageTexture = ReelPrint.create_reel_fallback_texture()
 	_reel_print.albedo_color = Color(0.98, 0.98, 1.0)
 	_reel_print.albedo_texture = fallback
-	_reel_print.roughness = 0.58
+	_reel_print.roughness = 0.56
 	_reel_print.metallic = 0.02
 	_reel_print.metallic_specular = 0.14
 	_reel_print.emission_enabled = true
@@ -1801,10 +1816,10 @@ func _build_neon_and_marquee() -> void:
 		var lit_mat: StandardMaterial3D = _crimson_lit if side < 0 else _amber_lit
 		var halo_col: Color = CRIMSON_NEON if side < 0 else AMBER_NEON
 		_rod(_static_decor_root, Vector3(rx, 0.195, 0.456), Vector3(rx, 1.895, 0.456), 0.0095, lit_mat)
-		_halo(self, Vector3(rx, 1.045, 0.465), Vector2(0.145, 1.92), halo_col)
+		_halo(self, Vector3(rx, 1.045, 0.465), Vector2(0.105, 1.92), halo_col)
 
 	# 2) 零遮挡顶部 Art-Deco 背光灯箱画板（z = 0.448，去除发白护膜确保标题与副标锐利清晰）
-	var mq_cy: float = 1.815
+	var mq_cy: float = CabinetBuilder.MARQUEE_Y
 	var mq_mat: StandardMaterial3D = StandardMaterial3D.new()
 	mq_mat.albedo_texture = ReelPrint.create_marquee_fallback_texture()
 	mq_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -1817,29 +1832,13 @@ func _build_neon_and_marquee() -> void:
 	mq_sheen.name = "MarqueeGlassSheen"
 	mq_sheen.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# 3) 32 颗三相位动态跑马暖金圆灯珠（按顺时针索引分组，实现流畅跑马灯动画）
-	var bulb_dome: Mesh = _geo.dome(0.0054, 0.0056, 10, 4)
-	var bulb_idx: int = 0
-	for i: int in range(13):
-		var bx: float = lerpf(-0.505, 0.505, float(i) / 12.0)
-		var b_top: MeshInstance3D = _mesh(_static_decor_root, Vector3(bx, mq_cy + 0.114, 0.483), bulb_dome, _marquee_phase_mats[bulb_idx % 3])
-		b_top.rotation.x = PI * 0.5
-		bulb_idx += 1
-	for i: int in range(3):
-		var by: float = mq_cy + 0.052 - 0.052 * float(i)
-		var b_right: MeshInstance3D = _mesh(_static_decor_root, Vector3(0.594, by, 0.483), bulb_dome, _marquee_phase_mats[bulb_idx % 3])
-		b_right.rotation.x = PI * 0.5
-		bulb_idx += 1
-	for i: int in range(13):
-		var bx: float = lerpf(0.505, -0.505, float(i) / 12.0)
-		var b_bot: MeshInstance3D = _mesh(_static_decor_root, Vector3(bx, mq_cy - 0.114, 0.483), bulb_dome, _marquee_phase_mats[bulb_idx % 3])
-		b_bot.rotation.x = PI * 0.5
-		bulb_idx += 1
-	for i: int in range(3):
-		var by: float = mq_cy - 0.052 + 0.052 * float(i)
-		var b_left: MeshInstance3D = _mesh(_static_decor_root, Vector3(-0.594, by, 0.483), bulb_dome, _marquee_phase_mats[bulb_idx % 3])
-		b_left.rotation.x = PI * 0.5
-		bulb_idx += 1
+	# 招牌和转轮下沿共用三相跑马灯材质。
+	var bulb_dome: Mesh = _geo.dome(0.0073, 0.0068, 14, 5)
+	var sockets: Array[Vector3] = CabinetBuilder.marquee_sockets()
+	for i: int in range(sockets.size()):
+		var pos: Vector3 = sockets[i] + Vector3.BACK * 0.004
+		var bulb: MeshInstance3D = _mesh(_static_decor_root, pos, bulb_dome, _marquee_phase_mats[i % 3])
+		bulb.rotation.x = PI * 0.5
 
 	# 顶箱下方柔和琥珀金暗槽洗墙灯带（收于遮檐之下，避免对下方滚轮金框产生过曝反光）
 	_box(_static_decor_root, Vector3(0.0, 1.678, 0.456), Vector3(1.08, 0.006, 0.008), _marquee_wash_mat, 0.0015)
@@ -2458,12 +2457,8 @@ func _build_upgrade_attachments_part1() -> void:
 	# 1) 涡轮加速马达（左上侧壁高位挂装，正圆蜗壳 + 增压表 + 实体拨片 + 排气管接头 + 超频火花粒子）
 	_turbo_prop = _attachment("UpgradeTurboMotor", Vector3(-0.742, 1.335, 0.382), self)
 	_turbo_prop.scale = inv_aspect
-	props.build_display(_turbo_prop, Catalog.ID_SLOT_TURBO_MOTOR)
-	var motor: Node3D = _turbo_prop.get_node("SlotTurboMotor") as Node3D
-	motor.scale = Vector3.ONE * 0.00116
-	for child: Node in motor.get_children():
-		if child is Label3D:
-			(child as Label3D).visible = false
+	_mechanisms.build_conduit(_turbo_prop, 1, 112, 145)
+	var motor: Node3D = props.build_slot_turbo_motor(_turbo_prop, false)
 	_impeller = motor.get_node("Impeller") as Node3D
 	_turbo_toggle_pivot = motor.get_node_or_null("TogglePivot") as Node3D
 	_turbo_gauge_needle = motor.get_node_or_null("BoostGauge/GaugeNeedle") as Node3D
@@ -2475,9 +2470,8 @@ func _build_upgrade_attachments_part1() -> void:
 		var ex_m: MeshInstance3D = motor.get_node_or_null(ex_name) as MeshInstance3D
 		if ex_m != null and ex_m.material_override is StandardMaterial3D:
 			_turbo_exhaust_mats.append(ex_m.material_override as StandardMaterial3D)
-	# 重型铸钢支架与双铜进气管接入机箱左侧壁
+	# 铸钢支架与单根进气管接入机箱左侧壁
 	_box(_turbo_prop, Vector3(0.132, 0.145, -0.028), Vector3(0.072, 0.185, 0.088), _steel_mat, 0.006)
-	_box(_turbo_prop, Vector3(0.156, 0.145, -0.028), Vector3(0.016, 0.215, 0.104), _brass_mat, 0.004)
 	_speed_caption = _attachment_button(_turbo_prop, "SpeedSwitch", Vector3(-0.026, 0.047, 0.068), "FAST", _toggle_speed, 0.116)
 	_attach_pickable_area(_turbo_prop, "SelectorArea", Vector3(0.056, 0.047, 0.074), Vector3(0.072, 0.052, 0.046), _speed_caption.get_parent() as MeshInstance3D, _toggle_speed, false)
 	# 超频橙金火花粒子
@@ -2520,6 +2514,7 @@ func _build_upgrade_attachments_part1() -> void:
 		var coil: Node3D = _attachment("Brake%d" % side, Vector3(float(side) * 0.534, 0.0, 0.0), _brake_prop_lv1)
 		coil.scale = inv_aspect * 0.00105
 		props.build_coil(coil, side)
+		_mechanisms.build_brake_disc(coil, side)
 		var jaw: Node3D = coil.get_node("Caliper") as Node3D
 		_jaws.append(jaw)
 		var flux_m: MeshInstance3D = coil.get_node_or_null("FluxRod") as MeshInstance3D
@@ -2538,12 +2533,9 @@ func _build_upgrade_attachments_part1() -> void:
 	# 3) 热机频谱探测仪（中左高位挂装，完全避开桌面保底碗文案，含 10 柱渐变频谱 + 扫描线 + 护框工业按键）
 	_heat_sensor_root = _attachment("UpgradeHeatSensor", Vector3(-0.752, 1.002, 0.382), self)
 	_heat_sensor_root.scale = inv_aspect
-	props.build_display(_heat_sensor_root, Catalog.ID_SLOT_HEAT_SENSOR)
-	var sensor: Node3D = _heat_sensor_root.get_node("SlotHeatSensor") as Node3D
-	sensor.scale = Vector3.ONE * 0.00108
-	for child: Node in sensor.get_children():
-		if child is Label3D:
-			(child as Label3D).visible = false
+	var sensor: Node3D = props.build_slot_heat_sensor(_heat_sensor_root, false)
+	_thermal_needle = sensor.get_node("ThermalNeedle") as Node3D
+	_mechanisms.build_conduit(_heat_sensor_root, 1, 126, 132)
 	_bands.clear()
 	_band_base_heights.clear()
 	for i: int in range(10):
@@ -2553,7 +2545,6 @@ func _build_upgrade_attachments_part1() -> void:
 	_heat_scan_line = sensor.get_node_or_null("ScanLine") as MeshInstance3D
 	# 金属支架与弯曲钢导管接入机箱左侧
 	_box(_heat_sensor_root, Vector3(0.145, 0.132, -0.016), Vector3(0.056, 0.155, 0.074), _steel_mat, 0.005)
-	_box(_heat_sensor_root, Vector3(0.168, 0.132, -0.016), Vector3(0.014, 0.185, 0.092), _brass_mat, 0.003)
 	_heat_sensor_label = _mono_label(_heat_sensor_root, Vector3(0.0, 0.212, 0.079), "COLD 冷 0", 0.027, TEXT_WHITE)
 	_heat_caption = _attachment_button(_heat_sensor_root, "HeatAnnealBtn", Vector3(0.0, 0.067, 0.072), _anneal_caption(), _activate_heat_anneal, 0.194)
 	_fit_heat_caption()
@@ -2564,15 +2555,12 @@ func _build_upgrade_attachments_part2() -> void:
 	var props: AccessoryProps = AccessoryProps.new()
 	var inv_aspect: Vector3 = Vector3(1.0 / maxf(0.01, scale.x), 1.0, 1.0 / maxf(0.01, scale.z))
 
-	# 4) 幸运润滑油（右上侧壁挂装，四柱黄铜透明视镜油壶 + 液面/气泡 + 旋转球阀 + 弯曲铜管入滚筒轴箱 + 金色油雾粒子）
+	# 4) 幸运润滑油（玻璃油壶、旋转球阀与补转油雾）
 	_oil_badge_root = _attachment("UpgradeLuckyOilBadge", Vector3(0.722, 1.380, 0.382), self)
 	_oil_badge_root.scale = inv_aspect
-	props.build_display(_oil_badge_root, Catalog.ID_SLOT_LUCKY_OIL)
-	var oil: Node3D = _oil_badge_root.get_node("SlotLuckyOil") as Node3D
-	oil.scale = Vector3.ONE * 0.00106
-	for child: Node in oil.get_children():
-		if child is Label3D:
-			(child as Label3D).visible = false
+	var oil: Node3D = props.build_slot_lucky_oil(_oil_badge_root, false)
+	_oil_pump = oil.get_node("Pump") as Node3D
+	_mechanisms.build_conduit(_oil_badge_root, -1, 72, 144)
 	_fluid = oil.get_node("Fluid") as Node3D
 	_oil_meniscus = oil.get_node_or_null("Meniscus") as Node3D
 	_oil_bubbles.clear()
@@ -2588,14 +2576,6 @@ func _build_upgrade_attachments_part2() -> void:
 	_valve = oil.get_node("Valve") as Node3D
 	# 支架与进油弯管接入右侧滚轮轴箱
 	_box(_oil_badge_root, Vector3(-0.128, 0.132, -0.022), Vector3(0.068, 0.165, 0.078), _steel_mat, 0.005)
-	_box(_oil_badge_root, Vector3(-0.152, 0.132, -0.022), Vector3(0.014, 0.195, 0.094), _brass_mat, 0.003)
-	var feed_pts: PackedVector3Array = PackedVector3Array([
-		Vector3(-0.072, 0.125, 0.025),
-		Vector3(-0.125, 0.125, 0.025),
-		Vector3(-0.158, 0.095, 0.015),
-		Vector3(-0.185, 0.065, -0.010),
-	])
-	_mesh(_oil_badge_root, Vector3.ZERO, _geo.tube(feed_pts, 0.0085), _brass_mat)
 	_oil_badge_label = _attachment_button(_oil_badge_root, "OilValveBtn", Vector3(0.0, 0.052, 0.068), "OIL ON", _toggle_oil, 0.172)
 	_attach_pickable_area(_oil_badge_root, "ValveArea", Vector3(0.082, 0.176, 0.064), Vector3(0.080, 0.080, 0.050), _oil_badge_label.get_parent() as MeshInstance3D, _toggle_oil, false)
 	# 第 3 轴补转金色油雾粒子
@@ -2630,20 +2610,12 @@ func _build_upgrade_attachments_part2() -> void:
 	_oil_mist_particles.initial_velocity_max = 0.36
 	add_child(_oil_mist_particles)
 
-	# 5) 配重铅芯拉杆（精雕滚花黄铜配重鼓 + 端盖铆钉刻度环 + 双节阶梯加强连杆 + 多面红宝石/琥珀镶嵌拉丝金配重球头 + 3X WILD 铭牌）
+	# 5) 配重拉杆，红宝石球头与独立旋转的 3X 配重鼓。
 	_weighted_arm = _attachment("WeightedArm", Vector3.ZERO, _lever_pivot)
 	# 双节阶梯镀铬加强连杆与黄铜/橡胶阻尼环
 	_rod(_weighted_arm, Vector3(0.070, 0.048, 0.022), Vector3(0.068, 0.195, 0.038), 0.022, _chrome_mat)
 	_rod(_weighted_arm, Vector3(0.068, 0.195, 0.038), Vector3(0.065, 0.312, 0.049), 0.017, _chrome_mat)
-	for i: int in range(6):
-		var py: float = 0.105 + float(i) * 0.021
-		var pz: float = 0.027 + float(i) * 0.0022
-		_rod(_weighted_arm, Vector3(0.069, py, pz), Vector3(0.069, py + 0.013, pz), 0.030 if i % 2 == 0 else 0.026, _brass_mat if i % 2 == 0 else _rubber_mat)
-	for y_c: float in [0.072, 0.245, 0.296]:
-		var z_c: float = 0.020 + y_c * 0.092
-		_rod(_weighted_arm, Vector3(0.067, y_c, z_c), Vector3(0.067, y_c + 0.015, z_c), 0.026, _brass_bezel_mat)
-
-	# 奢华多面切割红宝石/琥珀镶嵌拉丝金配重球头（替代旧青色球，逆比例补偿确保完美正球）
+	_rod(_weighted_arm, Vector3(0.069, 0.189, 0.036), Vector3(0.069, 0.204, 0.038), 0.028, _brass_mat)
 	_weighted_knob_root = _attachment("WeightedGemKnob", Vector3(0.065, 0.355, 0.050), _weighted_arm)
 	_weighted_knob_root.scale = inv_aspect
 	var cup_prof: PackedVector2Array = PackedVector2Array([
@@ -2663,14 +2635,6 @@ func _build_upgrade_attachments_part2() -> void:
 	ruby_knob_mat.emission = Color("#ff2448")
 	ruby_knob_mat.emission_energy_multiplier = 0.48
 	_mesh(_weighted_knob_root, Vector3.ZERO, _geo.lathe(gem_prof, 12), ruby_knob_mat)
-	var amber_crown_mat: StandardMaterial3D = StandardMaterial3D.new()
-	amber_crown_mat.albedo_color = Color("#ffa62b")
-	amber_crown_mat.roughness = 0.12
-	amber_crown_mat.metallic = 0.20
-	amber_crown_mat.emission_enabled = true
-	amber_crown_mat.emission = Color("#ffb836")
-	amber_crown_mat.emission_energy_multiplier = 0.55
-	_mesh(_weighted_knob_root, Vector3(0.0, 0.043, 0.0), _geo.dome(0.022, 0.010, 12, 4), amber_crown_mat)
 	_weighted_gold_ring_mat = StandardMaterial3D.new()
 	_weighted_gold_ring_mat.albedo_color = Color("#ffd55a")
 	_weighted_gold_ring_mat.metallic = 0.78
@@ -2680,7 +2644,7 @@ func _build_upgrade_attachments_part2() -> void:
 	_weighted_gold_ring_mat.emission_energy_multiplier = 0.88
 	_mesh(_weighted_knob_root, Vector3.ZERO, _geo.cylinder(0.0545, 0.0095), _weighted_gold_ring_mat)
 
-	# 滚花黄铜配重鼓 + 旋转端盖铆钉 + 刻度环 + 3X WILD 浮雕铭牌（正圆补偿）
+	# 旋转配重鼓与固定铭牌。
 	_weighted_drum = _attachment("WeightDrum", Vector3(0.735, 0.688, 0.452), self)
 	_weighted_drum.scale = inv_aspect
 	# Fixed gearbox below the axle, clear of the rotating grip.
@@ -2688,16 +2652,14 @@ func _build_upgrade_attachments_part2() -> void:
 	_box(_weighted_drum, Vector3(-0.073, 0.038, -0.099), Vector3(0.090, 0.035, 0.026), _steel_mat, 0.005)
 	_rod(_weighted_drum, Vector3(0.0, 0.0, -0.092), Vector3(0.0, 0.0, -0.010), 0.082, _steel_mat)
 	_weighted_drum_rotor = _attachment("WeightDrumRotor", Vector3.ZERO, _weighted_drum)
+	_mechanisms.build_counterweight(_weighted_arm, _weighted_drum_rotor, _leather_mat)
 	_rod(_weighted_drum_rotor, Vector3(0.0, 0.0, -0.022), Vector3(0.0, 0.0, 0.014), 0.074, _brass_mat)
 	_rod(_weighted_drum_rotor, Vector3(0.0, 0.0, 0.012), Vector3(0.0, 0.0, 0.020), 0.062, _steel_mat)
-	for ki: int in range(16):
-		var ka: float = TAU * float(ki) / 16.0
-		var kn: MeshInstance3D = _box(_weighted_drum_rotor, Vector3(cos(ka) * 0.075, sin(ka) * 0.075, -0.004), Vector3(0.0055, 0.0085, 0.032), _brass_bezel_mat, 0.001)
+	for ki: int in range(8):
+		var ka: float = TAU * float(ki) / 8.0
+		# 加宽齿面时向鼓内收，避免转动时侵入拉杆基座的间隙。
+		var kn: MeshInstance3D = _box(_weighted_drum_rotor, Vector3(cos(ka) * 0.073, sin(ka) * 0.073, -0.004), Vector3(0.006, 0.012, 0.032), _brass_bezel_mat, 0.001)
 		kn.rotation.z = ka
-	for ri: int in range(8):
-		var ra: float = TAU * float(ri) / 8.0
-		var rp: Vector3 = Vector3(cos(ra) * 0.052, sin(ra) * 0.052, 0.020)
-		_rod(_weighted_drum_rotor, rp, rp + Vector3.BACK * 0.006, 0.0052, _brass_bezel_mat)
 	# 底部浮雕 3X WILD 铭牌（固定不随鼓转动，始终清晰可读）
 	_box(_weighted_drum, Vector3(0, -0.092, -0.034), Vector3(0.028, 0.044, 0.014), _steel_mat, 0.002)
 	_box(_weighted_drum, Vector3(0, -0.109, -0.015), Vector3(0.028, 0.016, 0.040), _steel_mat, 0.002)
@@ -2706,6 +2668,13 @@ func _build_upgrade_attachments_part2() -> void:
 	_weighted_plaque_label = _label(_weighted_drum, Vector3(0.0, -0.112, 0.019), "3X WILD", 0.024, GOLD_BRIGHT)
 	_label(_weighted_drum, Vector3(0.0, 0.0, 0.023), "3X", 0.048, GOLD_BRIGHT)
 	_feedback = _label(self, Vector3(0.0, 0.317, 0.487), "", 0.039, GOLD_BRIGHT)
+	# 中奖时由深色底板遮住落币斗的反光导流片，避免盖住道具反馈。
+	var panel: Detail = Detail.new()
+	panel.block(Vector3.ZERO, Vector3(998, 54, 5), _well_mat, 2)
+	panel.rim(Vector3(0, 0, 3), Vector2(1000, 56), 4, 3, 7, Detail.bronze())
+	_feedback_panel = panel.finish(self, "DeviceReadout")
+	_feedback_panel.position = Vector3(0, 0.317, 0.480)
+	_feedback_panel.hide()
 
 
 func _attachment_button(parent: Node3D, title: String, pos: Vector3, caption: String, action: Callable, width: float) -> Label3D:
@@ -2798,6 +2767,7 @@ func _clear_note() -> void:
 
 func _feed_note(amount: int) -> void:
 	_clear_note()
+	_mechanisms.feed_bill()
 	var mouth: Vector3 = Vector3(0.360, BELT_CENTER_Y + 0.035, 0.468)
 	var slot_world: Vector3 = to_global(mouth + Vector3(0.0, 0.0, 0.002))
 	var inward_world: Vector3 = (-global_transform.basis.z).normalized()
@@ -3627,9 +3597,7 @@ func _apply_reel_angles_immediate(stops: Array[int]) -> void:
 	for i: int in range(mini(stops.size(), _reel_drums.size())):
 		var ang: float = _stop_to_angle(stops[i])
 		_reel_stops[i] = posmod(stops[i], SlotMachineConfig.REEL_STOP_COUNT)
-		_reel_angles[i] = ang
-		if _reel_drums[i] != null:
-			_reel_drums[i].rotation.x = ang
+		_set_reel_pose(i, ang)
 
 
 func _on_money_changed(_cash: int, _delta: int) -> void:
@@ -3676,6 +3644,7 @@ func _on_upgrade_state_changed(_item_id: String, _value: int) -> void:
 
 func _reset_handle() -> void:
 	_clear_note()
+	_mechanisms.reset_feeds()
 	_lever_dragging = false
 	if _lever_tween != null and _lever_tween.is_valid():
 		_lever_tween.kill()
@@ -3690,7 +3659,7 @@ func _on_game_reset() -> void:
 	_oil_installed = false
 	_fast = true
 	_oil_auto = true
-	_feedback.text = ""
+	_set_device_feedback("")
 	_reset_magnetic_brake_fx()
 	_reset_high_bill_fx()
 	for i: int in range(_reel_tweens.size()):
@@ -3882,6 +3851,7 @@ func _clear_tito_slips() -> void:
 func _spawn_tito_eject_animation(payout: int, is_big: bool) -> void:
 	if DisplayServer.get_name() == "headless" or _tito_slips_root == null:
 		return
+	_mechanisms.feed_ticket()
 	# 防止快速连转堆积过多未清理凭条
 	while _tito_slips_root.get_child_count() >= 2:
 		var oldest: Node = _tito_slips_root.get_child(0)
@@ -4022,6 +3992,15 @@ func _add_deck_button(
 		cap_mat
 	)
 	cap.name = "%sCap" % btn_name
+	var inlay: Detail = Detail.new()
+	inlay.rim(Vector3(0, 0, 10.9), btn_size * 1000 - Vector2.ONE * 8, 2, 1.6, 7,
+			Detail.bronze() if gold_bezel else _btn_bezel_chrome_mat)
+	if is_hero:
+		for side: int in [-1, 1]:
+			for j: int in range(3):
+				inlay.block(Vector3(side * (104 + j * 9), 0, 11), Vector3(4, 29 - j * 7, 2),
+						_brass_bezel_mat, 0.7, Basis(Vector3.BACK, -side * 0.20))
+	inlay.finish(cap, "KeyInlay")
 	_cap_rest_z[cap] = rest_z
 	_cap_press_z[cap] = press_z
 	_cap_base_glow[cap] = base_glow
@@ -4160,6 +4139,23 @@ func _attach_pickable_area(
 	cs.shape = bshape
 	area.add_child(cs)
 	parent.add_child(area)
+	# 机身外的阀门和按钮可能投影在其他工位上。导航射线只检测实体，
+	# 因此复用按钮形状挡住后方工位，正常点按仍由 Area3D 处理。
+	if action == _toggle_oil or action == _toggle_speed or action == _activate_heat_anneal:
+		var proxy: StaticBody3D = StaticBody3D.new()
+		proxy.name = "NavProxy_" + area_name
+		proxy.position = pos
+		proxy.input_ray_pickable = false
+		proxy.collision_mask = 0
+		proxy.set_meta("nav_target", "machine")
+		var nav_shape: CollisionShape3D = CollisionShape3D.new()
+		nav_shape.shape = bshape
+		proxy.add_child(nav_shape)
+		parent.add_child(proxy)
+		proxy.collision_layer = NAV_PICK_COLLISION_LAYER if proxy.is_visible_in_tree() else 0
+		proxy.visibility_changed.connect(func() -> void:
+			proxy.collision_layer = NAV_PICK_COLLISION_LAYER if proxy.is_visible_in_tree() else 0
+		)
 
 	area.mouse_entered.connect(func() -> void:
 		if not is_mode_active or not _at_machine or not parent.is_visible_in_tree():

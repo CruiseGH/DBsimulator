@@ -1,5 +1,7 @@
 extends Node3D
 
+const Detail = preload("res://scripts/scene/machined_detail.gd")
+
 @onready var _room: Node3D = $Room
 @onready var _machine: Node3D = $VendingMachineRoot
 @onready var _table: Node3D = $TearTableRoot
@@ -17,6 +19,7 @@ const PlaceholderMachineModuleScript = preload("res://scripts/modules/placeholde
 const PlaceholderTableModuleScript = preload("res://scripts/modules/placeholder_table_module.gd")
 const BrewPubJoePrintScript = preload("res://scripts/ticket/brew_pub_joe_print.gd")
 const OneNationPrintScript = preload("res://scripts/ticket/one_nation_print.gd")
+const BlackjackCardPrintScript = preload("res://scripts/blackjack/card_print.gd")
 
 const MODE_SWITCH_DURATION: float = 0.45
 const NEON_LEFT_BASE_ENERGY: float = 1.30
@@ -183,7 +186,7 @@ func _ready() -> void:
 	_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_glass.albedo_color.a = 0.085
 	_marquee_lens = StandardMaterial3D.new()
-	_marquee_lens.albedo_texture = _surfaces.acrylic_sheen(Vector2i(256, 96), 0.16, 0.13)
+	_marquee_lens.albedo_texture = _surfaces.acrylic_sheen(Vector2i(256, 96), 0.09, 0.08)
 	_marquee_lens.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_marquee_lens.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_cashout_lens = StandardMaterial3D.new()
@@ -230,6 +233,7 @@ func _ready() -> void:
 	EventBus.game_mode_switch_requested.connect(_on_game_mode_switch_requested)
 	EventBus.room_celebration_requested.connect(_on_room_celebration_requested)
 	EventBus.station_changed.connect(_on_main_station_changed)
+	EventBus.blackjack_trauma_requested.connect(($StationCamera as StationCamera).add_trauma)
 	EventBus.game_reset.connect(_on_cashout_game_reset)
 
 	var init_cfg: GameModeConfig = GameModeRegistry.get_mode(GameState.active_game_mode)
@@ -238,6 +242,7 @@ func _ready() -> void:
 	_sync_cashout_lamp_state()
 	Surfaces.set_deferred_generation(false)
 	_start_startup_texture_prewarm()
+	BlackjackCardPrintScript.prewarm()
 
 
 func _notification(what: int) -> void:
@@ -246,6 +251,7 @@ func _notification(what: int) -> void:
 		_stop_slot_prewarm()
 		Surfaces.set_deferred_generation(false)
 		Surfaces.set_ticket_art_gate_enabled(false)
+		BlackjackCardPrintScript.clear_cache()
 		Geometry.prepare_for_deletion(self)
 
 
@@ -713,6 +719,11 @@ func _mount_mode_modules(mode_id: String) -> void:
 	if cfg == null:
 		return
 
+	if mode_id == GameModeRegistry.MODE_TABLE_GAME:
+		# 智能对焦：已有足够筹码直接切去左桌主战场，无筹码先对焦中槽投钞换筹。
+		var preferred_station: String = "table" if GameState.machine_credit >= BlackjackConfig.DEFAULT_BET else "machine"
+		if GameState.current_station != preferred_station:
+			EventBus.station_changed.emit(preferred_station)
 	var next_machine: StationModuleBase = _get_or_create_machine_module(cfg)
 	if _active_machine_module != null and _active_machine_module != next_machine:
 		_active_machine_module.deactivate_mode()
@@ -1524,10 +1535,9 @@ func _marquee(shell_root: Node3D) -> void:
 	_box(marquee, Vector3(0, 0.141, 0.142), Vector3(1.412, 0.008, 0.010), _chrome, 0.002)
 	_box(marquee, Vector3(0, 0.133, 0.128), Vector3(1.372, 0.007, 0.016), _brass, 0.002)
 
-	# 3) 多层外框与镀铬/黄铜内压条
+	# 3) 深色灯箱与黄铜内压条。
 	_rim(marquee, Vector3(0, 0, 0.068), Vector3(1.376, 0.304, 0.062), 0.024, _steel)
-	_rim(marquee, Vector3(0, 0, 0.088), Vector3(1.340, 0.268, 0.022), 0.010, _chrome)
-	_rim(marquee, Vector3(0, 0, 0.072), Vector3(1.320, 0.248, 0.024), 0.008, _brass)
+	_rim(marquee, Vector3(0, 0, 0.088), Vector3(1.340, 0.268, 0.022), 0.010, _brass)
 
 	# 4) 一次性 SubViewport 烘焙的复古印刷背光亚克力灯箱画板
 	var art_mat: StandardMaterial3D = _bake_plate_material(
@@ -1536,44 +1546,31 @@ func _marquee(shell_root: Node3D) -> void:
 		true,
 		0
 	)
+	# 反光交给外层亚克力，避免背板的高光盖住副标题。
+	art_mat.roughness = 0.64
+	art_mat.metallic_specular = 0.12
 	var artwork: MeshInstance3D = _mesh(marquee, Vector3(0, 0, 0.049), _geo.quad(Vector2(1.304, 0.236)), art_mat)
 	artwork.name = "MarqueeArtwork"
 
-	# 5) 四角包角金属护片 + 精致沉头十字螺丝
+	# 5) 四角包角金属护片
 	for sx: int in [-1, 1]:
 		for sy: int in [-1, 1]:
 			var cx: float = sx * 0.664
 			var cy: float = sy * 0.132
 			_box(marquee, Vector3(cx - sx * 0.022, cy, 0.100), Vector3(0.066, 0.028, 0.010), _brass, 0.003)
 			_box(marquee, Vector3(cx, cy - sy * 0.020, 0.100), Vector3(0.028, 0.060, 0.010), _brass, 0.003)
-			_box(marquee, Vector3(cx, cy, 0.102), Vector3(0.022, 0.022, 0.008), _chrome, 0.002)
-			_cross_screw(marquee, Vector3(cx - sx * 0.036, cy, 0.105), 0.0055)
-			_cross_screw(marquee, Vector3(cx, cy - sy * 0.032, 0.105), 0.0055)
 
-	# 6) 复古灯珠与上下导光肋条（同型共享网格，由 _batch_repeats 自动合批）
+	# 6) 两排暖色灯珠与底部紫色洗墙灯。
 	var bulb_cup: Mesh = _geo.cylinder(0.0068, 0.007)
 	var bulb_dome: Mesh = _geo.dome(0.0052, 0.0055, 12, 4)
-	for i: int in range(13):
-		var bx: float = lerpf(-0.582, 0.582, float(i) / 12.0)
+	for i: int in range(9):
+		var bx: float = lerpf(-0.582, 0.582, float(i) / 8.0)
 		for sy: int in [-1, 1]:
 			var pos: Vector3 = Vector3(bx, sy * 0.141, 0.098)
 			var cup: MeshInstance3D = _mesh(marquee, pos, bulb_cup, _brass)
 			cup.rotation.x = PI * 0.5
 			var dome_m: MeshInstance3D = _mesh(marquee, pos + Vector3(0, 0, 0.003), bulb_dome, _bulb_warm)
 			dome_m.rotation.x = PI * 0.5
-	for i: int in range(3):
-		var by: float = lerpf(-0.072, 0.072, float(i) / 2.0)
-		for sx: int in [-1, 1]:
-			var pos: Vector3 = Vector3(sx * 0.674, by, 0.098)
-			var cup: MeshInstance3D = _mesh(marquee, pos, bulb_cup, _brass)
-			cup.rotation.x = PI * 0.5
-			var dome_m: MeshInstance3D = _mesh(marquee, pos + Vector3(0, 0, 0.003), bulb_dome, _bulb_warm)
-			dome_m.rotation.x = PI * 0.5
-	# 内侧细导光肋条 + 底部柔和紫光洗墙灯带
-	for i: int in range(11):
-		var rx: float = lerpf(-0.56, 0.56, float(i) / 10.0)
-		_box(marquee, Vector3(rx, 0.120, 0.077), Vector3(0.072, 0.004, 0.005), _chrome, 0.001)
-		_box(marquee, Vector3(rx, -0.120, 0.077), Vector3(0.072, 0.004, 0.005), _chrome, 0.001)
 	_box(marquee, Vector3(0, -0.155, 0.094), Vector3(1.29, 0.008, 0.012), _violet, 0.002)
 	_halo(marquee, Vector3(0, -0.155, 0.104), Vector2(1.38, 0.11), Color("bb5aff"))
 
@@ -1656,6 +1653,7 @@ func _build_table_bay() -> void:
 	var pull_cfg: GameModeConfig = GameModeRegistry.get_mode(GameModeRegistry.MODE_PULL_TAB)
 	pull_tab_table.configure_mode(pull_cfg)
 	_active_table_container.add_child(pull_tab_table)
+	_build_tear_desk(pull_tab_table)
 
 	var tc: Node3D = _table.get_node_or_null("TicketController") as Node3D
 	if tc != null:
@@ -1674,8 +1672,69 @@ func _build_table_bay() -> void:
 	_active_table_module = pull_tab_table
 
 
+func _build_tear_desk(parent: Node3D) -> void:
+	var d: Detail = Detail.new()
+	var bronze: Material = Detail.bronze()
+	var leather: StandardMaterial3D = _finish("45202a", 0.68)
+	_surfaces.apply(leather, &"slot_leather", 0.3)
+	# 软垫、穿线和压边都留在纸张交互区域外。
+	d.rim(Vector3(0, -1, 25), Vector2(1062, 702), 6, 6, 16, bronze, Detail.TOP)
+	d.block(Vector3(0, 0, 417), Vector3(1040, 12, 79), _ink, 6)
+	d.block(Vector3(0, 6, 417), Vector3(1028, 22, 73), leather, 10)
+	for s: int in [-1, 1]:
+		d.block(Vector3(s * 506, 10, 417), Vector3(21, 18, 75), bronze, 5)
+		d.screw(Vector3(s * 506, 20, 417), 6, _chrome, _ink, Detail.TOP)
+		d.block(Vector3(s * 536, -2, 25), Vector3(3, 3, 674), _brass)
+		for j: int in range(74):
+			d.block(Vector3(-475 + j * 13, 17.2, 417 + s * 24), Vector3(7, 0.7, 1.5), _brass)
+		for end: int in [-1, 1]:
+			d.rim(Vector3(s * 729, 0, end * 442), Vector2(80, 76), 4, 3, 12, bronze, Detail.TOP)
+			d.ring(Vector3(s * 729, 1, end * 442), 17, 11, 3, _steel, Basis.IDENTITY)
+	# 左侧窄槽收纳备用纸卷和铅笔，避开灯座、票堆和废票落点。
+	d.block(Vector3(-644, -1, 52), Vector3(131, 11, 317), _ink, 5)
+	d.rim(Vector3(-644, 6, 52), Vector2(132, 318), 7, 14, 17, bronze, Detail.TOP)
+	d.block(Vector3(-644, 8, -3), Vector3(125, 12, 7), _brass, 2)
+	var paper: StandardMaterial3D = _finish("ecd9ab", 0.89)
+	var wood: StandardMaterial3D = _finish("c67e46", 0.66)
+	_surfaces.apply(paper, &"velvet_pad", 0.06)
+	_surfaces.apply(wood, &"walnut", 0.2)
+	d.block(Vector3(-644, 4, 99), Vector3(116, 3, 194), leather, 1.4)
+	for s: int in [-1, 1]:
+		for z: int in [43, 154]:
+			d.block(Vector3(-644 + 18 * s, 8, z), Vector3(28, 5, 9), _brass, 1)
+	for j: int in range(2):
+		var p: Vector3 = Vector3(-667 + j * 45, 7, -55)
+		var h: float = 43 if j == 0 else 34
+		d.ring(p + Vector3.UP * h * 0.5, 21, 9, h, paper, Basis.IDENTITY)
+		d.ring(p + Vector3.UP * h * 0.5, 9, 7, h + 1, wood, Basis.IDENTITY)
+		d.ring(p + Vector3.UP * 13, 21.6, 20, 10, leather if j == 0 else _steel, Basis.IDENTITY)
+		for k: int in range(3):
+			d.ring(p + Vector3.UP * (h + 0.1), 12 + 3 * k, 11.5 + 3 * k, 0.3, wood, Basis.IDENTITY)
+	for s: int in [-1, 1]:
+		var x: float = -644 + s * 18
+		d.disc(Vector3(x, 17, 103), 7, 147, _ink if s < 0 else wood)
+		d.disc(Vector3(x, 17, 170), 8, 13, _brass)
+		d.disc(Vector3(x, 17, 182), 7, 11, leather)
+		for k: int in range(4):
+			d.disc(Vector3(x, 17, 164 + k * 4), 8.3, 1.5, _chrome)
+		d.block(Vector3(x, 24, 90), Vector3(2, 1, 105), _brass)
+		d.append(_geo.lathe(PackedVector2Array([Vector2(0, -0.012), Vector2(0.007, 0.01)]), 12),
+				Vector3(x, 17, 20), paper, Detail.FRONT)
+		d.disc(Vector3(x, 17, 11), 1.6, 6, _ink)
+	d.finish(parent, "LeatherRestAndStationery").cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+
+
 func _desk_lamp() -> void:
 	var base: Node3D = _mount(_table, "DeskLamp", Vector3(-0.64, -0.004, -0.309))
+	var fittings: Detail = Detail.new()
+	for y: int in [66, 79, 101, 116, 473, 487]:
+		fittings.disc(Vector3(0, y, 0), 31 if y < 100 else 19, 6, Detail.bronze(), Basis.IDENTITY)
+	fittings.ring(Vector3(0, 33, 0), 96, 90, 7, Detail.bronze(), Basis.IDENTITY)
+	for j: int in range(12):
+		var axis: Basis = Basis(Vector3.UP, j * TAU / 12.0)
+		fittings.screw(axis.x * 85 + Vector3.UP * 40, 4, _brass, _ink, Detail.TOP)
+	fittings.ring(Vector3(0, 550, 43), 34, 23, 10, Detail.bronze())
+	fittings.finish(base, "LampCollars")
 	_turn(base, Vector3.ZERO, [Vector2.ZERO, Vector2(0.099, 0), Vector2(0.107, 0.004),
 		Vector2(0.109, 0.012), Vector2(0.106, 0.018), Vector2(0.096, 0.022),
 		Vector2(0.096, 0.029), Vector2(0.087, 0.039), Vector2(0.063, 0.049),
@@ -1774,9 +1833,7 @@ func _build_cashout() -> void:
 		_rim(pivot, Vector3(door_cx, 0.0, 0.012), Vector3(0.518, 0.642, 0.009), 0.012, _shell)
 		_rim(pivot, Vector3(door_cx, 0.0, 0.014), Vector3(0.494, 0.618, 0.005), 0.004, _brass)
 		_box(pivot, Vector3(door_cx, 0.0, -0.026), Vector3(0.520, 0.648, 0.008), _polymer, 0.003)
-		for bolt_y: float in [-0.21, 0.0, 0.21]:
-			var bolt_edge_x: float = -side * 0.586
-			_rod(pivot, Vector3(bolt_edge_x, bolt_y, -0.016), Vector3(bolt_edge_x - side * 0.016, bolt_y, -0.016), 0.011, _chrome)
+		# 内侧防撬锁栓由 VaultShop 随开锁动作装配和驱动。
 		# 黄铜拉手 + 镀铬护座背板 + 六角紧固螺栓
 		var handle_x: float = -side * 0.508
 		_box(pivot, Vector3(handle_x, 0.188, 0.013), Vector3(0.044, 0.214, 0.007), _chrome, 0.002)
@@ -1818,6 +1875,8 @@ func _build_cashout() -> void:
 		for col: int in range(3):
 			_box(safe_lock, Vector3((col - 1) * 0.028, 0.024 - row * 0.021, 0.011),
 					Vector3(0.020, 0.014, 0.006), _chrome, 0.002)
+			_micro_label(safe_lock, Vector3((col - 1) * 0.028, 0.024 - row * 0.021, 0.0144),
+					str(1 + row * 3 + col), 0.011, Color("171527"))
 	# 下方机械钥匙锁芯
 	_rod(safe_lock, Vector3(0, -0.048, 0.006), Vector3(0, -0.048, 0.016), 0.014, _chrome)
 	_rod(safe_lock, Vector3(0, -0.048, 0.013), Vector3(0, -0.048, 0.020), 0.010, _brass)
@@ -1871,7 +1930,7 @@ func _build_cashout() -> void:
 		if absi(i) >= 3:
 			_mesh(_tray, Vector3(rx, 0.0411, 0.139), rib_cap_mesh, _chrome)
 
-	# 左右侧挡壁与带三组法兰管夹、紧固螺栓和车削端盖的黄铜扶手
+	# 左右侧挡壁与带两端管夹和车削端盖的黄铜扶手
 	var rail_finial: Mesh = _geo.dome(0.0152, 0.012, 16, 6)
 	for side: int in [-1, 1]:
 		var x: float = side * 0.46
@@ -1882,15 +1941,10 @@ func _build_cashout() -> void:
 		front_cap.rotation.x = PI * 0.5
 		var rear_cap: MeshInstance3D = _mesh(_tray, Vector3(side * 0.473, 0.122, -0.148), rail_finial, _brass)
 		rear_cap.rotation.x = -PI * 0.5
-		for z: float in [-0.120, 0.138, 0.395]:
-			# 法兰底座 + 紧固螺栓 + 立颈 + 分体式钢/铬管夹 + 外侧锁紧螺栓
+		for z: float in [-0.120, 0.395]:
 			_box(_tray, Vector3(side * 0.470, 0.100, z), Vector3(0.038, 0.008, 0.044), _steel, 0.002)
-			for bz: float in [-0.014, 0.014]:
-				_hex_bolt(_tray, Vector3(side * 0.470, 0.105, z + bz), 0.0036, Vector3.UP)
 			_rod(_tray, Vector3(side * 0.472, 0.103, z), Vector3(side * 0.473, 0.119, z), 0.009, _steel)
 			_rod(_tray, Vector3(side * 0.473, 0.122, z - 0.014), Vector3(side * 0.473, 0.122, z + 0.014), 0.0205, _steel)
-			_rod(_tray, Vector3(side * 0.473, 0.122, z - 0.005), Vector3(side * 0.473, 0.122, z + 0.005), 0.0218, _chrome)
-			_hex_bolt(_tray, Vector3(side * 0.494, 0.122, z), 0.0042, Vector3(side, 0, 0))
 		# 前端护角夹块与螺栓
 		_box(_tray, Vector3(side * 0.456, 0.059, 0.436), Vector3(0.068, 0.080, 0.048), _steel, 0.008)
 		_hex_bolt(_tray, Vector3(side * 0.456, 0.061, 0.460), 0.0075)
@@ -1902,8 +1956,41 @@ func _build_cashout() -> void:
 	_box(_tray, Vector3(0, 0.057, 0.456), Vector3(0.820, 0.006, 0.003), _chrome, 0.0)
 
 
+func _build_terminal_trim(unit: Node3D) -> void:
+	var d: Detail = Detail.new()
+	var bronze: Material = Detail.bronze()
+	d.rim(Vector3(0, 326, 62), Vector2(953, 174), 8, 10, 19, bronze)
+	for side: int in [-1, 1]:
+		d.block(Vector3(side * 485, 212, 19), Vector3(17, 376, 21), bronze, 5)
+		d.block(Vector3(side * 485, 215, 31), Vector3(5, 300, 5), _mint, 2)
+		for y: int in [56, 375]:
+			d.block(Vector3(side * 485, y, 29), Vector3(29, 21, 19), _brass, 4)
+		for y: int in [244, 408]:
+			for j: int in range(6):
+				var p: Vector3 = Vector3(side * (37 + j * 73), y, 68)
+				d.disc(p, 6, 5, _brass)
+				d.disc(p + Vector3.BACK * 3, 4, 5, _bulb_warm)
+	d.finish(unit, "AuditPanel")
+	for side: int in [-1, 1]:
+		var x: float = side * 339.0
+		d.block(Vector3(x, 41, 139), Vector3(153, 6, 408), _ink, 3)
+		d.rim(Vector3(x, 45, 139), Vector2(154, 408), 6, 6, 15, bronze, Detail.TOP)
+		for j: int in range(7):
+			d.block(Vector3(x, 45, -23 + 54 * j), Vector3(123, 6, 40), _steel, 3)
+		d.disc(Vector3(side * 473, 122, 138), 17, 236, _ink)
+		for end: int in [-1, 1]:
+			d.ring(Vector3(side * 473, 122, 138 + end * 118), 19, 14, 8, bronze)
+		d.ring(Vector3(side * 456, 60, 461), 24, 16, 7, bronze)
+		d.screw(Vector3(side * 456, 60, 465), 11, _chrome, _ink)
+	d.block(Vector3(0, 57, 460), Vector3(146, 47, 9), _ink, 4)
+	for j: int in range(-1, 2):
+		d.block(Vector3(38 * j, 57, 465), Vector3(11, 11, 4), _mint if j == 0 else _brass, 1, Basis(Vector3.BACK, PI * 0.25))
+	d.finish(_tray, "ReturnGuides")
+
+
 func _terminal(enamel: StandardMaterial3D) -> void:
 	var unit: Node3D = _mount(_tray, "Terminal", Vector3(0, 0, -0.183))
+	_build_terminal_trim(unit)
 
 	# 1) 烤漆深青钢终端机身 + 顶部斜切金属檐口 + 顶部散热百叶格栅
 	_box(unit, Vector3(0, 0.215, -0.112), Vector3(0.99, 0.43, 0.224), enamel, 0.030)
@@ -1940,7 +2027,7 @@ func _terminal(enamel: StandardMaterial3D) -> void:
 	_box(unit, Vector3(0.322, 0.326, 0.044), Vector3(0.018, 0.144, 0.046), _steel, 0.003)
 	_box(unit, Vector3(0.322, 0.326, 0.066), Vector3(0.009, 0.142, 0.006), _chrome, 0.001)
 
-	# 左侧/居中主背光玻璃面板（一次性 SubViewport 烘焙防伪底纹、科技网格、标尺与主副标题）
+	# 左侧主背光玻璃面板。
 	_rim(unit, Vector3(-0.068, 0.326, 0.044), Vector3(0.764, 0.142, 0.016), 0.005, _brass)
 	var sign_mat: StandardMaterial3D = _bake_plate_material(
 		func() -> Control: return _CashoutSignPlate.new(),
@@ -1955,18 +2042,13 @@ func _terminal(enamel: StandardMaterial3D) -> void:
 	var sign_glass: MeshInstance3D = _mesh(unit, Vector3(-0.068, 0.326, 0.058), _geo.quad(Vector2(0.756, 0.136)), _cashout_lens)
 	sign_glass.name = "CashoutSignGlass"
 
-	# 外框四角金属护角压片 + 精致内六角螺栓
+	# 外框四角金属护角压片
 	for sx: int in [-1, 1]:
 		for sy: int in [-1, 1]:
 			var cx: float = sx * 0.464
 			var cy: float = 0.326 + sy * 0.076
 			_box(unit, Vector3(cx - sx * 0.016, cy, 0.067), Vector3(0.052, 0.022, 0.008), _brass, 0.002)
 			_box(unit, Vector3(cx, cy - sy * 0.014, 0.067), Vector3(0.022, 0.046, 0.008), _brass, 0.002)
-			_box(unit, Vector3(cx, cy, 0.069), Vector3(0.018, 0.018, 0.006), _chrome, 0.002)
-			_hex_bolt(unit, Vector3(cx - sx * 0.028, cy, 0.071), 0.0048)
-			_hex_bolt(unit, Vector3(cx, cy - sy * 0.024, 0.071), 0.0048)
-	for sy: int in [-1, 1]:
-		_hex_bolt(unit, Vector3(0.322, 0.326 + sy * 0.080, 0.068), 0.0046)
 
 	# 右侧工业级指示灯组（上灯 READY 薄荷绿、下灯 PAYING 琥珀金；带车削灯座、保护环、玻璃圆顶罩与蚀刻微标签）
 	_box(unit, Vector3(0.388, 0.326, 0.036), Vector3(0.114, 0.134, 0.014), _polymer, 0.003)
@@ -2069,13 +2151,8 @@ func _terminal(enamel: StandardMaterial3D) -> void:
 			_geo.visor(0.496, 0.012, 0.050, 0.003, 0.012), _steel)
 	vfd_hood.name = "VfdGlareHood"
 	_box(unit, Vector3(0, 0.159, 0.086), Vector3(0.468, 0.0035, 0.004), _chrome, 0.0)
-	# VFD 上方状态铭条（消除中控留白）
+	# VFD 上方留出一段哑光面板。
 	_box(unit, Vector3(0, 0.195, 0.020), Vector3(0.484, 0.034, 0.022), _steel, 0.004)
-	_box(unit, Vector3(0, 0.195, 0.032), Vector3(0.366, 0.020, 0.004), _ink, 0.001)
-	_rim(unit, Vector3(0, 0.195, 0.034), Vector3(0.370, 0.022, 0.003), 0.002, _brass)
-	_micro_label(unit, Vector3(0, 0.195, 0.0355), "SERIES 4000  ·  VERIFIED PAYOUT", 0.0115, Color("ebd59e"))
-	for sx: float in [-0.218, 0.218]:
-		_cross_screw(unit, Vector3(sx, 0.195, 0.032), 0.0042)
 
 	# B2) 下方装甲现金出钞口（金属防尘挡舌、加强筋、下倾不锈钢托钞唇边与 DISPENSE 标牌）
 	_box(unit, Vector3(0, 0.065, 0.058), Vector3(0.462, 0.008, 0.038), _steel, 0.002)
@@ -2085,8 +2162,8 @@ func _terminal(enamel: StandardMaterial3D) -> void:
 	# 防尘装甲挡舌 + 竖向冲压加强筋 + 微弱出钞导引绿光缝
 	var shutter: MeshInstance3D = _box(unit, Vector3(0, 0.051, 0.060), Vector3(0.394, 0.014, 0.004), _steel, 0.001)
 	shutter.rotation.x = -0.22
-	for rib_k: int in range(-3, 4):
-		var s_rib: MeshInstance3D = _box(unit, Vector3(rib_k * 0.054, 0.051, 0.0625), Vector3(0.006, 0.012, 0.003), _chrome, 0.0)
+	for rib_k: int in range(-1, 2):
+		var s_rib: MeshInstance3D = _box(unit, Vector3(rib_k * 0.108, 0.051, 0.0625), Vector3(0.006, 0.012, 0.003), _chrome, 0.0)
 		s_rib.rotation.x = -0.22
 	_box(unit, Vector3(0, 0.0585, 0.062), Vector3(0.380, 0.0024, 0.003), _mint, 0.0)
 	for side: int in [-1, 1]:
@@ -2111,16 +2188,12 @@ func _terminal(enamel: StandardMaterial3D) -> void:
 	_box(unit, Vector3(-0.364, 0.145, 0.0435), Vector3(0.126, 0.0032, 0.003), _ruby, 0.0)
 	_box(unit, Vector3(-0.364, 0.154, 0.0435), Vector3(0.132, 0.0024, 0.003), _mint, 0.0)
 	_box(unit, Vector3(-0.364, 0.136, 0.0435), Vector3(0.132, 0.0024, 0.003), _mint, 0.0)
-	# 入票导引发光箭头（3 组薄荷绿折线箭头贴合下导坡）
-	for ax_off: float in [-0.042, 0.0, 0.042]:
-		for slope: int in [-1, 1]:
-			var arrow_bar: MeshInstance3D = _box(unit, Vector3(-0.364 + ax_off + slope * 0.0055, 0.1235, 0.062),
-					Vector3(0.012, 0.0024, 0.003), _mint, 0.0)
-			arrow_bar.rotation.z = -slope * 0.56
-			arrow_bar.rotation.x = -0.18
-	for sx: float in [-0.450, -0.278]:
-		for sy: float in [0.108, 0.200]:
-			_cross_screw(unit, Vector3(sx, sy, 0.043), 0.0034)
+	# 入票导引发光箭头（1 组薄荷绿折线箭头贴合下导坡）
+	for slope: int in [-1, 1]:
+		var arrow_bar: MeshInstance3D = _box(unit, Vector3(-0.364 + slope * 0.0055, 0.1235, 0.062),
+				Vector3(0.012, 0.0024, 0.003), _mint, 0.0)
+		arrow_bar.rotation.z = -slope * 0.56
+		arrow_bar.rotation.x = -0.18
 
 	# 凭条打印口（Receipt Slit）
 	_box(unit, Vector3(-0.364, 0.066, 0.024), Vector3(0.194, 0.044, 0.022), _steel, 0.005)
@@ -2143,18 +2216,17 @@ func _terminal(enamel: StandardMaterial3D) -> void:
 		for col: int in range(3):
 			var kx: float = 0.306 + col * 0.033
 			var ky: float = 0.182 - row * 0.0195
-			_mesh(unit, Vector3(kx, ky, 0.040), key_mesh, _chrome)
+			_mesh(unit, Vector3(kx, ky, 0.040), key_mesh, _steel)
+			_micro_label(unit, Vector3(kx, ky, 0.045), "123456789*0#".substr(row * 3 + col, 1), 0.011, Color("94a4ac"))
 	# 右列 3 枚功能色标实体键（取消红 / 清除琥珀 / 确认绿）
 	var fn_mats: Array[StandardMaterial3D] = [
-		_finish("9a2634", 0.36, 0.18),
-		_finish("b87b22", 0.36, 0.22),
-		_finish("1b7d5e", 0.36, 0.18),
+		_finish("653537", 0.36, 0.18),
+		_finish("70532e", 0.36, 0.22),
+		_finish("245047", 0.36, 0.18),
 	]
-	var fn_accents: Array[StandardMaterial3D] = [_ruby, _amber, _mint]
 	for fn_i: int in range(3):
 		var fy: float = 0.178 - fn_i * 0.024
 		_box(unit, Vector3(0.418, fy, 0.040), Vector3(0.032, 0.017, 0.008), fn_mats[fn_i], 0.002)
-		_box(unit, Vector3(0.418, fy, 0.0445), Vector3(0.018, 0.003, 0.002), fn_accents[fn_i], 0.0)
 
 	# 维护钥匙锁芯与审计面板
 	_box(unit, Vector3(0.364, 0.066, 0.024), Vector3(0.194, 0.044, 0.020), _steel, 0.005)
@@ -2494,7 +2566,7 @@ class _MarqueePlate extends Control:
 			draw_colored_polygon(pts, col)
 
 		# 2) 放射星芒（Art-Deco 太阳光线）
-		var ray_count: int = 32
+		var ray_count: int = 16
 		for i: int in range(ray_count):
 			var a0: float = TAU * float(i) / float(ray_count)
 			var a1: float = a0 + TAU / float(ray_count) * 0.44
@@ -2505,45 +2577,17 @@ class _MarqueePlate extends Control:
 			var ray_col: Color = Color(1.0, 0.84, 0.52, 0.085) if (i % 2 == 0) else Color(0.64, 0.45, 1.0, 0.065)
 			draw_colored_polygon(PackedVector2Array([p0, p1, p2]), ray_col)
 
-		# 3) 细密复古菱格底纹与水平微导光纹理
-		var step_x: float = 48.0
-		var step_y: float = 40.0
-		var lattice_col: Color = Color(0.95, 0.76, 0.48, 0.055)
-		var gx: float = -h
-		while gx < w + h:
-			draw_line(Vector2(gx, 0.0), Vector2(gx + h * 1.2, h), lattice_col, 1.2, true)
-			draw_line(Vector2(gx + h * 1.2, 0.0), Vector2(gx, h), lattice_col, 1.2, true)
-			gx += step_x
-		for row: int in range(0, int(h), 12):
-			draw_line(Vector2(0.0, float(row)), Vector2(w, float(row)), Color(1.0, 0.92, 0.8, 0.025), 1.0)
-		var _unused_sy: float = step_y
-
 		# 4) 中心水平荧光管背光暖晕
 		for k: int in range(8, 0, -1):
 			var f: float = float(k) / 8.0
 			draw_rect(Rect2(w * (0.5 - 0.44 * f), cy - h * 0.34 * f, w * 0.88 * f, h * 0.68 * f),
 					Color(1.0, 0.78, 0.46, 0.026))
 
-		# 5) Art-Deco 双层金边外框与四角扇形角花
+		# 5) 单道金边，留出两侧菱形徽章。
 		var gold_hi: Color = Color("ffe6a3")
 		var gold_mid: Color = Color("d89a47")
 		var gold_dk: Color = Color("7b4d1d")
-		draw_rect(Rect2(18, 16, w - 36, h - 32), gold_dk, false, 6.0)
-		draw_rect(Rect2(20, 18, w - 40, h - 36), gold_mid, false, 3.0)
-		draw_rect(Rect2(30, 28, w - 60, h - 56), gold_hi, false, 1.6)
-		for sx: float in [-1.0, 1.0]:
-			for sy: float in [-1.0, 1.0]:
-				var ox: float = 24.0 if sx < 0.0 else w - 24.0
-				var oy: float = 22.0 if sy < 0.0 else h - 22.0
-				# Art-Deco 阶梯角框与放射角花扇面
-				for j: int in range(5):
-					var ang: float = lerpf(0.08, PI * 0.46, float(j) / 4.0)
-					var len_ray: float = 68.0 if (j % 2 == 0) else 50.0
-					var dir: Vector2 = Vector2(-sx * cos(ang), -sy * sin(ang))
-					draw_line(Vector2(ox, oy), Vector2(ox, oy) + dir * len_ray, gold_mid, 2.6, true)
-				draw_rect(Rect2(ox - (0.0 if sx < 0.0 else 36.0), oy - (0.0 if sy < 0.0 else 36.0), 36.0, 36.0), gold_hi, false, 2.2)
-				draw_rect(Rect2(ox - (0.0 if sx < 0.0 else 18.0), oy - (0.0 if sy < 0.0 else 18.0), 18.0, 18.0), gold_mid, true)
-				draw_circle(Vector2(ox - sx * 9.0, oy - sy * 9.0), 4.0, Color("240e38"))
+		draw_rect(Rect2(20, 18, w - 40, h - 36), gold_mid, false, 4.0)
 
 		# 6) 左右复古星芒菱形徽章（替代旧版方块菱形）
 		for side: float in [-1.0, 1.0]:
@@ -2583,7 +2627,6 @@ class _MarqueePlate extends Control:
 			var inner_x: float = cx + side * (sub_size.x * 0.5 + 20.0)
 			var outer_x: float = cx + side * 560.0
 			draw_line(Vector2(inner_x, line_y), Vector2(outer_x, line_y), gold_mid, 2.4, true)
-			draw_line(Vector2(inner_x + side * 14.0, line_y + 6.0), Vector2(outer_x - side * 26.0, line_y + 6.0), gold_dk, 1.6, true)
 			_draw_diamond(Vector2(inner_x - side * 4.0, line_y), 6.5, gold_hi)
 		draw_string_outline(_sub_font, sub_pos + Vector2(1.5, 2.0), sub, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_px, 6, Color("170824"))
 		draw_string(_sub_font, sub_pos, sub, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_px, Color("f9df9f"))
@@ -2671,11 +2714,10 @@ class _SpecPlate extends Control:
 		draw_string(_bold, Vector2(w - 118, 215), "UL LISTED", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("f0d290"))
 
 
-## 兑奖终端顶部背光玻璃标牌（一次性烘焙：科技微网格、防伪波纹底纹、精密左右标尺、主标 CASH OUT 与副标 TICKET REDEMPTION TERMINAL）。
+## 兑奖终端顶部背光玻璃标牌。
 class _CashoutSignPlate extends Control:
 	var _title_font: SystemFont
 	var _sub_font: SystemFont
-	var _mono_font: SystemFont
 
 	func _init() -> void:
 		_title_font = SystemFont.new()
@@ -2684,9 +2726,6 @@ class _CashoutSignPlate extends Control:
 		_sub_font = SystemFont.new()
 		_sub_font.font_names = PackedStringArray(["Segoe UI", "Trebuchet MS", "Arial", "DejaVu Sans"])
 		_sub_font.font_weight = 800
-		_mono_font = SystemFont.new()
-		_mono_font.font_names = PackedStringArray(["Consolas", "Courier New", "DejaVu Sans Mono"])
-		_mono_font.font_weight = 700
 
 	func _draw() -> void:
 		var w: float = size.x
@@ -2709,40 +2748,16 @@ class _CashoutSignPlate extends Control:
 
 		# 2) 细微金融科技正交微网格
 		var grid_col: Color = Color(0.36, 0.96, 0.85, 0.065)
-		for gx: int in range(0, int(w), 32):
+		for gx: int in range(0, int(w), 64):
 			draw_line(Vector2(float(gx), 0.0), Vector2(float(gx), h), grid_col, 1.0)
-		for gy: int in range(0, int(h), 24):
+		for gy: int in range(0, int(h), 48):
 			draw_line(Vector2(0.0, float(gy)), Vector2(w, float(gy)), grid_col, 1.0)
 
-		# 3) 防伪安全扭索波纹（Guilloché Security Wave Pattern）
-		var wave_col_a: Color = Color(0.36, 0.98, 0.84, 0.095)
-		var wave_col_b: Color = Color(0.90, 0.74, 0.42, 0.070)
-		for band: int in range(3):
-			var pts_a: PackedVector2Array = PackedVector2Array()
-			var pts_b: PackedVector2Array = PackedVector2Array()
-			var phase: float = float(band) * 1.15
-			for step: int in range(0, 81):
-				var u: float = float(step) / 80.0
-				var x: float = u * w
-				var env: float = sin(u * PI)
-				var ya: float = cy + sin(u * TAU * 6.0 + phase) * (24.0 + band * 12.0) * env
-				var yb: float = cy + cos(u * TAU * 5.0 - phase) * (28.0 + band * 10.0) * env
-				pts_a.append(Vector2(x, ya))
-				pts_b.append(Vector2(x, yb))
-			draw_polyline(pts_a, wave_col_a, 1.4, true)
-			draw_polyline(pts_b, wave_col_b, 1.2, true)
-
-		# 4) 水平微导光条纹
-		for sy: int in range(0, int(h), 8):
-			draw_line(Vector2(0.0, float(sy)), Vector2(w, float(sy)), Color(0.65, 1.0, 0.94, 0.03), 1.0)
-
-		# 5) 工业双层框线（外层薄荷青 + 内层暖黄铜金线 + 四角校准折线）
+		# 薄荷色框线与四角校准折线。
 		var mint_hi: Color = Color("86ffe7")
 		var mint_mid: Color = Color("3adbb8")
 		var brass_hi: Color = Color("f0d18c")
-		var brass_mid: Color = Color("bd8a42")
 		draw_rect(Rect2(14, 12, w - 28, h - 24), Color(mint_mid, 0.52), false, 2.4)
-		draw_rect(Rect2(24, 20, w - 48, h - 40), Color(brass_mid, 0.62), false, 1.5)
 		for sx: float in [-1.0, 1.0]:
 			for sy: float in [-1.0, 1.0]:
 				var ox: float = 28.0 if sx < 0.0 else w - 28.0
@@ -2750,31 +2765,17 @@ class _CashoutSignPlate extends Control:
 				draw_line(Vector2(ox, oy), Vector2(ox - sx * 38.0, oy), mint_hi, 3.0)
 				draw_line(Vector2(ox, oy), Vector2(ox, oy - sy * 28.0), mint_hi, 3.0)
 
-		# 6) 左右精密装饰标尺线与刻度（Calibration Scale Rules）
+		# 两侧对称短线与菱形。
 		for side: float in [-1.0, 1.0]:
-			var rail_x: float = 78.0 if side < 0.0 else w - 78.0
-			draw_line(Vector2(rail_x, 56.0), Vector2(rail_x, h - 40.0), Color(brass_hi, 0.72), 2.2)
-			for t_i: int in range(9):
-				var ty: float = lerpf(60.0, h - 44.0, float(t_i) / 8.0)
-				var major: bool = (t_i % 4 == 0)
-				var tick_len: float = 26.0 if major else (16.0 if t_i % 2 == 0 else 9.0)
-				var t_col: Color = mint_hi if major else Color(mint_mid, 0.68)
-				draw_line(Vector2(rail_x, ty), Vector2(rail_x + side * tick_len, ty), t_col, 2.2 if major else 1.4)
-			# 内侧指向主标题的三条水平精密饰线
 			var inner_start: float = 112.0 if side < 0.0 else w - 112.0
 			var inner_end: float = 246.0 if side < 0.0 else w - 246.0
-			draw_line(Vector2(inner_start, cy - 26.0), Vector2(inner_end, cy - 26.0), Color(mint_mid, 0.55), 1.8)
 			draw_line(Vector2(inner_start, cy - 14.0), Vector2(inner_end - side * 24.0, cy - 14.0), Color(brass_hi, 0.78), 2.4)
-			draw_line(Vector2(inner_start, cy - 2.0), Vector2(inner_end - side * 44.0, cy - 2.0), Color(mint_mid, 0.45), 1.4)
 			# 微型菱形瞄准标
 			var dm: Vector2 = Vector2(inner_end - side * 12.0, cy - 14.0)
 			draw_colored_polygon(PackedVector2Array([
 				dm + Vector2(0, -6), dm + Vector2(6, 0), dm + Vector2(0, 6), dm + Vector2(-6, 0)
 			]), brass_hi)
 
-		# 角落防伪微型编号（位于标尺线上方独立安全区，零重叠）
-		draw_string(_mono_font, Vector2(46, 44), "TITO-IV", HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(mint_hi, 0.78))
-		draw_string(_mono_font, Vector2(w - 116, 44), "SEC-04", HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(brass_hi, 0.82))
 
 		# 7) 主标题 "CASH OUT"（高对比背光荧光青白字 + 立体暗影 + 柔和薄荷光晕）
 		var title: String = "CASH OUT"
@@ -2802,7 +2803,6 @@ class _CashoutSignPlate extends Control:
 			var ix: float = cx + side * (sub_sz.x * 0.5 + 18.0)
 			var ox: float = 112.0 if side < 0.0 else w - 112.0
 			draw_line(Vector2(ix, rule_y), Vector2(ox, rule_y), Color(brass_hi, 0.80), 2.0)
-			draw_line(Vector2(ix + side * 10.0, rule_y + 5.0), Vector2(ox - side * 18.0, rule_y + 5.0), Color(mint_mid, 0.45), 1.2)
 		draw_string_outline(_sub_font, sub_pos + Vector2(1.0, 1.5), sub, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_px, 5, Color("041216"))
 		draw_string(_sub_font, sub_pos, sub, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_px, Color("f3dc9e"))
 

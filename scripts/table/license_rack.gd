@@ -1,6 +1,8 @@
 extends Node3D
 class_name LicenseRack
 
+const Detail = preload("res://scripts/scene/machined_detail.gd")
+
 ## 右侧墙面实体「项目执照陈列与管理架」：
 ## 挂载于 Room/RightShelf/LicenseRack，动态读取 GameModeRegistry.get_all_modes()，
 ## 以典藏胡桃木 + 拉丝黄铜多层装裱立式执照牌陈列全部项目，支持特写检视、购照解锁与一键切换激活态。
@@ -517,6 +519,26 @@ func _refresh_plaque(index: int) -> void:
 #region Procedural 3D Builders
 
 func _build_rack_dressing() -> void:
+	var fittings: Detail = Detail.new()
+	# 展架的上楣和立柱从搁板后沿起，不进入执照牌悬停翻转的范围。
+	fittings.block(Vector3(0, 387, -161), Vector3(1234, 21, 32), _walnut_dark_mat, 5)
+	fittings.block(Vector3(0, 388, -144), Vector3(1228, 5, 5), _brass_mat, 1)
+	for side: int in [-1, 1]:
+		var x: float = side * 591
+		fittings.disc(Vector3(x, 210, -79), 20, 345, _walnut_mat, Basis.IDENTITY)
+		for j: int in range(-1, 2):
+			fittings.block(Vector3(x + j * 10, 212, -61), Vector3(4, 273, 8), Detail.bronze(), 2)
+		for y: int in [48, 67, 353, 371]:
+			fittings.disc(Vector3(x, y, -79), 26, 13, _brass_mat, Basis.IDENTITY)
+			fittings.ring(Vector3(x, y, -79), 28, 24, 6, _gold_mat, Basis.IDENTITY)
+		fittings.block(Vector3(x, 384, -118), Vector3(59, 28, 108), _walnut_mat, 6)
+		fittings.disc(Vector3(x, 399, -79), 25, 10, Detail.bronze(), Basis.IDENTITY)
+		fittings.append(_geo.dome(0.019, 0.024, 16, 8), Vector3(x, 404, -79), _gold_mat)
+		for j: int in range(3):
+			fittings.block(Vector3(side * (552 - j * 12), 427 + 10 * j, -149), Vector3(106 - 24 * j, 6, 13), _brass_mat, 2)
+		for j: int in range(5):
+			fittings.block(Vector3(side * (328 + j * 16), 448, -135), Vector3(5, 14 - j * 2, 4), _gold_mat, 1)
+	fittings.finish(self, "GalleryColumns")
 	# 1) 典藏绒布展台垫 + 阶梯胡桃木/拉丝黄铜镶边与四角铆钉（严贴 y = 0.032，止于前护栏后方）
 	_box(self, Vector3(0.0, SHELF_TOP_Y + 0.0014, 0.018), Vector3(1.26, 0.0028, 0.194), _velvet_mat, 0.001)
 	_box(self, Vector3(0.0, SHELF_TOP_Y + 0.0026, 0.118), Vector3(1.272, 0.0044, 0.008), _brass_mat, 0.001)
@@ -588,6 +610,10 @@ func _build_rack_dressing() -> void:
 		# 灯罩枢轴节点 + 车削圆筒形黄铜画廊灯罩 + 内嵌暖光柔光灯管
 		var hood: Node3D = Node3D.new()
 		hood.position = Vector3(0.0, 0.014, 0.110)
+		for end: int in [-1, 1]:
+			for k: int in range(3):
+				fittings.ring(Vector3(end * (62 + 8 * k), 0, 0), 16, 12, 4, Detail.bronze(), Detail.ACROSS)
+		fittings.finish(hood, "ShadeCollars")
 		hood.rotation.x = 0.44
 		lamp.add_child(hood)
 		var shade_cyl: MeshInstance3D = _mesh(hood, Vector3.ZERO, _geo.cylinder(0.014, 0.175), _brass_mat)
@@ -713,6 +739,21 @@ func _build_single_plaque(index: int, cfg: GameModeConfig, slot_x: float, scale_
 	var frame_border: float = 0.016
 	var inner_w: float = w - frame_border * 2.0
 	var inner_h: float = h - frame_border * 2.0
+	var tooling: Detail = Detail.new()
+	tooling.rim(Vector3(0, cy * 1000, 14), Vector2(w, h) * 1000 - Vector2.ONE * 18, 3, 3, 9, _brass_mat)
+	for s: int in [-1, 1]:
+		for end: int in [-1, 1]:
+			var p: Vector3 = Vector3(s * (500 * w - 8), cy * 1000 + end * 86, 14)
+			tooling.block(p, Vector3(12, 63, 5), _dark_steel_mat, 2)
+			for j: int in range(-2, 3):
+				tooling.block(p + Vector3.UP * j * 11 + Vector3.BACK * 3, Vector3(10, 4, 4), _brass_mat, 1)
+		var boss: Vector3 = Vector3(s * (500 * w - 8), cy * 1000, 16)
+		tooling.disc(boss, 11, 6, Detail.bronze())
+		tooling.screw(boss + Vector3.BACK * 4, 6, _gold_mat, _ink_mat)
+	tooling.finish(pivot, "CertificateEdge")
+	tooling.ring(Vector3(72, 114, 10), 13, 10, 2.5, _gold_mat)
+	tooling.block(Vector3(72, 114, 11), Vector3(6, 6, 1), _wax_red_mat, 0.2, Basis(Vector3.BACK, PI / 4))
+	tooling.finish(pivot, "SealBorder")
 
 	# 层 1：深胡桃木背板 + 一体无缝斜接倒角深胡桃木外框（零拼接缺口、低高光强木纹）
 	_box(pivot, Vector3(0.0, cy, -0.0055), Vector3(w - 0.004, h - 0.004, 0.010), _walnut_dark_mat, 0.002)
@@ -878,6 +919,10 @@ func _build_single_plaque(index: int, cfg: GameModeConfig, slot_x: float, scale_
 	padlock.name = "MetalPadlock"
 	padlock.position = Vector3(0.0, 0.114, 0.0172)
 	lock_overlay.add_child(padlock)
+	tooling.ring(Vector3(0, -3.5, 7.2), 8, 5, 2, _gold_mat)
+	for s: int in [-1, 1]:
+		tooling.block(Vector3(s * 13, -3.5, 6), Vector3(3, 16, 3), Detail.bronze(), 1)
+	tooling.finish(padlock, "Keyway")
 
 	# 真圆弧 U 型镀铬锁梁（_geo.tube 平滑扫掠）
 	var shackle_pts: PackedVector3Array = PackedVector3Array()

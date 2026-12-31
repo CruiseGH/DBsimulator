@@ -154,6 +154,139 @@ func tube(path: PackedVector3Array, radius: float) -> ArrayMesh:
 	return _meshes[key] as ArrayMesh
 
 
+## 沿 X 轴挤出 (Z, Y) 侧剖面凸多边形并生成平滑倒角的一体化楔形壳体（彻底避免多方块硬拼穿模）。
+func beveled_wedge_x(profile_zy: PackedVector2Array, width_x: float, bevel: float = 4.0) -> ArrayMesh:
+	var key: Array = [&"beveled_wedge_x", profile_zy, width_x, bevel]
+	if _meshes.has(key):
+		return _meshes[key] as ArrayMesh
+	var n: int = profile_zy.size()
+	if n < 3:
+		return ArrayMesh.new()
+	# 计算质心与包围盒尺寸，确保外轮廓沿 (Z, Y) 统一顺/逆时针
+	var centroid: Vector2 = Vector2.ZERO
+	var min_zy: Vector2 = profile_zy[0]
+	var max_zy: Vector2 = profile_zy[0]
+	for p: Vector2 in profile_zy:
+		centroid += p
+		min_zy = min_zy.min(p)
+		max_zy = max_zy.max(p)
+	centroid /= float(n)
+	var span_zy: Vector2 = (max_zy - min_zy).max(Vector2.ONE * 0.001)
+	var signed_area: float = 0.0
+	for i: int in range(n):
+		var a: Vector2 = profile_zy[i]
+		var b: Vector2 = profile_zy[(i + 1) % n]
+		signed_area += a.x * b.y - b.x * a.y
+	var pts: PackedVector2Array = profile_zy.duplicate()
+	if signed_area < 0.0:
+		pts.reverse()
+
+	var hw: float = width_x * 0.5
+	var bvl: float = clampf(bevel, 0.0, minf(hw * 0.45, minf(span_zy.x, span_zy.y) * 0.22))
+	var inset_pts: PackedVector2Array = PackedVector2Array()
+	for p: Vector2 in pts:
+		var to_c: Vector2 = centroid - p
+		var dist: float = to_c.length()
+		if dist > 0.0001 and bvl > 0.0:
+			inset_pts.append(p + to_c * minf(0.45, bvl / dist))
+		else:
+			inset_pts.append(p)
+
+	var tool: SurfaceTool = SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	# 两侧平端盖（±X）
+	for side: int in [-1, 1]:
+		var x_cap: float = float(side) * hw
+		var n_cap: Vector3 = Vector3(float(side), 0.0, 0.0)
+		var c3: Vector3 = Vector3(x_cap, centroid.y, centroid.x)
+		var c_uv: Vector2 = (centroid - min_zy) / span_zy
+		for i: int in range(n):
+			var p0: Vector2 = inset_pts[i]
+			var p1: Vector2 = inset_pts[(i + 1) % n]
+			var v0: Vector3 = Vector3(x_cap, p0.y, p0.x)
+			var v1: Vector3 = Vector3(x_cap, p1.y, p1.x)
+			var uv0: Vector2 = (p0 - min_zy) / span_zy
+			var uv1: Vector2 = (p1 - min_zy) / span_zy
+			_emit_tri(tool, c3, v0, v1, c_uv, uv0, uv1, n_cap)
+
+	# 周边主侧面与左右倒角带
+	for i: int in range(n):
+		var j: int = (i + 1) % n
+		var p0: Vector2 = pts[i]
+		var p1: Vector2 = pts[j]
+		var ip0: Vector2 = inset_pts[i]
+		var ip1: Vector2 = inset_pts[j]
+		# CCW in (Z, Y) => outward normal in (Z, Y) is (dy, -dz)
+		var e: Vector2 = p1 - p0
+		var n_zy: Vector2 = Vector2(e.y, -e.x).normalized()
+		var n_face: Vector3 = Vector3(0.0, n_zy.y, n_zy.x)
+		var v_l0: Vector3 = Vector3(-hw + bvl, p0.y, p0.x)
+		var v_l1: Vector3 = Vector3(-hw + bvl, p1.y, p1.x)
+		var v_r0: Vector3 = Vector3(hw - bvl, p0.y, p0.x)
+		var v_r1: Vector3 = Vector3(hw - bvl, p1.y, p1.x)
+		var u0: float = float(i) / float(n)
+		var u1: float = float(i + 1) / float(n)
+		_emit_quad(tool, v_l0, v_r0, v_r1, v_l1, Vector2(0.0, u0), Vector2(1.0, u0), Vector2(1.0, u1), Vector2(0.0, u1), n_face)
+		if bvl > 0.0:
+			var cl0: Vector3 = Vector3(-hw, ip0.y, ip0.x)
+			var cl1: Vector3 = Vector3(-hw, ip1.y, ip1.x)
+			var nl: Vector3 = (n_face + Vector3.LEFT).normalized()
+			_emit_quad(tool, cl0, v_l0, v_l1, cl1, Vector2(0.0, u0), Vector2(0.15, u0), Vector2(0.15, u1), Vector2(0.0, u1), nl)
+			var cr0: Vector3 = Vector3(hw, ip0.y, ip0.x)
+			var cr1: Vector3 = Vector3(hw, ip1.y, ip1.x)
+			var nr: Vector3 = (n_face + Vector3.RIGHT).normalized()
+			_emit_quad(tool, v_r0, cr0, cr1, v_r1, Vector2(0.85, u0), Vector2(1.0, u0), Vector2(1.0, u1), Vector2(0.85, u1), nr)
+
+	tool.generate_tangents()
+	var mesh: ArrayMesh = tool.commit()
+	_meshes[key] = mesh
+	return mesh
+
+
+static func _emit_tri(
+	tool: SurfaceTool,
+	a: Vector3,
+	b: Vector3,
+	c: Vector3,
+	uva: Vector2,
+	uvb: Vector2,
+	uvc: Vector2,
+	out_n: Vector3
+) -> void:
+	tool.set_normal(out_n)
+	if (c - a).cross(b - a).dot(out_n) >= 0.0:
+		tool.set_uv(uva)
+		tool.add_vertex(a)
+		tool.set_uv(uvb)
+		tool.add_vertex(b)
+		tool.set_uv(uvc)
+		tool.add_vertex(c)
+	else:
+		tool.set_uv(uva)
+		tool.add_vertex(a)
+		tool.set_uv(uvc)
+		tool.add_vertex(c)
+		tool.set_uv(uvb)
+		tool.add_vertex(b)
+
+
+static func _emit_quad(
+	tool: SurfaceTool,
+	a: Vector3,
+	b: Vector3,
+	c: Vector3,
+	d: Vector3,
+	uva: Vector2,
+	uvb: Vector2,
+	uvc: Vector2,
+	uvd: Vector2,
+	out_n: Vector3
+) -> void:
+	_emit_tri(tool, a, b, c, uva, uvb, uvc, out_n)
+	_emit_tri(tool, a, c, d, uva, uvc, uvd, out_n)
+
+
 func lettering(caption: String, size: float) -> TextMesh:
 	var key: Array = [&"type", caption, size]
 	if not _meshes.has(key):

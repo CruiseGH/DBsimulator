@@ -63,7 +63,7 @@ func _make_opened_ticket(uid: int, payout: int, near_miss: bool = false) -> Tick
 
 func _test_catalog() -> void:
 	var items: Array[Catalog.ShopItemData] = Catalog.get_all_items()
-	assert(items.size() == 15, "商品目录总数应为 15 款（5 通用 + 5 撕撕乐 + 5 老虎机），实际 %d" % items.size())
+	assert(items.size() == 20, "商品目录总数应为 20 款（5 通用 + 5 撕撕乐 + 5 老虎机 + 5 黑市筹码桌），实际 %d" % items.size())
 	assert(Catalog.get_next_price(Catalog.ID_DEAL_SCANNER, 0) == 45)
 	assert(Catalog.get_next_price(Catalog.ID_PITY_BOWL_UPGRADE, 0) == 50)
 	assert(Catalog.get_next_price(Catalog.ID_PITY_BOWL_UPGRADE, 1) == 130)
@@ -141,21 +141,32 @@ func _test_catalog() -> void:
 		Catalog.ID_SLOT_HEAT_SENSOR,
 		Catalog.ID_SLOT_LUCKY_OIL,
 	]
+	var expected_table_game_ids: Array[String] = [
+		Catalog.ID_BJ_UV_LAMP,
+		Catalog.ID_BJ_CARD_COUNTER,
+		Catalog.ID_BJ_SLEEVE_SWAP,
+		Catalog.ID_BJ_GOLDEN_CHIP,
+		Catalog.ID_BJ_MAGNETIC_SHOE,
+	]
 
 	var global_items: Array[Catalog.ShopItemData] = Catalog.get_global_items()
 	var pull_tab_items: Array[Catalog.ShopItemData] = Catalog.get_game_specific_items(Catalog.GAME_ID_PULL_TAB)
 	var slot_items: Array[Catalog.ShopItemData] = Catalog.get_game_specific_items(Catalog.GAME_ID_SLOT_MACHINE)
+	var table_game_items: Array[Catalog.ShopItemData] = Catalog.get_game_specific_items(Catalog.GAME_ID_TABLE_GAME)
 	assert(global_items.size() == 5, "全馆通用道具应恰好为 5 款，实际 %d" % global_items.size())
 	assert(pull_tab_items.size() == 5, "撕撕乐专精道具应恰好为 5 款，实际 %d" % pull_tab_items.size())
 	assert(slot_items.size() == 5, "老虎机专精道具应恰好为 5 款，实际 %d" % slot_items.size())
+	assert(table_game_items.size() == 5, "黑市筹码桌专精道具应恰好为 5 款，实际 %d" % table_game_items.size())
 	assert(Catalog.get_game_specific_items("future_slot_demo").is_empty(), "未注册项目专精池应为空")
 	assert(Catalog.get_game_display_name(Catalog.GAME_ID_PULL_TAB) == "撕撕乐")
 	assert(Catalog.get_game_display_name(Catalog.GAME_ID_SLOT_MACHINE) == "赌场老虎机")
+	assert(Catalog.get_game_display_name(Catalog.GAME_ID_TABLE_GAME) == "黑市筹码桌")
 	assert(not Catalog.get_game_display_name("future_slot_demo").is_empty(), "未知项目 ID 应返回非空兜底名称")
 
 	var global_count: int = 0
 	var pull_specific_count: int = 0
 	var slot_specific_count: int = 0
+	var table_specific_count: int = 0
 	for item: Catalog.ShopItemData in items:
 		if item.scope == Catalog.SCOPE_GLOBAL:
 			global_count += 1
@@ -172,12 +183,16 @@ func _test_catalog() -> void:
 				slot_specific_count += 1
 				assert(expected_slot_ids.has(item.item_id), "不应归为老虎机专精池的道具: %s" % item.item_id)
 				assert(item.scope_label == "老虎机专精", "专精道具 scope_label 应为老虎机专精: %s" % item.item_id)
+			elif item.game_id == Catalog.GAME_ID_TABLE_GAME:
+				table_specific_count += 1
+				assert(expected_table_game_ids.has(item.item_id), "不应归为黑市筹码桌专精池的道具: %s" % item.item_id)
+				assert(item.scope_label == "黑市筹码桌专精", "专精道具 scope_label 应为黑市筹码桌专精: %s" % item.item_id)
 			else:
 				assert(false, "未知专精项目 game_id: %s (%s)" % [item.game_id, item.item_id])
 			assert(not Catalog.is_global_item(item.item_id))
 		else:
 			assert(false, "未知作用域: %s (%s)" % [item.scope, item.item_id])
-	assert(global_count == 5 and pull_specific_count == 5 and slot_specific_count == 5)
+	assert(global_count == 5 and pull_specific_count == 5 and slot_specific_count == 5 and table_specific_count == 5)
 
 	# 15 款道具通俗化文案与旧晦涩术语禁含校验
 	var banned_terms: Array[String] = ["连黑", "听牌", "抱闸", "预计返奖率"]

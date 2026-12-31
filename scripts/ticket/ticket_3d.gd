@@ -351,22 +351,30 @@ func _paper_edge(width: float, height: float) -> ArrayMesh:
 	var hw: float = width * 0.5
 	var hh: float = height * 0.5
 	var corners: Array[Vector2] = [Vector2(-hw,hh), Vector2(hw,hh), Vector2(hw,-hh), Vector2(-hw,-hh)]
+	var layers: PackedFloat32Array = PackedFloat32Array([0.0, 0.15, 0.24, 0.78, 0.85, 1.0])
 	var offset: int = 0
 	for i: int in range(4):
 		var a: Vector2 = corners[i]
 		var b: Vector2 = corners[(i+1)%4]
-		var steps: int = 32 if a.x == b.x else 1
+		var steps: int = 64 if a.x == b.x else 32
 		var normal: Vector3 = Vector3(a.y - b.y, b.x - a.x, 0.0).normalized()
 		for j: int in range(steps + 1):
 			var point: Vector2 = a.lerp(b, float(j) / steps)
-			for side: float in [0.0, 1.0]:
+			# 两面印纸、压胶层和略凸出的纸芯。首尾保持与面片共边。
+			var bulge: float = 0.00009 + 0.00004 * sin(17.0 * j + i)
+			if j == 0 or j == steps:
+				bulge = 0.0
+			for layer: int in range(layers.size()):
+				var side: float = layers[layer]
 				tool.set_normal(normal)
-				tool.set_uv(Vector2(0.0, side))
-				tool.add_vertex(Vector3(point.x, point.y, (side - 0.5) * TICKET_THICKNESS))
-			if j > 0:
-				for k: int in [-2,0,-1,0,1,-1]:
-					tool.add_index(offset + k)
-			offset += 2
+				tool.set_uv(Vector2(a.distance_to(point) * 1000.0, side))
+				var lip: float = bulge if layer in [2, 3] else 0.0
+				tool.add_vertex(Vector3(point.x, point.y, (side - 0.5) * TICKET_THICKNESS) + normal * lip)
+				if j > 0 and layer > 0:
+					var prev: int = offset - layers.size()
+					for k: int in [prev - 1, offset - 1, prev, offset - 1, offset, prev]:
+						tool.add_index(k)
+				offset += 1
 	return tool.commit()
 
 

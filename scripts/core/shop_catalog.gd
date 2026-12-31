@@ -1,7 +1,7 @@
 extends RefCounted
 class_name ShopCatalog
 
-## 黑市保险柜商品目录：集中定义 15 款道具（上层通用 5 选 3，下层按当前玩法专精 5 选 3）。
+## 黑市保险柜商品目录：集中定义 20 款道具（上层通用 5 选 3，下层按当前玩法专精 5 选 3）。
 
 const TYPE_PERMANENT: String = "permanent"
 const TYPE_TIERED: String = "tiered"
@@ -15,10 +15,12 @@ const SCOPE_LICENSE: String = "license"
 const GAME_ID_ALL: String = "all"
 const GAME_ID_PULL_TAB: String = "pull_tab"
 const GAME_ID_SLOT_MACHINE: String = "slot_machine"
+const GAME_ID_TABLE_GAME: String = "table_game"
 
 const LABEL_SCOPE_GLOBAL: String = "全馆通用"
 const LABEL_SCOPE_PULL_TAB: String = "撕撕乐专精"
 const LABEL_SCOPE_SLOT_MACHINE: String = "老虎机专精"
+const LABEL_SCOPE_TABLE_GAME: String = "黑市筹码桌专精"
 const LABEL_SCOPE_LICENSE: String = "项目执照"
 
 const ID_DEAL_SCANNER: String = "deal_scanner"
@@ -36,6 +38,11 @@ const ID_SLOT_WEIGHTED_LEVER: String = "slot_weighted_lever"
 const ID_SLOT_MAGNETIC_BRAKE: String = "slot_magnetic_brake"
 const ID_SLOT_HEAT_SENSOR: String = "slot_heat_sensor"
 const ID_SLOT_LUCKY_OIL: String = "slot_lucky_oil"
+const ID_BJ_UV_LAMP: String = "bj_uv_lamp"
+const ID_BJ_CARD_COUNTER: String = "bj_card_counter"
+const ID_BJ_SLEEVE_SWAP: String = "bj_sleeve_swap"
+const ID_BJ_GOLDEN_CHIP: String = "bj_golden_chip"
+const ID_BJ_MAGNETIC_SHOE: String = "bj_magnetic_shoe"
 
 const VIP_CASHOUT_THRESHOLD: int = 100
 const VIP_CASHOUT_BONUS_RATE: float = 0.12
@@ -69,6 +76,10 @@ const SLOT_TURBO_MAX_BET_MULT: int = 3
 const SLOT_MAGNETIC_BRAKE_LV1: float = 0.18
 const SLOT_MAGNETIC_BRAKE_LV2: float = 0.35
 const SLOT_HEAT_ANNEAL_COST: int = 10
+
+const BJ_MAGNETIC_SHOE_LV1: float = 0.18
+const BJ_MAGNETIC_SHOE_LV2: float = 0.35
+const BJ_FORCE_RESHUFFLE_COST: int = 10
 
 const SHOP_TOP_SLOT_COUNT: int = 3
 const SHOP_BOTTOM_SLOT_COUNT: int = 3
@@ -281,6 +292,16 @@ static func get_slot_magnetic_brake_chance(upgrade_level: int) -> float:
 			return SLOT_MAGNETIC_BRAKE_LV2
 		_:
 			return SLOT_MAGNETIC_BRAKE_LV2 if upgrade_level > 2 else 0.0
+
+
+static func get_bj_magnetic_shoe_chance(upgrade_level: int) -> float:
+	match upgrade_level:
+		1:
+			return BJ_MAGNETIC_SHOE_LV1
+		2:
+			return BJ_MAGNETIC_SHOE_LV2
+		_:
+			return BJ_MAGNETIC_SHOE_LV2 if upgrade_level > 2 else 0.0
 
 
 static func get_cold_streak_stacks(loss_streak: int) -> int:
@@ -554,6 +575,92 @@ static func _ensure_initialized() -> void:
 			1,
 			1,
 			Color("#ffbe3b")
+		),
+		# 下层：黑市筹码桌专精池（5 款）
+		_make_item(
+			ID_BJ_UV_LAMP,
+			"UV 透视灯",
+			"UV 透视灯",
+			"在赌桌上方架设紫光透视灯，牌局全程常亮显露庄家暗牌的点数与花色。",
+			TYPE_PERMANENT,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_TABLE_GAME,
+			LABEL_SCOPE_TABLE_GAME,
+			[135],
+			1,
+			0,
+			"bj_uv_lamp",
+			1,
+			0,
+			Color("#b86bff")
+		),
+		_make_item(
+			ID_BJ_CARD_COUNTER,
+			"脉冲记牌器",
+			"脉冲记牌器",
+			"实时显示 6 副牌靴 Hi-Lo 真数与高牌占比，并解锁中槽机台 $10 强制洗新靴按键。",
+			TYPE_PERMANENT,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_TABLE_GAME,
+			LABEL_SCOPE_TABLE_GAME,
+			[115],
+			1,
+			0,
+			"bj_card_counter",
+			1,
+			1,
+			Color("#55ffda")
+		),
+		_make_item(
+			ID_BJ_SLEEVE_SWAP,
+			"袖口藏牌器",
+			"袖口藏牌 +3",
+			"每套 3 次充能（可叠加）。开启桌边 AUTO 开关后，要牌或加倍爆牌瞬间自动消耗 1 次，从剩余牌靴偷换一张最贴近 21 点且不爆的牌。",
+			TYPE_CONSUMABLE,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_TABLE_GAME,
+			LABEL_SCOPE_TABLE_GAME,
+			[85],
+			999,
+			3,
+			"bj_sleeve_swap",
+			1,
+			2,
+			Color("#ff6b6b")
+		),
+		_make_item(
+			ID_BJ_GOLDEN_CHIP,
+			"赌王金筹",
+			"赌王金筹",
+			"天牌 Blackjack 赔率由 3:2 提升至 2:1（桌布烫金标识同步升级），并解锁任意手牌与分牌后加倍（DAS）。",
+			TYPE_PERMANENT,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_TABLE_GAME,
+			LABEL_SCOPE_TABLE_GAME,
+			[165],
+			1,
+			0,
+			"bj_golden_chip",
+			1,
+			0,
+			Color("#ffd54f")
+		),
+		_make_item(
+			ID_BJ_MAGNETIC_SHOE,
+			"磁控发牌靴",
+			"磁控发牌靴",
+			"玩家要牌或加倍时有概率暗中窥视牌靴顶 2 张择优发牌，另一张放回靴内保持 312 张守恒：Lv.1 18%，Lv.2 35%。",
+			TYPE_TIERED,
+			SCOPE_GAME_SPECIFIC,
+			GAME_ID_TABLE_GAME,
+			LABEL_SCOPE_TABLE_GAME,
+			[120, 240],
+			2,
+			0,
+			"bj_magnetic_shoe",
+			1,
+			1,
+			Color("#45f2ff")
 		),
 	]
 	for item: ShopItemData in defs:

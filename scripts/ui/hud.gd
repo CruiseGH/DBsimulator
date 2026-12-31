@@ -47,6 +47,8 @@ var _near_miss_tape_badge: PanelContainer
 var _near_miss_tape_label: Label
 var _slot_lucky_oil_badge: PanelContainer
 var _slot_lucky_oil_label: Label
+var _bj_sleeve_swap_badge: PanelContainer
+var _bj_sleeve_swap_label: Label
 var _cold_streak_badge: PanelContainer
 var _policy_meter: ProgressBar
 var _cold_streak_label: Label
@@ -72,6 +74,9 @@ var _table_controls_panel: PanelContainer
 var _quick_tear_btn: Button
 var _auto_tear_btn: Button
 var _flip_btn: Button
+
+var _bj_hint_panel: PanelContainer
+var _bj_hint_label: Label
 
 var _cashout_bar: PanelContainer
 var _cashout_action_btn: Button
@@ -149,6 +154,8 @@ func _ready() -> void:
 	EventBus.ticket_finished.connect(_on_ticket_finished)
 	EventBus.slot_spin_finished.connect(_on_slot_spin_finished)
 	EventBus.slot_state_changed.connect(_on_slot_state_changed)
+	EventBus.blackjack_round_finished.connect(_on_blackjack_round_finished)
+	EventBus.blackjack_state_changed.connect(_on_blackjack_state_changed)
 	EventBus.payout_voucher_added.connect(_on_payout_voucher_added)
 	EventBus.payout_vouchers_cashed.connect(_on_winning_tickets_cashed)
 	EventBus.station_changed.connect(_on_station_changed)
@@ -460,6 +467,9 @@ func _build_top_left_card() -> void:
 	_slot_lucky_oil_label = _make_label("", 14, Color.WHITE, true)
 	_slot_lucky_oil_badge = _make_charge_badge("SlotLuckyOilBadge", "幸运润滑油", _slot_lucky_oil_label, COLOR_LIME)
 	top_left_stack.add_child(_slot_lucky_oil_badge)
+	_bj_sleeve_swap_label = _make_label("", 14, Color.WHITE, true)
+	_bj_sleeve_swap_badge = _make_charge_badge("BjSleeveSwapBadge", "袖口藏牌器", _bj_sleeve_swap_label, Color("#ff6b6b"))
+	top_left_stack.add_child(_bj_sleeve_swap_badge)
 
 	# 连输加奖保险单显示当前加成和距下一档的进度
 	_cold_streak_badge = PanelContainer.new()
@@ -661,6 +671,7 @@ func _build_bottom_action_area() -> void:
 	center_holder.add_child(_machine_hint)
 
 	_build_table_bottom_bar(center_holder)
+	_build_blackjack_bottom_hint(center_holder)
 	_build_cashout_bottom_bar(center_holder)
 	_build_vault_bottom_bar(center_holder)
 	_build_license_bottom_bar(center_holder)
@@ -742,6 +753,26 @@ func _build_table_bottom_bar(parent: CenterContainer) -> void:
 		EventBus.flip_ticket_requested.emit()
 	)
 	hbox.add_child(_flip_btn)
+
+
+func _build_blackjack_bottom_hint(parent: CenterContainer) -> void:
+	_bj_hint_panel = PanelContainer.new()
+	_bj_hint_panel.name = "BlackjackTableHintBar"
+	_bj_hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bj_hint_panel.visible = false
+	_bj_hint_panel.add_theme_stylebox_override("panel", _make_panel_style(
+		Color(0.086, 0.039, 0.125, 0.78),
+		Color(0.96, 0.72, 0.25, 0.55),
+		1,
+		10,
+		14.0,
+		4.0
+	))
+	parent.add_child(_bj_hint_panel)
+
+	_bj_hint_label = _make_label("", 13, COLOR_AMBER_BRIGHT, true)
+	_bj_hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bj_hint_panel.add_child(_bj_hint_label)
 
 
 func _build_cashout_bottom_bar(parent: CenterContainer) -> void:
@@ -1035,6 +1066,19 @@ func _on_slot_spin_finished(_result: SlotSpinResult) -> void:
 
 func _on_slot_state_changed(_state: Dictionary) -> void:
 	_refresh_stats()
+	_schedule_bankruptcy_check()
+
+
+func _on_blackjack_round_finished(_result: BlackjackRoundResult) -> void:
+	_refresh_stats()
+	_refresh_cashout_bar()
+	_refresh_table_bar(GameState.table_state)
+	_schedule_bankruptcy_check()
+
+
+func _on_blackjack_state_changed(_state: Dictionary) -> void:
+	_refresh_stats()
+	_refresh_table_bar(GameState.table_state)
 	_schedule_bankruptcy_check()
 
 
@@ -1360,10 +1404,13 @@ func _refresh_mode_badges() -> void:
 	var mode: String = GameState.active_game_mode
 	var tape: int = GameState.near_miss_tape_charges
 	var oil: int = GameState.slot_lucky_oil_charges
+	var sleeve: int = GameState.bj_sleeve_swap_charges
 	_near_miss_tape_badge.visible = mode == GameModeRegistry.MODE_PULL_TAB and tape > 0
 	_slot_lucky_oil_badge.visible = mode == GameModeRegistry.MODE_SLOT_MACHINE and oil > 0
+	_bj_sleeve_swap_badge.visible = mode == GameModeRegistry.MODE_TABLE_GAME and sleeve > 0
 	_near_miss_tape_label.text = "×%d" % tape
 	_slot_lucky_oil_label.text = "×%d" % oil
+	_bj_sleeve_swap_label.text = "×%d" % sleeve
 
 
 func _refresh_cold_streak_badge() -> void:
@@ -1471,6 +1518,19 @@ func _refresh_stats() -> void:
 
 
 func _refresh_table_bar(state: Dictionary) -> void:
+	if _bj_hint_panel != null:
+		var show_bj: bool = _current_station == "table" and GameState.active_game_mode == GameModeRegistry.MODE_TABLE_GAME
+		_bj_hint_panel.visible = show_bj
+		if show_bj and _bj_hint_label != null:
+			var bj_st: Dictionary = GameState.blackjack_state
+			var cur_bet: int = int(bj_st.get("bet", BlackjackConfig.DEFAULT_BET))
+			var sleeve_suffix: String = ""
+			if GameState.bj_sleeve_swap_charges > 0:
+				var auto_on: bool = bool(bj_st.get("auto_sleeve_enabled", true))
+				sleeve_suffix = " [V]袖口:%s" % ("开" if auto_on else "关")
+			_bj_hint_label.text = "筹码 $%d · 注额 $%d · [Space]发牌 [H]要牌 [S]停牌 [D]加倍 [P]分牌 [C]切注 [2]补筹%s" % [
+				GameState.machine_credit, cur_bet, sleeve_suffix
+			]
 	if _table_bar == null:
 		return
 	if _current_station != "table" or GameState.active_game_mode != GameModeRegistry.MODE_PULL_TAB:

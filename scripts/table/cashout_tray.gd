@@ -1,6 +1,8 @@
 extends Node3D
 class_name CashoutTray
 
+const Detail = preload("res://scripts/scene/machined_detail.gd")
+
 ## 兑奖发光托盘与现金回收循环：
 ## 监听 EventBus.ticket_finished 将真实已撕开的中奖彩票（带高亮金边与翻折拉片）整齐叠放至发光托盘（每张 +0.0025m），
 ## 实时更新 WINNINGS: $X 显示，支持点击托盘 / 按 E / UI 按钮一键兑现并播放绿钞飞入视野动画。
@@ -14,7 +16,8 @@ const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 const Catalog = preload("res://scripts/core/shop_catalog.gd")
 
 const STACK_STEP_Y: float = 0.0025
-const CHIP_HEIGHT: float = 0.0052
+const Chips = preload("res://scripts/blackjack/casino_chip_builder.gd")
+const CHIP_HEIGHT: float = Chips.HEIGHT
 const TITO_STACK_STEP_Y: float = 0.0019
 const STACK_BASE_POS: Vector3 = Vector3(0.0, 0.045, 0.14)
 # 保持与 Ticket3D / KarrotsPrint 相同的 512:832 真实彩票比例
@@ -26,7 +29,6 @@ const BREW_FACE_WIDTH: float = 0.090
 const BREW_FACE_HEIGHT: float = 0.180
 const BREW_BORDER_SIZE: Vector3 = Vector3(0.098, 0.0015, 0.188)
 const TITO_SLIP_SIZE: Vector3 = Vector3(0.152, 0.0014, 0.068)
-const CHIP_RADIUS: float = 0.024
 const BILL_SIZE: Vector3 = Vector3(0.148, 0.0024, 0.068)
 const WIN_BAKE_TEX_SIZE: Vector2i = Vector2i(256, 416)
 const BREW_WIN_BAKE_TEX_SIZE: Vector2i = Vector2i(256, 512)
@@ -71,9 +73,7 @@ var _tito_paper_mat: StandardMaterial3D
 var _tito_face_mat: StandardMaterial3D
 var _tito_header_mat: StandardMaterial3D
 var _tito_ink_mat: StandardMaterial3D
-var _chip_stripe_mat: StandardMaterial3D
-var _chip_inlay_mat: StandardMaterial3D
-var _chip_tier_mats: Dictionary = {}
+var _chips: Chips = Chips.new()
 var _overflow_slab_mat: StandardMaterial3D
 var _geo: Geometry = Geometry.new()
 var _surfaces: Surfaces = Surfaces.new()
@@ -93,9 +93,6 @@ var _tito_body_mesh: BoxMesh
 var _tito_face_mesh: PlaneMesh
 var _tito_header_mesh: BoxMesh
 var _overflow_slab_mesh: BoxMesh
-var _chip_cyl_mesh: CylinderMesh
-var _chip_inlay_mesh: CylinderMesh
-var _chip_stripe_mesh: BoxMesh
 var _bill_mesh: BoxMesh
 var _bill_frame_mesh: BoxMesh
 var _bill_strap_mesh: BoxMesh
@@ -132,6 +129,9 @@ var _dice_tween: Tween
 var _dice_fx_time: float = 0.0
 var _dice_fx_won: bool = true
 var _tray_light: OmniLight3D
+var _return_drum: Node3D
+var _scan_bridge: Node3D
+var _scan_time: float = 0.0
 var _click_area: Area3D
 
 var _pending_total: int = 0
@@ -145,6 +145,7 @@ func _ready() -> void:
 	_at_cashout = GameState.current_station == "cashout"
 	_init_resources()
 	_build_tray_visuals()
+	_build_scan_bridge()
 	_build_click_area()
 
 	EventBus.payout_voucher_added.connect(_on_payout_voucher_added)
@@ -170,7 +171,28 @@ func _exit_tree() -> void:
 		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 
 
+func _build_scan_bridge() -> void:
+	var d: Detail = Detail.new()
+	d.drum(385, 8, 6, _guide_steel_mat, _guide_brass_mat)
+	_return_drum = d.finish(self, "PayoutDrum")
+	_return_drum.position = Vector3(0, 0.052, -0.096)
+	for side: int in [-1, 1]:
+		var x: float = side * 237.0
+		d.block(Vector3(x, 0, 0), Vector3(31, 19, 39), Detail.bronze(), 5)
+		d.block(Vector3(x, 10, 0), Vector3(18, 4, 25), _guide_steel_mat, 2)
+		d.block(Vector3(x, 13, 0), Vector3(14, 3, 5), _rim_mat, 1)
+		d.disc(Vector3(side * 220, 1, 0), 8, 5, _rim_mat, Detail.ACROSS)
+	d.block(Vector3(0, 1, 0), Vector3(440, 1.6, 4), _rim_mat, 0.7)
+	_scan_bridge = d.finish(self, "OpticalSweep")
+	_scan_bridge.position = Vector3(0, 0.055, -0.005)
+
+
 func _process(delta: float) -> void:
+	if _scan_time > 0.0:
+		var step: float = minf(delta, _scan_time)
+		_scan_time -= step
+		_scan_bridge.position.z = -0.005 + 0.29 * sin(PI * _scan_time / 0.72)
+		_return_drum.rotation.x += step * 19.0
 	var has_vip_vis: bool = _vip_card != null and _vip_card.visible
 	var has_dice_vis: bool = _dice_prop != null and _dice_prop.visible
 	if _pending_total <= 0 and not _hovered and not has_vip_vis and not has_dice_vis and _vip_fx_time <= 0.0 and _dice_fx_time <= 0.0:
@@ -485,6 +507,8 @@ func _on_upgrade_state_changed(item_id: String, _value: int) -> void:
 
 
 func _on_game_reset() -> void:
+	_scan_time = 0
+	_scan_bridge.position.z = -0.005
 	_reset_card()
 	_reset_dice_pose()
 	_clear_ticket_stack()
@@ -516,6 +540,7 @@ func _on_payout_voucher_added(voucher: PayoutVoucher) -> void:
 
 
 func _on_winning_tickets_cashed(_total_amount: int, _ticket_count: int) -> void:
+	_scan_time = 0.72
 	if _suppress_cashed_callback:
 		return
 	if _stacked_tickets.is_empty() and _pending_total == 0:
@@ -572,8 +597,8 @@ func _stack_voucher(voucher: PayoutVoucher, animate: bool) -> void:
 			item_node = _build_casino_chip_stack_mesh(voucher, chip_count)
 			item_node.name = "WinCasinoChip_%d_%d" % [stack_index, voucher.voucher_id]
 			# 筹码整齐叠在发光托盘右侧偏前区域，与纸质凭证形成高质感混堆
-			var chip_x: float = STACK_BASE_POS.x + 0.132 + randf_range(-0.008, 0.008)
-			var chip_z: float = STACK_BASE_POS.z + 0.036 + randf_range(-0.008, 0.008)
+			var chip_x: float = STACK_BASE_POS.x + 0.174 + randf_range(-0.003, 0.003)
+			var chip_z: float = STACK_BASE_POS.z + 0.103 + randf_range(-0.003, 0.003)
 			target_pos = Vector3(chip_x, STACK_BASE_POS.y + _chip_column_height, chip_z)
 			_chip_column_height += float(chip_count) * CHIP_HEIGHT
 			_stack_top_y = maxf(_stack_top_y, STACK_BASE_POS.y + _chip_column_height)
@@ -657,74 +682,20 @@ func _chip_count_for_payout(payout: int) -> int:
 	return 1
 
 
-func _get_chip_tier_material(payout: int) -> StandardMaterial3D:
-	var tier_key: String = "emerald"
-	var tint: Color = Color("#1f9d60")
-	if payout >= 1000:
-		tier_key = "platinum"
-		tint = Color("#b86bff")
-	elif payout >= 500:
-		tier_key = "obsidian_gold"
-		tint = Color("#201c2c")
-	elif payout >= 100:
-		tier_key = "ruby"
-		tint = Color("#c82643")
-	if not _chip_tier_mats.has(tier_key):
-		var mat: StandardMaterial3D = StandardMaterial3D.new()
-		mat.albedo_color = tint
-		mat.roughness = 0.34
-		mat.metallic = 0.28
-		mat.emission_enabled = true
-		mat.emission = tint.lightened(0.22)
-		mat.emission_energy_multiplier = 0.24
-		_chip_tier_mats[tier_key] = mat
-	return _chip_tier_mats[tier_key] as StandardMaterial3D
-
-
 func _build_casino_chip_stack_mesh(voucher: PayoutVoucher, chip_count: int) -> Node3D:
 	var stack: Node3D = Node3D.new()
-	var body_mat: StandardMaterial3D = _get_chip_tier_material(voucher.payout)
-	var accent_mat: StandardMaterial3D = _jackpot_border_mat if voucher.payout >= 500 else _chip_stripe_mat
-
+	var payout: int = voucher.payout
+	var tier: int = 1000 if payout >= 1000 else (500 if payout >= 500 else (100 if payout >= 100 else 25))
 	for i: int in range(chip_count):
-		var chip: Node3D = Node3D.new()
-		chip.name = "Chip_%d" % i
-		chip.position = Vector3(
-			randf_range(-0.0014, 0.0014),
-			CHIP_HEIGHT * 0.5 + float(i) * CHIP_HEIGHT,
-			randf_range(-0.0014, 0.0014)
-		)
-		chip.rotation.y = float(i) * 0.42
-		stack.add_child(chip)
-
-		var disc: MeshInstance3D = MeshInstance3D.new()
-		disc.mesh = _chip_cyl_mesh
-		disc.material_override = body_mat
-		chip.add_child(disc)
-
-		var inlay: MeshInstance3D = MeshInstance3D.new()
-		inlay.mesh = _chip_inlay_mesh
-		inlay.material_override = _chip_inlay_mat
-		inlay.position = Vector3(0.0, 0.00025, 0.0)
-		chip.add_child(inlay)
-
-		for s: int in range(3):
-			var stripe: MeshInstance3D = MeshInstance3D.new()
-			stripe.mesh = _chip_stripe_mesh
-			stripe.material_override = accent_mat
-			stripe.rotation.y = float(s) * (PI / 3.0)
-			chip.add_child(stripe)
-
-	var top_lbl: Label3D = Label3D.new()
-	top_lbl.font = _font
-	top_lbl.font_size = 38
-	top_lbl.pixel_size = 0.00032
-	top_lbl.position = Vector3(0.0, float(chip_count) * CHIP_HEIGHT + 0.0008, 0.0)
-	top_lbl.rotation.x = -PI * 0.5
-	top_lbl.modulate = Color("#1b1309")
-	top_lbl.text = "$%d" % voucher.payout
-	stack.add_child(top_lbl)
-
+		var chip: Node3D = _chips.build(stack, payout if i == chip_count - 1 else tier, i, tier)
+		chip.position.x = randf_range(-0.0014, 0.0014)
+		chip.position.z = randf_range(-0.0014, 0.0014)
+		if payout >= 500:
+			var accent: MeshInstance3D = MeshInstance3D.new()
+			accent.mesh = _geo.lathe(PackedVector2Array([Vector2(0.0176, Chips.HEIGHT),
+				Vector2(0.0173, Chips.HEIGHT + 0.00003), Vector2(0.017, Chips.HEIGHT)]), 48)
+			accent.material_override = _jackpot_border_mat
+			chip.add_child(accent)
 	return stack
 
 
@@ -1374,6 +1345,8 @@ func _refresh_visuals() -> void:
 	_winnings_label.pixel_size = minf(0.00074, 0.414 / (pixels + 20.0))
 	var has_winnings: bool = _pending_total > 0
 	_winnings_label.modulate = GOLD_BRIGHT if has_winnings else MINT_COLOR
+	# 右侧有筹码凭证时给叠柱留出视线；清台后提示恢复居中。
+	_prompt_label.position.x = -0.095 if _chip_column_height > 0 else 0.0
 	_prompt_label.visible = has_winnings
 	_prompt_label.modulate = Color.WHITE if _hovered else GOLD_BRIGHT
 
@@ -1383,14 +1356,16 @@ func _refresh_visuals() -> void:
 	if _vip_label != null:
 		var has_vip: bool = GameState.has_upgrade(Catalog.ID_VIP_CASHOUT_CARD)
 		_vip_card.visible = has_vip
+		_vip_label.position.x = _prompt_label.position.x
 		_vip_label.visible = has_vip and has_winnings
 		if has_vip and has_winnings:
+			var vip_percent: int = roundi(Catalog.VIP_CASHOUT_BONUS_RATE * 100.0)
 			if vip_bonus > 0:
-				_vip_label.text = "★ VIP +15%% 返利已激活 (+$%d)" % vip_bonus
+				_vip_label.text = "★ VIP +%d%% 返利已激活 (+$%d)" % [vip_percent, vip_bonus]
 				_vip_label.modulate = GOLD_BRIGHT
 			else:
 				var need: int = Catalog.VIP_CASHOUT_THRESHOLD - _pending_total
-				_vip_label.text = "VIP 满$%d返15%%：再差 $%d" % [Catalog.VIP_CASHOUT_THRESHOLD, need]
+				_vip_label.text = "VIP 满$%d返%d%%：再差 $%d" % [Catalog.VIP_CASHOUT_THRESHOLD, vip_percent, need]
 				_vip_label.modulate = Color("#d9a3ff")
 
 	var active_tint: Color = GOLD_COLOR if has_winnings else MINT_COLOR
@@ -1457,21 +1432,6 @@ func _init_resources() -> void:
 
 	_overflow_slab_mesh = BoxMesh.new()
 	_overflow_slab_mesh.size = Vector3(TICKET_BORDER_SIZE.x, 1.0, TICKET_BORDER_SIZE.z)
-
-	_chip_cyl_mesh = CylinderMesh.new()
-	_chip_cyl_mesh.top_radius = CHIP_RADIUS
-	_chip_cyl_mesh.bottom_radius = CHIP_RADIUS
-	_chip_cyl_mesh.height = CHIP_HEIGHT
-	_chip_cyl_mesh.radial_segments = 28
-
-	_chip_inlay_mesh = CylinderMesh.new()
-	_chip_inlay_mesh.top_radius = CHIP_RADIUS * 0.62
-	_chip_inlay_mesh.bottom_radius = CHIP_RADIUS * 0.62
-	_chip_inlay_mesh.height = CHIP_HEIGHT + 0.0003
-	_chip_inlay_mesh.radial_segments = 24
-
-	_chip_stripe_mesh = BoxMesh.new()
-	_chip_stripe_mesh.size = Vector3(CHIP_RADIUS * 2.02, CHIP_HEIGHT * 0.86, 0.005)
 
 	_bill_mesh = BoxMesh.new()
 	_bill_mesh.size = BILL_SIZE
@@ -1616,15 +1576,6 @@ func _init_resources() -> void:
 	_tito_ink_mat = StandardMaterial3D.new()
 	_tito_ink_mat.albedo_color = Color("#14171f")
 	_tito_ink_mat.roughness = 0.84
-
-	_chip_stripe_mat = StandardMaterial3D.new()
-	_chip_stripe_mat.albedo_color = Color("#f7f1de")
-	_chip_stripe_mat.roughness = 0.45
-
-	_chip_inlay_mat = StandardMaterial3D.new()
-	_chip_inlay_mat.albedo_color = Color("#f0d48a")
-	_chip_inlay_mat.metallic = 0.62
-	_chip_inlay_mat.roughness = 0.28
 
 	for theme: TicketThemeData in DefaultThemes.create_all():
 		_themes_by_id[theme.theme_id] = theme

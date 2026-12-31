@@ -85,6 +85,10 @@ void vertex() {
 		float overhang = smoothstep(0.014, 0.052, tail);
 		float settled = 0.000055 * (1.0 - cos(theta)) - 0.00137 * overhang;
 		VERTEX.z += mix(rise, settled, flatten);
+		float fray = (hash21(vec2(floor(UV.x * 152.0), UV.y)) - 0.5)
+			* smoothstep(0.44, 0.5, abs(UV.y - 0.5)) * smoothstep(0.0, 0.004, s);
+		VERTEX.y += fray * 0.00076;
+		VERTEX.z += fray * 0.00042 * (1.0 - flatten);
 	}
 
 	VERTEX.z += bow * y * y;
@@ -111,9 +115,10 @@ void fragment() {
 	// Die-cut outer corners and fuzzy exposed fibers along torn top/bottom perforations.
 	float radius = right_grip ? 3.2 : 1.1;
 	float edge = radius - length(max(vec2(0.0), radius - vec2(dx, dy)));
-	float is_perf_edge = smoothstep(0.95, 0.18, dy / max(dx + 0.25, 0.25));
+	float is_perf_edge = 1.0 - smoothstep(0.18, 0.95, dy / max(dx + 0.25, 0.25));
 	float perf_tooth = 0.5 + 0.5 * sin(mm.x * 3.4 + vnoise(mm * 1.05) * 2.1);
-	float cut_jitter = (grain_fine * 0.19 + grain_micro * 0.11 + perf_tooth * 0.09 * is_perf_edge) * v_lifted;
+	float notch = 1.0 - smoothstep(0.09, 0.23, abs(fract(mm.x / 3.2) - 0.5));
+	float cut_jitter = (grain_fine * 0.26 + grain_micro * 0.13 + notch * 0.48 + perf_tooth * 0.18) * is_perf_edge * v_lifted;
 	if (edge < 0.02 + cut_jitter) {
 		discard;
 	}
@@ -137,12 +142,12 @@ void fragment() {
 		chipboard *= (0.93 + 0.085 * side - 0.045 * UV.y - 0.035 * v_tail_norm);
 
 		// Soft warm light catch across the convex curl arch crest.
-		float arch_band = exp(-pow((v_theta - 1.82) / 0.68, 2.0)) * (1.0 - flatten);
+		float arch_band = exp(-pow(abs(v_theta - 1.82) / 0.68, 2.0)) * (1.0 - flatten);
 		float view_face = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
 		chipboard += vec3(0.97, 0.94, 0.89) * arch_band * (0.145 + 0.085 * view_face);
 
 		// Deep soft crease ambient occlusion hugging the tight inner fold.
-		float inner_bend_ao = smoothstep(1.65, 0.35, v_theta) * smoothstep(0.0, 0.25, v_lifted);
+		float inner_bend_ao = (1.0 - smoothstep(0.35, 1.65, v_theta)) * smoothstep(0.0, 0.25, v_lifted);
 		float hinge_pocket_ao = exp(-v_s_mm * 0.30) * smoothstep(0.15, 0.85, peel_progress);
 		float crease_ao = clamp(inner_bend_ao * 0.34 + hinge_pocket_ao * 0.24, 0.0, 0.48);
 		chipboard *= (1.0 - crease_ao) * (1.0 - 0.14 * flatten);
@@ -150,10 +155,15 @@ void fragment() {
 	} else {
 		paper *= 0.988 - 0.052 * UV.y + 0.036 * grain_fine + 0.020 * sin(5.0 * UV.x);
 		paper *= 1.0 - 0.36 * v_fold - 0.16 * flatten;
+		// 模切短缝和纸面压痕，拉起时变成粗糙的断口。
+		float score = 1.0 - smoothstep(0.20, 0.59, abs(dy - 0.62));
+		float closed = (1.0 - v_lifted) * smoothstep(0.4, 2.5, dx);
+		paper *= 1.0 - score * (0.16 + 0.48 * notch) * closed;
+		paper += vec3(0.12, 0.105, 0.08) * closed * (1.0 - smoothstep(0.02, 0.44, abs(dy - 1.1)));
 	}
 
 	// Exposed white-cream torn paper fiber fringe along the perforation border.
-	float fringe_w = mix(0.22, 0.46 + 0.14 * perf_tooth, is_perf_edge * v_lifted);
+	float fringe_w = mix(0.22, 0.70 + 0.38 * perf_tooth + 0.37 * notch, is_perf_edge * v_lifted);
 	float fringe_blend = smoothstep(0.0, fringe_w, edge + grain_fine * 0.12 * v_lifted);
 	vec3 fringe_col = FRONT_FACING ? vec3(0.89, 0.87, 0.81) : vec3(0.77, 0.75, 0.70);
 	paper = mix(fringe_col, paper, fringe_blend);

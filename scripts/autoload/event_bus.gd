@@ -17,6 +17,7 @@ signal sfx_requested(sfx_name: String, pitch_scale: float)
 signal machine_dispensing_changed(is_dispensing: bool)
 # 两种机台发出提示，HUD 统一显示。
 @warning_ignore("unused_signal")
+signal blackjack_trauma_requested(amount: float)
 signal machine_hint_changed(hint: String)
 
 ## 撕票桌与废票堆状态同步/UI 指令
@@ -75,6 +76,15 @@ signal slot_reel_stopped(reel_index: int, is_near_miss_active: bool)
 signal slot_spin_finished(result: SlotSpinResult)
 signal slot_tito_auto_credited(amount: int, new_credit: int)
 signal slot_state_changed(state: Dictionary)
+
+## 黑市 21 点（执照 #03 黑市筹码桌）
+signal blackjack_round_started(bet_amount: int)
+signal blackjack_round_finished(result: BlackjackRoundResult)
+signal blackjack_state_changed(state: Dictionary)
+signal blackjack_reshuffle_requested()
+signal blackjack_rules_toggle_requested()
+signal blackjack_chip_auto_credited(amount: int, new_credit: int)
+
 ## normal, big_win, jackpot, near_miss
 signal room_celebration_requested(tier: String)
 

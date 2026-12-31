@@ -3,6 +3,7 @@ extends RefCounted
 ## Shop models use millimetres, with +Z towards the viewer. Only the mount converts
 ## to metres. Materials stay local to a build, grain maps are shared across stations.
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
+const Detail = preload("res://scripts/scene/machined_detail.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 const Motion = preload("res://scripts/scene/shop_prop_motion.gd")
 const CLIP_SHADER: Shader = preload("res://assets/shaders/prop_plane_clip.gdshader")
@@ -174,16 +175,19 @@ func _mark_fitted(
 	var label: Label3D = Label3D.new()
 	label.font = _font
 	label.font_size = 64
-	var measure_text: String = caption if not caption.is_empty() else "M"
-	var pixels: float = _font.get_string_size(measure_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 64).x
-	var px_size: float = minf(max_height / 64.0, max_width / maxf(1.0, pixels))
-	label.pixel_size = px_size
 	label.outline_size = 0
 	label.modulate = Color(tint)
 	label.position = pos
-	label.text = caption
+	_set_fitted_text(label, caption, max_height, max_width)
 	parent.add_child(label)
 	return label
+
+
+static func _set_fitted_text(label: Label3D, caption: String, max_height: float, max_width: float) -> void:
+	var measure_text: String = caption if not caption.is_empty() else "M"
+	var pixels: float = label.font.get_string_size(measure_text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.font_size).x
+	label.pixel_size = minf(max_height / label.font_size, max_width / maxf(1.0, pixels))
+	label.text = caption
 
 
 func _turn(parent: Node3D, pos: Vector3, profile: PackedVector2Array, mat: StandardMaterial3D) -> MeshInstance3D:
@@ -221,15 +225,25 @@ func build_display(parent: Node3D, kind: String) -> void:
 		"cashout_dice":
 			build_dice_set(parent, true)
 		"slot_turbo_motor":
-			_build_slot_turbo_motor(_mount(parent, "SlotTurboMotor", 0.72))
+			build_slot_turbo_motor(parent, true)
 		"slot_weighted_lever":
 			_build_slot_weighted_lever(_mount(parent, "SlotWeightedLever", 0.72))
 		"slot_magnetic_brake":
 			_build_slot_magnetic_brake(_mount(parent, "SlotMagneticBrake", 0.72))
 		"slot_heat_sensor":
-			_build_slot_heat_sensor(_mount(parent, "SlotHeatSensor", 0.72))
+			build_slot_heat_sensor(parent, true)
 		"slot_lucky_oil":
-			_build_slot_lucky_oil(_mount(parent, "SlotLuckyOil", 0.72))
+			build_slot_lucky_oil(parent, true)
+		"bj_uv_lamp":
+			build_bj_uv_lamp(parent)
+		"bj_card_counter":
+			build_bj_card_counter(parent)
+		"bj_sleeve_swap":
+			build_bj_sleeve_swap(parent)
+		"bj_golden_chip":
+			build_bj_golden_chip(parent)
+		"bj_magnetic_shoe":
+			build_bj_magnetic_shoe(parent)
 
 
 # Cross sections run from the lower edge through the fuller and spine to the upper edge.
@@ -325,6 +339,20 @@ func build_cutter(parent: Node3D, display: bool) -> void:
 	]), wood)
 	grip.rotation.z = -PI * 0.5
 	grip.scale.z = 0.65
+	var inlay: Detail = Detail.new()
+	for x: int in [-117, -58]:
+		inlay.ring(Vector3(x, 0, 10.6), 5.5, 3.3, 1.4, Detail.bronze())
+	# 仿景泰蓝护手、刀背金丝与指槽两端压箍。
+	var jade: Material = _finish("136459", 0.21, 0.33)
+	for s: int in [-1, 1]:
+		inlay.ring(Vector3(-37, 17 * s, 9), 5.3, 3.6, 3, _gold)
+		inlay.disc(Vector3(-37, 17 * s, 10), 3.6, 2, jade)
+		inlay.wire(PackedVector3Array([Vector3(-25, 6, s * 3.1), Vector3(60, 6, s * 3.0),
+				Vector3(103, 4, s * 2.55), Vector3(120, 1.5, s * 2.1)]), 0.54, _brass)
+	for x: int in [-130, -49]:
+		var band: Basis = Detail.ACROSS.scaled(Vector3(1, 1, 0.65))
+		inlay.ring(Vector3(x, 0, 0), 18.2, 14.8, 2.8, _gold, band)
+	inlay.finish(knife, "GripMarquetry", true)
 	var pommel_mat: StandardMaterial3D = _finish("d99a43" if display else "b17a31", 0.48 if display else 0.68, 0.68, &"brushed")
 	pommel_mat.emission_enabled = true
 	pommel_mat.emission = Color("f79f37")
@@ -334,8 +362,8 @@ func build_cutter(parent: Node3D, display: bool) -> void:
 	]), pommel_mat)
 	pommel.rotation.z = -PI * 0.5
 	pommel.scale.z = 0.66
-	for x: float in [-117.0, -87.0, -58.0]:
-		var depth: float = 9.0 if x == -87.0 else 11.0
+	for x: float in [-117.0, -58.0]:
+		var depth: float = 11.0
 		_part(knife, Vector3(x, 0, 0), _geo.cylinder(3.1, depth * 2), _brass).rotation.x = PI * 0.5
 		_part(knife, Vector3(x, 0, depth), _geo.dome(3.2, 1.4), pommel_mat).rotation.x = PI * 0.5
 	var guard: MeshInstance3D = _turn(knife, Vector3(-48, 0, 0), PackedVector2Array([
@@ -420,6 +448,22 @@ func build_stamp(parent: Node3D, tabletop: bool) -> Node3D:
 		Vector2(17, 31), Vector2(15.5, 51), Vector2(18, 65), Vector2(30, 78),
 		Vector2(34, 88), Vector2(34, 98), Vector2(30, 108), Vector2(21, 115), Vector2(0, 116)
 	]), wood)
+	var tooling: Detail = Detail.new()
+	tooling.rim(Vector3(0, 48, 8.6), Vector2(91, 72), 2, 2, 8, _gold)
+	tooling.finish(lid, "LidEngraving", true)
+	tooling.ring(Vector3.UP * 131, 35, 32, 11, _ink, Basis.IDENTITY)
+	tooling.ring(Vector3.UP * 131, 35.6, 31, 3, _gold, Basis.IDENTITY)
+	tooling.rim(Vector3(0, 26, 0), Vector2(93, 81), 3, 6, 8, Detail.bronze(), Detail.TOP)
+	# 线圈在木柄外独立压缩，位置以底部簧座为原点。
+	var coils: Detail = Detail.new()
+	var spring_path: PackedVector3Array = PackedVector3Array()
+	for k: int in range(73):
+		var a: float = k * TAU / 24.0
+		spring_path.append(Vector3(22.5 * cos(a), 44.0 * k / 72.0, 22.5 * sin(a)))
+	coils.wire(spring_path, 2.5, _chrome)
+	var spring: Node3D = _pivot(seal, "ReturnSpring", Vector3.UP * 59)
+	coils.finish(spring, "SteelWinding", true)
+	tooling.finish(seal, "Ferrule", true)
 	_band(seal, 39, 32, 7, _gold)
 	var collar_glow: MeshInstance3D = _turn(seal, Vector3.UP * 44.5, PackedVector2Array([
 		Vector2(28.0, 0), Vector2(32.4, 0), Vector2(32.4, 2.8), Vector2(28.0, 2.8), Vector2(28.0, 0)
@@ -453,6 +497,16 @@ func build_stamp(parent: Node3D, tabletop: bool) -> Node3D:
 
 
 # The same 97 mm rim fits the table bowl and the tilted shop cutaway.
+func build_bowl_chasing(parent: Node3D, display: bool) -> void:
+	var d: Detail = Detail.new()
+	var enamel: Material = _finish("075954", 0.25, 0.35)
+	d.ring(Vector3.UP * 17, 91.5, 85, 9, enamel, Basis.IDENTITY)
+	# 保留完整的珐琅带，展品多一道金线，实装碗口由等级配件收边。
+	if display:
+		d.ring(Vector3.UP * 22, 95, 81, 3, _gold, Basis.IDENTITY)
+	d.finish(parent, "ChasedEnamel", display)
+
+
 func build_rim(parent: Node3D, finish: StandardMaterial3D) -> Node3D:
 	var rim: Node3D = _mount(parent, "UpgradeBrassFiligreeLv1")
 	rim.position.y = 0.010
@@ -465,13 +519,12 @@ func _rim_details(rim: Node3D, finish: StandardMaterial3D) -> void:
 		Vector2(90, 23), Vector2(96, 25), Vector2(97, 27), Vector2(97, 34),
 		Vector2(95, 37), Vector2(87, 37), Vector2(85, 34), Vector2(85, 29), Vector2(90, 23)
 	]), finish)
-	_band(rim, 37, 95, 1.5, _gold)
-	_band(rim, 37, 88, 1.5, _brass)
-	for i: int in range(12):
-		var lug: Node3D = _pivot(rim, "Lug%d" % i, Vector3.ZERO)
-		lug.rotation.y = TAU * i / 12.0
-		_box(lug, Vector3(0, 37, 90), Vector3(13, 5, 12), _brass, 2)
-		_part(lug, Vector3(0, 39, 90), _geo.dome(4.5, 3), _gold)
+	var inlay: Detail = Detail.new()
+	for i: int in range(6):
+		var rot: Basis = Basis(Vector3.UP, TAU * (i + 0.5) / 6)
+		inlay.block(rot * Vector3(0, 37.4, 91.5), Vector3(28, 1, 6), _ink, 0.4, rot)
+		inlay.block(rot * Vector3(0, 38, 91.5), Vector3(4, 1, 4), _gold, 0.4, rot * Basis(Vector3.UP, PI / 4))
+	inlay.finish(rim, "ObsidianInlay", true)
 
 
 func build_crown(parent: Node3D, glow: StandardMaterial3D) -> Node3D:
@@ -479,9 +532,12 @@ func build_crown(parent: Node3D, glow: StandardMaterial3D) -> Node3D:
 	# Rotate a separate inner collar in the clearance between disc and wall.
 	_band(crown, 9, 68, 5, _brass)
 	_band(crown, 14, 68, 4, glow)
-	for i: int in range(12):
-		var a: float = TAU * i / 12
-		_part(crown, Vector3(66 * cos(a), 18, 66 * sin(a)), _geo.dome(2, 2), _gold)
+	var collar: Detail = Detail.new()
+	collar.ring(Vector3.UP * 16.5, 68, 64, 2, Detail.bronze(), Basis.IDENTITY)
+	collar.finish(crown, "CrownBead", true)
+	for i: int in range(4):
+		var a: float = TAU * i / 4
+		_part(crown, Vector3(66 * cos(a), 18, 66 * sin(a)), _geo.dome(3, 2), _gold)
 	return crown
 
 
@@ -490,14 +546,11 @@ func _crown_details(crown: Node3D, glow: StandardMaterial3D) -> void:
 		Vector2(65, 0), Vector2(91, 0), Vector2(95, 3), Vector2(95, 7), Vector2(89, 10),
 		Vector2(89, 14), Vector2(94, 16), Vector2(94, 20), Vector2(89, 22), Vector2(65, 0)
 	]), _brass)
-	_band(crown, 6, 96, 3, _gold)
-	_band(crown, 15, 95, 4, _gold)
 	_turn(crown, Vector3.ZERO, PackedVector2Array([
 		Vector2(66, 9), Vector2(72, 10), Vector2(81, 22), Vector2(79, 23),
 		Vector2(74, 19), Vector2(68, 13), Vector2(66, 9)
 	]), _brass)
-	_band(crown, 18, 76, 2.6, glow)
-	_band(crown, 12, 70, 2.2, glow)
+	_band(crown, 18, 76, 4.0, glow)
 
 
 func _bowl(root: Node3D) -> void:
@@ -506,6 +559,7 @@ func _bowl(root: Node3D) -> void:
 	_part(root, Vector3.UP * 37, _geo.cylinder(46, 22), _brass)
 	_band(root, 44, 48, 5, _gold)
 	var bowl: Node3D = _pivot(root, "Tilt", Vector3(0, 71, -14))
+	build_bowl_chasing(bowl, true)
 	bowl.rotation.x = 0.34
 	bowl.scale = Vector3(1.18, 1.62, 1.18)
 	_part(bowl, Vector3(0, -8.5, 0), _geo.cylinder(34, 17), _brass)
@@ -569,15 +623,23 @@ func _bowl(root: Node3D) -> void:
 
 func _scanner(root: Node3D) -> void:
 	var shell: StandardMaterial3D = _finish("394358", 0.61, 0.12, &"polymer")
-	var mint: StandardMaterial3D = _lit("38e0b2", 0.56)
+
 	var screen_bg: StandardMaterial3D = _lit("062a26", 0.14)
 	screen_bg.roughness = 0.45
+	_counter_vents(root, 172, 0, 0.72)
 	_box(root, Vector3(0, 86, 0), Vector3(144, 172, 61), shell, 14)
 	_box(root, Vector3(0, 89, 28), Vector3(132, 151, 20), _steel, 10)
 	_box(root, Vector3(0, 87, 34), Vector3(125, 143, 15), shell, 7)
+	var housing: Detail = Detail.new()
+	housing.rim(Vector3(0, 102, 49), Vector2(119, 80), 4, 5, 10, _gold)
+	for s: int in [-1, 1]:
+		housing.block(Vector3(s * 68, 94, 32), Vector3(10, 130, 14), Detail.bronze(), 3)
+		housing.disc(Vector3(s * 68, 156, 0), 12, 36, _brass, Detail.ACROSS)
+		housing.ring(Vector3(s * 68, 156, 0), 13, 11, 18, _ink, Detail.ACROSS)
+	housing.finish(root, "OpticalHousing", true)
 	for side: int in [-1, 1]:
-		for i: int in range(7):
-			_box(root, Vector3(side * 70, 28 + i * 15, 4), Vector3(13, 9, 55), _ink, 4)
+		for i: int in range(3):
+			_box(root, Vector3(side * 70, 44 + i * 32, 4), Vector3(13, 9, 55), _ink, 4)
 	_part(root, Vector3(0, 102, 44), _geo.beveled_frame(Vector2(116, 77), Vector2(99, 60), 10, 4), _ink)
 	_box(root, Vector3(0, 102, 41.8), Vector3(101, 62, 3.6), screen_bg)
 	var scan_line_mat: StandardMaterial3D = _lit("72ebdf", 0.42)
@@ -591,17 +653,12 @@ func _scanner(root: Node3D) -> void:
 	var hover_core: MeshInstance3D = _box(hover_beam, Vector3(0, 0, 0.3), Vector3(2.4, 57.0, 0.8), hover_core_mat, 0)
 	hover_core.name = "HoverLaserCore"
 	root.set_meta("hover_core_mat", hover_core_mat)
-	var grid: StandardMaterial3D = _lit("156356", 0.20)
-	for i: int in range(-4, 5):
-		_box(root, Vector3(i * 10, 102, 44.05), Vector3(0.8, 59, 0.35), grid, 0)
-	for i: int in range(-2, 3):
-		_box(root, Vector3(0, 102 + i * 10, 44.45), Vector3(99, 0.8, 0.35), grid, 0)
 	var spec_bars: Array[MeshInstance3D] = []
 	var spec_base_h: Array[float] = []
-	for i: int in range(13):
-		var h: float = 9.0 + 36.0 * pow(sin(i * 0.41), 4)
+	for i: int in range(10):
+		var h: float = 9.0 + 36.0 * pow(sin(i * 0.54), 4)
 		var bar_mat: StandardMaterial3D = _lit("38e0b2", 0.72)
-		var bar: MeshInstance3D = _box(root, Vector3((i - 6) * 7, 78 + h / 2, 45.35), Vector3(4.2, h, 1.2), bar_mat, 0)
+		var bar: MeshInstance3D = _box(root, Vector3((i - 4.5) * 9, 78 + h / 2, 45.35), Vector3(5.5, h, 1.2), bar_mat, 0)
 		bar.name = "SpecBar%d" % i
 		spec_bars.append(bar)
 		spec_base_h.append(h)
@@ -633,7 +690,7 @@ func build_card(parent: Node3D, display: bool) -> void:
 	var root: Node3D = _mount(parent, "VipCard", 1.0 if display else 0.53)
 	var card: Node3D = _pivot(root, "Titanium", Vector3.ZERO)
 	if display:
-		_box(root, Vector3(0, 6, 0), Vector3(192, 12, 88), _brass, 5)
+		_box(root, Vector3(0, 6, 0), Vector3(192, 12, 88), _gunmetal, 5)
 		for side: int in [-1, 1]:
 			# 底部承托台 + 前侧限位唇（严控在卡面 +Z=5 前方，绝不穿透卡片）
 			_box(root, Vector3(side * 68, 20.5, 14.5), Vector3(17, 19.0, 16.0), _gold, 2)
@@ -673,7 +730,13 @@ func build_card(parent: Node3D, display: bool) -> void:
 		_box(card, Vector3(-69 + side * 8, -17, 8.8), Vector3(1.6, 34, 0.5), _ink, 0)
 		for row: int in [-1, 1]:
 			_box(card, Vector3(-69 + side * 15, -17 + row * 6, 8.6), Vector3(14, 1.6, 0.5), _ink, 0)
-	_mark_fitted(card, Vector3(27.0, -17.0, 8.0), "VIP +15%", 25.0, 130.0, "ffe398")
+	var foil_trim: Detail = Detail.new()
+	foil_trim.rim(Vector3(-69, -17, 7.6), Vector2(49, 40), 2, 1.4, 5, _gold)
+	foil_trim.ring(Vector3(88, -42, 8), 7, 4.6, 2, _brass)
+	if display:
+		foil_trim.block(Vector3(0, 9, 7), Vector3(176, 1.5, 1), _brass)
+	foil_trim.finish(card, "FoilEmboss", true)
+	_mark_fitted(card, Vector3(27.0, -17.0, 8.0), "VIP +12%", 27.0, 130.0, "ffe398")
 	# 卡面斜向高光流光带 + 读卡翡翠金状态灯珠（严格收于卡面内不穿框）
 	var shimmer_mat: StandardMaterial3D = _soft_beam_mat(Color("fff1b8"), 0.0)
 	# 贴合 199 × 16 mm 防伪箔，不扫过文字、芯片或读卡灯。
@@ -694,7 +757,7 @@ func build_card(parent: Node3D, display: bool) -> void:
 	_box(edge, Vector3.ZERO, Vector3(2, 115, 0.3), _lit("91ffec", 2.3), 0)
 	_box(edge, Vector3(-2, 0, 0), Vector3(1.3, 115, 0.3), _lit("ffcf58", 1.9), 0)
 	_part(edge, Vector3(0, 0, 0.3), _geo.quad(Vector2(15, 123)), _soft_beam_mat(Color("ffdd87"), 0.90))
-	_feedback(root, "+15%", Vector3.ZERO, display, {"rise": 90.0, "fleck_mode": &"card"})
+	_feedback(root, "+12%", Vector3.ZERO, display, {"rise": 90.0, "fleck_mode": &"card"})
 	_bind_motion(root, display)
 
 
@@ -729,8 +792,8 @@ func _validator(root: Node3D) -> void:
 		else:
 			roller_r = roller_pivot
 		_part(roller_pivot, Vector3.ZERO, _geo.cylinder(7, 33), _steel).rotation.z = PI / 2
-		for j: int in range(4):
-			_part(roller_pivot, Vector3(side * (-11.0 + j * 7.0), 0, 0), _geo.cylinder(7.5, 3), _ink).rotation.z = PI / 2
+		for j: int in range(2):
+			_part(roller_pivot, Vector3(side * (-9.0 + j * 18.0), 0, 0), _geo.cylinder(7.5, 3), _ink).rotation.z = PI / 2
 		for j: int in range(4):
 			var angle: float = PI * 0.5 * j
 			_box(roller_pivot, Vector3(0, 7 * cos(angle), 7 * sin(angle)), Vector3(29, 0.6, 1.3), _chrome, 0.1).rotation.x = angle
@@ -738,6 +801,16 @@ func _validator(root: Node3D) -> void:
 		_part(socket, Vector3.UP * 4, _geo.cylinder(19, 9), _brass)
 		_band(socket, 7, 18, 4, _gold)
 		_part(socket, Vector3.UP * 10, _geo.dome(13, 13), led_l_mat if side < 0 else led_r_mat).name = "GoldLed"
+	var guides: Detail = Detail.new()
+	guides.rim(Vector3(0, 55, 64), Vector2(194, 66), 4, 3, 7, Detail.bronze())
+	for s: int in [-1, 1]:
+		guides.block(Vector3(s * 76, 105, 50), Vector3(46, 30, 7), _ink, 3)
+		for k: int in range(2):
+			guides.block(Vector3(s * 76, 100 + k * 10, 55), Vector3(36, 3.4, 6), _brass, 1, Basis(Vector3.RIGHT, 0.43))
+		guides.ring(Vector3(s * 67, 135, 5), 22, 16, 6, Detail.bronze(), Basis.IDENTITY)
+		for j: int in range(3):
+			guides.block(Vector3(s * 109, 57 + j * 22, -14), Vector3(9, 6, 81), _ink, 2)
+	guides.finish(chassis, "IntakeTrim", true)
 	root.set_meta("chassis_node", chassis)
 	root.set_meta("roller_l_node", roller_l)
 	root.set_meta("roller_r_node", roller_r)
@@ -1571,10 +1644,8 @@ func _policy_parchment_texture() -> ImageTexture:
 	# 4) 契约条款印刷排版（加深墨迹对比度 + 金色分隔线 + 高对比理赔阶梯表）
 	var clause_blocks: Array[Array] = [
 		[192, 62, 444, [52, 34, 68, 42, 58, 46, 38]],
-		[208, 62, 444, [40, 62, 36, 54, 48, 66, 30]],
-		[224, 62, 408, [58, 44, 32, 64, 42, 52]],
-		[246, 62, 444, [44, 56, 38, 62, 50, 44, 34]],
-		[262, 62, 444, [64, 36, 52, 44, 58, 48, 28]],
+		[220, 62, 444, [84, 42, 76, 61, 54]],
+		[248, 62, 406, [62, 91, 45, 86]],
 		[278, 62, 372, [48, 40, 62, 36, 54]],
 	]
 	for blk: Array in clause_blocks:
@@ -2117,15 +2188,13 @@ func build_tape_dispenser(parent: Node3D, display: bool = true) -> Node3D:
 	_box(body, Vector3(-2, 16.5, 0), Vector3(183, 2.6, 71), _brass, 1.0)
 	_box(body, Vector3(-2, 18.8, 0), Vector3(174, 4.6, 65), cast_iron, 1.8)
 
-	var nameplate: Node3D = _pivot(body, "PatchTapePlate", Vector3(16, 10.5, 38.2))
-	_box(nameplate, Vector3.ZERO, Vector3(62, 10.8, 2.0), _brass, 0.8)
-	_box(nameplate, Vector3(0, 0, 0.7), Vector3(57, 7.6, 1.2), _ink, 0.4)
-	for sx: float in [-26.0, 26.0]:
-		var pin: MeshInstance3D = _part(nameplate, Vector3(sx, 0, 1.1), _geo.dome(1.2, 0.8, 10, 3), _gold)
-		pin.rotation.x = PI * 0.5
-	_mark_fitted(nameplate, Vector3(0, 0.15, 1.6), "PATCH TAPE", 5.8, 42.0, "ffe398")
+	if display:
+		var nameplate: Node3D = _pivot(body, "PatchTapePlate", Vector3(16, 10.5, 38.2))
+		_box(nameplate, Vector3.ZERO, Vector3(62, 10.8, 2.0), _brass, 0.8)
+		_box(nameplate, Vector3(0, 0, 0.7), Vector3(57, 7.6, 1.2), _ink, 0.4)
+		_mark_fitted(nameplate, Vector3(0, 0.15, 1.6), "PATCH TAPE", 5.8, 42.0, "ffe398")
 
-	# 2) 流线铸铁一体外壳（左右流线侧板 + 后部圆弧背脊 + 前鼻梁桥 + 装饰筋槽 + 4 枚沉头黄铜六角螺栓）
+	# 2) 流线铸铁一体外壳（左右流线侧板 + 后部圆弧背脊 + 前鼻梁桥 + 装饰筋槽 + 2 枚黄铜六角螺栓）
 	var side_poly: PackedVector2Array = PackedVector2Array([
 		Vector2(-84, 17), Vector2(84, 17), Vector2(86, 26), Vector2(83, 44),
 		Vector2(78, 56), Vector2(68, 60), Vector2(52, 59), Vector2(34, 63),
@@ -2145,22 +2214,16 @@ func build_tape_dispenser(parent: Node3D, display: bool = true) -> Node3D:
 	var groove_mesh: ArrayMesh = _beveled_extrude_mesh(groove_poly, 1.8, 0.5, [&"tape_groove_v1"])
 
 	var bolt_positions: Array[Vector2] = [
-		Vector2(-68, 31), Vector2(-14, 29), Vector2(28, 31), Vector2(67, 37)
+		Vector2(-68, 31), Vector2(67, 37)
 	]
 	for side: int in [-1, 1]:
 		var sz: float = float(side) * 27.0
 		_part(body, Vector3(0, 0, sz), side_mesh, cast_iron)
-		# 凹嵌复古饰板与两条平行黄铜装饰筋条
+		# 凹嵌复古饰板与一条黄铜装饰筋条
 		_part(body, Vector3(0, 0, sz + float(side) * 4.1), groove_mesh, cast_recess)
 		_box(body, Vector3(-16, 40, sz + float(side) * 4.9), Vector3(106, 2.2, 1.6), _brass, 0.5)
-		_box(body, Vector3(4, 34, sz + float(side) * 4.9), Vector3(88, 1.8, 1.4), _steel, 0.4)
-		# 4 枚沉头黄铜六角螺栓（暗钢沉孔垫圈 + 黄铜法兰 + 六角螺头）
 		for bp: Vector2 in bolt_positions:
-			var washer: MeshInstance3D = _part(body, Vector3(bp.x, bp.y, sz + float(side) * 4.7), _geo.cylinder(4.2, 1.2), _ink)
-			washer.rotation.x = PI * 0.5
-			var flange: MeshInstance3D = _part(body, Vector3(bp.x, bp.y, sz + float(side) * 5.2), _geo.cylinder(3.6, 1.0), _brass)
-			flange.rotation.x = PI * 0.5
-			var hex: MeshInstance3D = _part(body, Vector3(bp.x, bp.y, sz + float(side) * 6.0), _geo.hex_prism(2.8, 2.2), _gold)
+			var hex: MeshInstance3D = _part(body, Vector3(bp.x, bp.y, sz + float(side) * 4.9), _geo.hex_prism(2.8, 2.2), _gold)
 			hex.rotation.x = PI * 0.5
 
 	# 后部一体圆弧铸铁背脊 + 前部斜坡结构桥接
@@ -2174,9 +2237,21 @@ func build_tape_dispenser(parent: Node3D, display: bool = true) -> Node3D:
 	])
 	_part(body, Vector3.ZERO, _swept_xy_strip_mesh(deck_pts, 46.0, 4.6, [&"tape_deck_v1"]), cast_recess)
 
-	# 3) 空心硬纸管芯 + 多层嵌套半透明琥珀胶带卷 + 中心黄铜棘轮卷轴（全部挂载至可真旋转 TapeRollPivot）与滚花镀铬旋钮盖
+	# 3) 纸管、半透明琥珀胶带和黄铜卷轴随 TapeRollPivot 一起转动。
 	var roll_center: Vector3 = Vector3(-36, 70, 0)
 	var roll_pivot: Node3D = _pivot(body, "TapeRollPivot", roll_center)
+	var arch: Detail = Detail.new()
+	for side: int in [-1, 1]:
+		var plane: float = side * 33
+		var arc: PackedVector3Array = PackedVector3Array()
+		for j: int in range(21):
+			var angle: float = lerpf(-0.3, PI + 0.3, j / 20.0)
+			arc.append(Vector3(-36 + 24 * cos(angle), 70 + 24 * sin(angle), plane))
+		arch.wire(arc, 2.4, _brass)
+		arch.wire(PackedVector3Array([Vector3(-13, 63, plane), Vector3(0, 48, plane),
+				Vector3(26, 48, plane), Vector3(31, 72, plane)]), 2.6, Detail.bronze())
+		arch.screw(Vector3(31, 72, plane), 5, _gold, _ink)
+	arch.finish(body, "TensionArms", true)
 	roll_pivot.scale = Vector3(0.68, 0.68, 1)
 	var core_prof: PackedVector2Array = PackedVector2Array([
 		Vector2(16.0, -19.2), Vector2(21.8, -19.2), Vector2(21.8, 19.2),
@@ -2212,14 +2287,14 @@ func build_tape_dispenser(parent: Node3D, display: bool = true) -> Node3D:
 
 	# 侧面细微缠绕圈层反光环 + 旋转辨识辐条刻度
 	for side: int in [-1, 1]:
-		for rr: float in [25.8, 30.2, 34.8, 39.2, 43.4]:
+		for rr: float in [30.2, 41.4]:
 			var seam: MeshInstance3D = _turn(roll_pivot, Vector3(0, 0, float(side) * 19.2), PackedVector2Array([
 				Vector2(rr - 0.35, -0.2), Vector2(rr + 0.35, -0.2), Vector2(rr + 0.35, 0.2),
 				Vector2(rr - 0.35, 0.2), Vector2(rr - 0.35, -0.2)
 			]), tape_seam_ring)
 			seam.rotation.x = PI * 0.5
-		for sp_i: int in range(4):
-			var sa: float = TAU * float(sp_i) / 4.0
+		for sp_i: int in range(2):
+			var sa: float = TAU * float(sp_i) / 2.0
 			var spoke_mark: MeshInstance3D = _box(
 				roll_pivot,
 				Vector3(cos(sa) * 32.0, sin(sa) * 32.0, float(side) * 19.4),
@@ -2229,11 +2304,11 @@ func build_tape_dispenser(parent: Node3D, display: bool = true) -> Node3D:
 			)
 			spoke_mark.rotation.z = sa
 
-	# 中心黄铜棘轮卷轴芯（轴身 + 6 齿棘轮锁止键）+ 两侧滚花镀铬旋钮盖
+	# 三齿黄铜卷轴与两侧镀铬旋钮盖。
 	var spindle: MeshInstance3D = _part(roll_pivot, Vector3.ZERO, _geo.cylinder(11.0, 66.0), _brass)
 	spindle.rotation.x = PI * 0.5
-	for k: int in range(6):
-		var a: float = TAU * float(k) / 6.0
+	for k: int in range(3):
+		var a: float = TAU * float(k) / 3.0
 		var tooth_bar: MeshInstance3D = _box(
 			roll_pivot,
 			Vector3(cos(a) * 12.8, sin(a) * 12.8, 0.0),
@@ -2249,16 +2324,11 @@ func build_tape_dispenser(parent: Node3D, display: bool = true) -> Node3D:
 			Vector2(12.2, 5.8), Vector2(6.5, 6.2), Vector2(0, 6.2)
 		]), _chrome)
 		knob_cap.rotation.x = float(side) * PI * 0.5
-		for kn: int in range(12):
-			var ka: float = TAU * float(kn) / 12.0
-			var ridge: MeshInstance3D = _box(
-				knob_pivot,
-				Vector3(cos(ka) * 14.3, sin(ka) * 14.3, float(side) * 2.8),
-				Vector3(1.1, 1.1, 3.6),
-				_steel,
-				0.2
-			)
-			ridge.rotation.z = ka
+		arch.ring(Vector3(0, 0, side * 6), 12, 5, 2, _ink)
+		for j: int in range(3):
+			var axis: Basis = Basis(Vector3.BACK, j * TAU / 3)
+			arch.block(axis.y * 8 + Vector3.BACK * side * 7, Vector3(3, 7, 2), _gold, 0.6, axis)
+		arch.finish(knob_pivot, "ReelSpokes", true)
 		var stud: MeshInstance3D = _part(knob_pivot, Vector3(0, 0, float(side) * 6.0), _geo.dome(4.4, 2.0, 14, 4), _gold)
 		stud.rotation.x = float(side) * PI * 0.5
 
@@ -2284,14 +2354,14 @@ func build_tape_dispenser(parent: Node3D, display: bool = true) -> Node3D:
 	var pinch_axle: MeshInstance3D = _part(body, Vector3(41, 58.5, 0), _geo.cylinder(2.5, 52.0), _steel)
 	pinch_axle.rotation.x = PI * 0.5
 
-	# 切刀桥 + 2 颗固定黄铜铆钉 + 13 齿连续 V 形不锈钢锯齿刀片
+	# 切刀桥 + 2 颗固定黄铜铆钉 + 7 齿连续 V 形不锈钢锯齿刀片
 	# The upper tips (4.4, -0.34) meet the underside of the tape at y=64.125.
 	var blade_angle: float = 0.34
 	var tip: Vector2 = Vector2(4.4, -0.34).rotated(blade_angle)
 	var cutter_bridge: Node3D = _pivot(body, "CutterBridge", Vector3(82 - tip.x, 64.125 - tip.y, 0))
 	cutter_bridge.rotation.z = blade_angle
 	_box(cutter_bridge, Vector3(-5, -3.3, 0), Vector3(12, 5, 46), _steel, 1.4)
-	_part(cutter_bridge, Vector3.ZERO, _serrated_blade_mesh(40, 13, 8.5, 4.4, 1.5), stainless).name = "FixedBlade"
+	_part(cutter_bridge, Vector3.ZERO, _serrated_blade_mesh(40, 7, 8.5, 4.4, 1.5), stainless).name = "FixedBlade"
 	for rz: float in [-12.5, 12.5]:
 		_part(cutter_bridge, Vector3(-6, 0.75, rz), _geo.dome(2.4, 1.4, 12, 4), _brass)
 
@@ -2601,6 +2671,7 @@ func build_magnet(parent: Node3D, display: bool = true, tier: int = 1) -> Node3D
 	chip_face_mat.metallic = 0.78
 
 	var magnet: Node3D = _pivot(root, "Horseshoe", Vector3(0, 15.5 if display else 1.6, 0))
+	_build_field_meter(magnet)
 	if display:
 		# 重型工业测试台座 + 防滑垫脚 + 黄铜夹持卡爪 + 前缘嵌入式微仪表/自适应铭牌
 		for sx: float in [-58.0, 58.0]:
@@ -2612,9 +2683,6 @@ func build_magnet(parent: Node3D, display: bool = true, tier: int = 1) -> Node3D
 		for side: int in [-1, 1]:
 			var jaw: Node3D = _pivot(root, "ClampJaw%d" % side, Vector3(float(side) * 48.5, 22.0, 0))
 			_box(jaw, Vector3(0, 0, 0), Vector3(14, 15, 34), _brass, 2.2)
-			_box(jaw, Vector3(-float(side) * 4.0, 5.5, 0), Vector3(8, 5, 30), _gold, 1.2)
-			var clamp_bolt: MeshInstance3D = _part(jaw, Vector3(float(side) * 8.0, 1.0, 0), _geo.hex_prism(3.2, 4.0), _chrome)
-			clamp_bolt.rotation.z = PI * 0.5
 		# 前缘倾斜微极性仪表与 Fit-to-Box 铭牌（表框 [-50,-29]，间距 5.5mm，文本安全区 [-23.5,+48.5]，右边距 5mm）
 		var plaque: Node3D = _pivot(root, "MagnetGaugePlaque", Vector3(0, 13.0, 44.0))
 		plaque.rotation.x = -0.34
@@ -2634,9 +2702,13 @@ func build_magnet(parent: Node3D, display: bool = true, tier: int = 1) -> Node3D
 		_mark_fitted(plaque, Vector3(12.5, 0.2, 3.1), "PULL +18% / +35%", 7.6, 72.0, "ffe398")
 		magnet.rotation.x = -0.12
 
-	# 1) 全倒角工业红漆马蹄 U 形本体 + 底部铸造加强筋 + ALNICO-9 型号铭文
+	# 1) 全倒角工业红漆马蹄 U 形本体 + 底部铸造加强筋
 	var u_mesh: ArrayMesh = _horseshoe_u_mesh(25.0, 51.0, 58.0, 27.0, 26, 3.4)
 	_part(magnet, Vector3.ZERO, u_mesh, red_enamel)
+	var pole: Detail = Detail.new()
+	for s: int in [-1, 1]:
+		pole.ring(Vector3(s * 38, 45, 13.8), 8, 5, 1.6, _gold if tier >= 2 else _steel)
+	pole.finish(magnet, "PoleInserts", true)
 
 	# 底部半圆弧外侧铸造加强筋
 	var rib_pts: PackedVector2Array = PackedVector2Array()
@@ -2645,13 +2717,8 @@ func build_magnet(parent: Node3D, display: bool = true, tier: int = 1) -> Node3D
 		rib_pts.append(Vector2(cos(a) * 51.4, 51.0 + sin(a) * 51.4))
 	_part(magnet, Vector3.ZERO, _swept_xy_strip_mesh(rib_pts, 11.5, 2.4, [&"magnet_rib_v1"]), red_rib)
 
-	# 底部弧面微凸型号牌（严控四角落在马蹄平面区内零悬空，文本 Fit-to-Box 留白居中）
-	_box(magnet, Vector3(0, 13.8, 13.6), Vector3(38.0, 8.8, 2.0), red_rib, 0.7)
-	_box(magnet, Vector3(0, 13.8, 14.3), Vector3(34.4, 6.4, 1.2), _ink, 0.4)
-	_mark_fitted(magnet, Vector3(0, 13.9, 15.15), "ALNICO-9", 5.4, 29.5, "f5d284")
-
-	# 2) 双臂密绕漆包铜线圈 + 绝缘挡板法兰 + 外侧接线柱与引出线 + 红银过渡箍环 + 倒角拉丝 N/S 磁极
-	var turn_mesh: ArrayMesh = _coil_turn_mesh(30.8, 31.6, 5.4, 2.1)
+	# 双臂的粗铜线圈与 N/S 磁极。
+	var turn_mesh: ArrayMesh = _coil_turn_mesh(30.8, 31.6, 5.4, 3.1)
 	for side: int in [-1, 1]:
 		var x: float = float(side) * 38.0
 		# 上下绝缘电木挡板 + 黄铜压环法兰
@@ -2660,38 +2727,17 @@ func build_magnet(parent: Node3D, display: bool = true, tier: int = 1) -> Node3D
 		_box(magnet, Vector3(x, 102.8, 0), Vector3(35.0, 2.4, 36.0), bakelite, 1.0)
 		_box(magnet, Vector3(x, 105.0, 0), Vector3(36.5, 2.2, 37.5), _brass, 1.0)
 
-		# 9 匝紧密排布的圆截面高反光漆包铜线（Lv2 分层为下段赤铜 + 中央隔环 + 上段鎏金发光线圈）
-		for w: int in range(9):
-			var wy: float = 64.2 + float(w) * 4.45
-			var wire_mat: StandardMaterial3D = copper_gold if (tier >= 2 and w >= 5) else copper
+		# 两组各两匝，中央留出二级金环。
+		for w: int in range(4):
+			var wy: float = 66.0 + float(w) * 10.5
+			var wire_mat: StandardMaterial3D = copper_gold if (tier >= 2 and w >= 2) else copper
 			_part(magnet, Vector3(x, wy, 0), turn_mesh, wire_mat)
 		if tier >= 2:
-			_box(magnet, Vector3(x, 84.2, 0), Vector3(36.0, 2.4, 37.0), _gold, 1.0)
+			_box(magnet, Vector3(x, 81.75, 0), Vector3(36.0, 2.4, 37.0), _gold, 1.0)
 
-		# 侧面黄铜接线柱（绝缘垫 + 车削滚花接线柱 + 六角锁帽）与微细引出铜导线
-		var post: Node3D = _pivot(magnet, "BindingPost%d" % side, Vector3(float(side) * 53.5, 76.0, 4.0))
-		var bushing: MeshInstance3D = _part(post, Vector3.ZERO, _geo.cylinder(4.2, 2.8), bakelite)
-		bushing.rotation.z = PI * 0.5
-		var terminal: MeshInstance3D = _turn(post, Vector3(float(side) * 1.4, 0, 0), PackedVector2Array([
-			Vector2(0, 0), Vector2(3.6, 0), Vector2(3.6, 2.2), Vector2(2.6, 2.6),
-			Vector2(2.6, 5.2), Vector2(3.8, 5.6), Vector2(3.8, 7.6), Vector2(2.2, 8.4), Vector2(0, 8.4)
-		]), _gold)
-		terminal.rotation.z = -float(side) * PI * 0.5
-		var lead_path: PackedVector3Array = PackedVector3Array([
-			Vector3(float(side) * 51.0, 68.0, 8.5),
-			Vector3(float(side) * 56.8, 71.0, 7.2),
-			Vector3(float(side) * 57.5, 76.0, 4.0),
-			Vector3(float(side) * 56.5, 86.0, 6.0),
-			Vector3(float(side) * 51.0, 91.5, 8.5),
-		])
-		_part(magnet, Vector3.ZERO, _geo.tube(lead_path, 1.05), copper_gold if tier >= 2 else copper)
-
-		# 红银漆面过渡黄铜/镀铬机械箍环与定位销钉
+		# 磁极套环
 		_box(magnet, Vector3(x, 108.6, 0), Vector3(30.5, 4.4, 31.5), _brass, 1.4)
 		_box(magnet, Vector3(x, 111.6, 0), Vector3(28.5, 2.4, 29.5), _chrome, 0.9)
-		for fz: float in [-15.8, 15.8]:
-			var pin: MeshInstance3D = _part(magnet, Vector3(x, 108.6, fz), _geo.hex_prism(2.0, 1.8), _chrome)
-			pin.rotation.x = PI * 0.5
 
 		# N / S 银色拉丝磁极头（倒角斜边 + 凹刻自适应黑字）
 		_box(magnet, Vector3(x, 131.0, 0), Vector3(26.4, 37.5, 27.0), pole_steel, 3.0)
@@ -2782,6 +2828,27 @@ func build_magnet(parent: Node3D, display: bool = true, tier: int = 1) -> Node3D
 	return root
 
 
+func _build_field_meter(magnet: Node3D) -> void:
+	var face: Node3D = _pivot(magnet, "FieldMeter", Vector3(0, 78, 20))
+	var d: Detail = Detail.new()
+	d.disc(Vector3(0, 0, -5), 18, 12, _ink)
+	d.ring(Vector3.ZERO, 19, 15, 8, _gold)
+	d.disc(Vector3.ZERO, 15, 4, _matte_paper("ffe7af"))
+	for s: int in [-1, 1]:
+		d.block(Vector3(24 * s, 0, -4), Vector3(15, 7, 8), Detail.bronze(), 2)
+		d.wire(PackedVector3Array([Vector3(27 * s, 0, -1), Vector3(36 * s, 8, 2),
+				Vector3(45 * s, 10, 2), Vector3(52 * s, 3, -12)]), 1.4, _ink)
+	var red: Material = _lit("ee3434", 0.45)
+	for j: int in range(-2, 3):
+		var axis: Basis = Basis(Vector3.BACK, j * 0.58)
+		d.block(axis.y * 11.5 + Vector3.BACK * 2.4, Vector3(1.4, 4 if j % 2 else 2.6, 0.8), red if j < -1 else _ink, 0, axis)
+	d.finish(face, "EnamelDial", true)
+	var needle: Node3D = _pivot(face, "Needle", Vector3(0, -2, 3.5))
+	d.block(Vector3(0, 5, 0), Vector3(1.8, 16, 1), red, 0.3)
+	d.disc(Vector3.ZERO, 2.7, 2, _ink)
+	d.finish(needle, "Pointer", true)
+
+
 func build_policy(parent: Node3D, display: bool = true) -> Node3D:
 	var root: Node3D = _mount(parent, "ColdStreakPolicy")
 	var walnut: StandardMaterial3D = _finish("4d281b", 0.38, 0.08, &"walnut")
@@ -2835,8 +2902,6 @@ func build_policy(parent: Node3D, display: bool = true) -> Node3D:
 		var col_node: Node3D = _pivot(root, "EaselColumn%d" % side, Vector3(sx * 44.0, 8.2, 23.4))
 		col_node.rotation.x = -0.22
 		_part(col_node, Vector3(0, 76.0, 0), _geo.cylinder(3.8, 152.0), antique_brass)
-		for ry: float in [12.0, 76.0, 132.0]:
-			_band(col_node, ry, 5.2, 3.0, _gold)
 		_part(col_node, Vector3(0, 152.0, 0), _geo.dome(4.4, 4.8, 14, 5), _gold)
 
 		# 后支撑杆（从背板后方合页精准斜撑至后防滑脚垫中心 (sx*44, 4, -36)）
@@ -2844,19 +2909,8 @@ func build_policy(parent: Node3D, display: bool = true) -> Node3D:
 		rear_leg.rotation.x = atan2(30.6, 133.0)
 		var leg_len: float = sqrt(133.0 * 133.0 + 30.6 * 30.6)
 		_part(rear_leg, Vector3(0, -leg_len * 0.5, 0), _geo.cylinder(3.4, leg_len), antique_brass)
-		_band(rear_leg, -leg_len + 6.0, 4.6, 2.6, _gold)
-		# 合页铰链与中心销轴（严格位于背板 -Z 侧）
+		# 合页铰链（严格位于背板 -Z 侧）
 		_box(root, Vector3(sx * 44.0, 137.0, -5.4), Vector3(10.5, 11.0, 6.0), _brass, 1.0)
-		var knuckle: MeshInstance3D = _part(root, Vector3(sx * 44.0, 137.0, -7.6), _geo.cylinder(3.4, 13.0), _gold)
-		knuckle.rotation.z = PI * 0.5
-		# 折叠限位拉杆（完全位于胡桃木背板后方，连接后置立柱与后支腿）
-		var tie_pts: PackedVector3Array = PackedVector3Array([
-			Vector3(sx * 44.0, 54.0, 13.1),
-			Vector3(sx * 44.0, 54.4, -5.7),
-			Vector3(sx * 44.0, 54.0, -24.5),
-		])
-		_part(root, Vector3.ZERO, _geo.tube(tie_pts, 1.7), _gold)
-		_part(root, Vector3(sx * 44.0, 54.4, -5.7), _geo.dome(2.8, 2.0, 12, 4), _brass).rotation.z = -sx * PI * 0.5
 
 	# 2) 胡桃木倒角背板 + 复古四边斜切画框 + 四角黄铜包角护片 + 微卷羊皮纸高分辨率契约板
 	var board: Node3D = _pivot(root, "ContractBoard", Vector3(0, 104.0, 12.0))
@@ -2865,16 +2919,20 @@ func build_policy(parent: Node3D, display: bool = true) -> Node3D:
 	_part(board, Vector3(0, 0, 4.0), _geo.beveled_frame(Vector2(159.0, 183.0), Vector2(139.0, 163.0), 6.2, 4.2), antique_brass)
 	_part(board, Vector3(0, 0, 5.2), _geo.beveled_frame(Vector2(143.0, 167.0), Vector2(138.0, 162.0), 2.4, 1.2), _gold)
 
-	# 四角黄铜包角护片与微型钉头
+	var edging: Detail = Detail.new()
+	edging.disc(Vector3(0, 91, 5), 5, 94, _ink, Detail.ACROSS)
+	edging.ring(Vector3(0, 96, 5), 10, 6.5, 5, _gold)
+	for side: int in [-1, 1]:
+		edging.disc(Vector3(side * 43, 91, 5), 6, 9, _gold, Detail.ACROSS)
+		edging.block(Vector3(side * 29, 85, 8), Vector3(12, 12, 6), _brass, 2)
+	edging.finish(board, "Filigree", true)
+	# 四角黄铜包角护片
 	for sx: int in [-1, 1]:
 		for sy: int in [-1, 1]:
 			var fx: float = float(sx)
 			var fy: float = float(sy)
 			_box(board, Vector3(fx * 71.5, fy * 89.5, 4.8), Vector3(19.0, 6.2, 4.2), _gold, 1.0)
 			_box(board, Vector3(fx * 77.8, fy * 83.0, 4.8), Vector3(6.2, 19.0, 4.2), _gold, 1.0)
-			for nail_off: Vector2 in [Vector2(76.5, 88.5), Vector2(65.0, 89.5), Vector2(77.8, 76.5)]:
-				var nail: MeshInstance3D = _part(board, Vector3(fx * nail_off.x, fy * nail_off.y, 7.0), _geo.dome(1.4, 1.0, 10, 3), _chrome)
-				nail.rotation.x = PI * 0.5
 
 	# 带微卷波纹的哑光羊皮纸表面（贴 512×640 高对比防过曝印刷契约贴图）
 	_part(board, Vector3(0, 0, 4.8), _parchment_sheet_mesh(140.0, 164.0), sheet_mat).name = "Parchment"
@@ -2912,6 +2970,11 @@ func build_policy(parent: Node3D, display: bool = true) -> Node3D:
 	wax_red.emission = Color("d81e2c")
 	wax_red.emission_energy_multiplier = 0.05
 	_part(seal, Vector3.ZERO, _wax_seal_mesh(17.5, 5.8, 2.7), wax_red)
+	edging.ring(Vector3(0, 0, 5.4), 14.4, 13.3, 1.6, antique_brass)
+	for j: int in range(8):
+		var rot: Basis = Basis(Vector3.BACK, j * TAU / 8)
+		edging.disc(rot.y * 11.5 + Vector3.BACK * 5, 0.9, 1.4, _gold)
+	edging.finish(seal, "SealImpression", true)
 	# 中心下凹处嵌立体黄铜盾形浮雕徽记与 Fit-to-Box 居中「保」字
 	var shield_poly: PackedVector2Array = PackedVector2Array([
 		Vector2(0.0, 8.8), Vector2(7.2, 6.8), Vector2(6.8, 0.4),
@@ -2933,11 +2996,16 @@ func build_policy(parent: Node3D, display: bool = true) -> Node3D:
 
 func build_dice_set(parent: Node3D, display: bool = true) -> Node3D:
 	var root: Node3D = _mount(parent, "CashoutDiceSet", 1.0 if display else 0.50)
-	var obsidian: StandardMaterial3D = _finish("131620", 0.16, 0.78, &"brushed")
-	obsidian.metallic_specular = 0.92
+	var obsidian: StandardMaterial3D = _finish("4c5676", 0.36, 0.24, &"brushed")
+	obsidian.metallic_specular = 0.55
+	# 货架最上层的骰面背光，保留深蓝底色以分开两颗骰子的轮廓。
+	if display:
+		obsidian.emission_enabled = true
+		obsidian.emission = Color("273051")
+		obsidian.emission_energy_multiplier = 0.48
 	var dark_foot: StandardMaterial3D = _finish("161a24", 0.62, 0.40, &"powder")
 	var antique_brass: StandardMaterial3D = _finish("b87b33", 0.32, 0.72, &"brushed")
-	var pip_gold: StandardMaterial3D = _lit("f5be3d", 0.72)
+	var pip_gold: StandardMaterial3D = _lit("ffdb79", 0.90)
 	pip_gold.roughness = 0.22
 	pip_gold.metallic = 0.35
 	var pip_crimson: StandardMaterial3D = _lit("e61c42", 0.88)
@@ -2949,7 +3017,7 @@ func build_dice_set(parent: Node3D, display: bool = true) -> Node3D:
 	velvet_mat.metallic = 0.0
 	velvet_mat.metallic_specular = 0.06
 
-	# 1) 八角/阶梯奢华黄铜骰盅托盘（底层暗钢底脚 -> 阶梯黄铜外壁 + 8 颗铆钉饰柱 -> 加厚拉丝鎏金滚边 -> 内压边圈 -> 径向光泽天鹅绒内衬）
+	# 深色骰盘用单圈黄铜滚边衬托骰子。
 	_part(root, Vector3.UP * 1.75, _geo.cylinder(76.5, 3.5), dark_foot)
 	_turn(root, Vector3.ZERO, PackedVector2Array([
 		Vector2(0.0, 3.2), Vector2(78.0, 3.2), Vector2(82.5, 6.2), Vector2(83.2, 12.0),
@@ -2959,15 +3027,12 @@ func build_dice_set(parent: Node3D, display: bool = true) -> Node3D:
 	]), antique_brass)
 	# 顶部加厚拉丝鎏金滚边与内壁压边镶嵌圈
 	_band(root, 20.4, 84.4, 3.4, _gold)
-	_band(root, 12.2, 73.6, 2.6, _gold)
-	# 八等分外壁装饰立柱与金铆钉珠
-	for i: int in range(8):
-		var a: float = TAU * float(i) / 8.0 + PI * 0.125
-		var ca: float = cos(a)
-		var sa: float = sin(a)
-		var pillar: MeshInstance3D = _box(root, Vector3(ca * 82.0, 12.2, sa * 82.0), Vector3(5.6, 13.5, 5.6), _gold, 1.2)
-		pillar.rotation.y = -a
-		_part(root, Vector3(ca * 78.6, 23.5, sa * 78.6), _geo.dome(2.9, 2.0, 12, 4), _gold)
+	var braid: Detail = Detail.new()
+	braid.ring(Vector3.UP * 12, 84, 81, 10, _ink, Basis.IDENTITY)
+	for j: int in range(4):
+		var axis: Basis = Basis(Vector3.UP, j * TAU / 4)
+		braid.block(axis * Vector3(0, 12, 84), Vector3(8, 8, 2), _gold, 1, axis * Basis(Vector3.BACK, PI / 4))
+	braid.finish(root, "ReededBand", true)
 
 	# 深紫红天鹅绒内衬圆垫（径向光泽 + 烫金内环纹理，精确平面圆盘 UV）
 	_part(root, Vector3.UP * 10.45, _flat_disc_mesh(71.2, 48), velvet_mat)
@@ -3035,8 +3100,8 @@ func build_dice_set(parent: Node3D, display: bool = true) -> Node3D:
 		_box(tag, Vector3(0, 0, 2.0), Vector3(91.5, 19.5, 1.8), _ink, 0.8)
 		for sx: float in [-41.0, 41.0]:
 			_part(tag, Vector3(sx, 0, 3.0), _geo.dome(1.8, 1.1, 10, 3), _gold).rotation.x = PI * 0.5
-		_mark_fitted(tag, Vector3(0, 4.8, 3.5), "DOUBLE OR HALF", 5.8, 70.0, "f2c977")
-		_mark_fitted(tag, Vector3(0, -3.6, 3.5), "×2 / ×0.5", 10.2, 70.0, "ffe9a8")
+		_mark_fitted(tag, Vector3(0, 4.8, 3.5), "PAYOUT MULTIPLIERS", 5.8, 70.0, "f2c977")
+		_mark_fitted(tag, Vector3(0, -3.6, 3.5), "×1.85 / ×0.30", 10.2, 70.0, "ffe9a8")
 	return root
 
 
@@ -3075,30 +3140,13 @@ func _build_casino_die(
 	var half: float = edge * 0.5
 	var flat_h: float = half - bevel
 	var tile_w: float = (flat_h * 2.0) / 3.0
-	var frame_mesh: ArrayMesh = _geo.rounded_bezel_frame(
-		Vector2(flat_h * 2.04, flat_h * 2.04),
-		Vector2(flat_h * 1.94, flat_h * 1.94),
-		0.40,
-		3.6,
-		2.8,
-		0.14,
-		5
-	)
-
-	# 2) 六面极细鎏金内框线 + 凹坑斜口金属镶座与槽底嵌入式发光宝石点
+	# 只为点数镶金，保持骰子各面干净。
 	for face: Array in face_pips:
 		var n: Vector3 = face[0] as Vector3
 		var u_axis: Vector3 = face[1] as Vector3
 		var v_axis: Vector3 = face[2] as Vector3
 		var coords: Array = face[3] as Array
 		var is_ace: bool = bool(face[4])
-		var face_basis: Basis = Basis(u_axis, v_axis, n)
-		if face_basis.determinant() < 0.0:
-			face_basis = Basis(-u_axis, v_axis, n)
-
-		var inlay: MeshInstance3D = _part(die, n * (half - 0.06), frame_mesh, _gold)
-		inlay.basis = face_basis
-
 		var q_up: Quaternion = Quaternion(Vector3.UP, n)
 		var r_pip: float = edge * (0.098 if is_ace else 0.080)
 		var collar_prof: PackedVector2Array = PackedVector2Array([
@@ -3110,7 +3158,7 @@ func _build_casino_die(
 			Vector2(r_pip * 0.84, -0.58),
 		])
 		var collar_mesh: ArrayMesh = _geo.lathe(collar_prof, 24)
-		var gem_mesh: ArrayMesh = _geo.dome(r_pip * 0.68, 1.32, 16, 5)
+		var gem_mesh: ArrayMesh = _geo.dome(r_pip * 0.78, 1.32, 16, 5)
 
 		for pt_var: Variant in coords:
 			var pt: Vector2 = pt_var as Vector2
@@ -3133,7 +3181,6 @@ var _gunmetal: StandardMaterial3D = _finish("2d3444", 0.38, 0.56, &"brushed")
 var _copper: StandardMaterial3D = _finish("d86b35", 0.25, 0.68, &"brushed")
 var _dark_brass: StandardMaterial3D = _finish("9b6729", 0.40, 0.60, &"brushed")
 var _ruby_gem: StandardMaterial3D = _finish("d91a38", 0.10, 0.22)
-var _amber_gem: StandardMaterial3D = _finish("ff9e1b", 0.12, 0.20)
 var _ceramic: StandardMaterial3D = _finish("dce2ea", 0.22, 0.08)
 
 
@@ -3164,72 +3211,68 @@ func _flange_bolts(root: Node3D, center: Vector3, radius: float, count: int = 8,
 		_hex_bolt_mm(root, p, bolt_r, 5.5, Vector3.BACK)
 
 
-## 1) 涡轮加速马达（多段铸造蜗壳 + 16 片放射散热鳍片 + 保护网罩 + 10 叶黄铜叶轮 + 双弯铜排气管 + 机械增压表 + 护罩拨片开关）
-func _build_slot_turbo_motor(root: Node3D) -> void:
+## 1) 涡轮加速马达。机身版的操作按钮由机台提供。
+func build_slot_turbo_motor(parent: Node3D, display: bool) -> Node3D:
+	var root: Node3D = _mount(parent, "SlotTurboMotor", 0.72 if display else 1.16)
 	var heat_glow: StandardMaterial3D = _lit("ff5b1c", 0.35)
-	var exhaust_glow_l: StandardMaterial3D = _lit("ff7a24", 0.22)
-	var exhaust_glow_r: StandardMaterial3D = _lit("ff7a24", 0.22)
 	var glass_dome: StandardMaterial3D = _finish("c8ecff", 0.06, 0.10)
 	glass_dome.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	glass_dome.albedo_color.a = 0.24
 	glass_dome.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 
-	# A) 重型阶梯铸造底座与前面板开关护座 (y = 0..64)
-	_box(root, Vector3(0.0, 8.0, 0.0), Vector3(204.0, 16.0, 118.0), _gunmetal, 4.0)
-	_box(root, Vector3(0.0, 17.0, 0.0), Vector3(196.0, 4.0, 110.0), _brass, 1.5)
+	if display:
+		_box(root, Vector3(0, 9, 0), Vector3(204, 18, 118), _gunmetal, 4)
 	_box(root, Vector3(0.0, 40.0, -4.0), Vector3(186.0, 46.0, 96.0), _navy, 7.0)
-	for sx: float in [-86.0, 86.0]:
-		for sz: float in [-44.0, 44.0]:
-			_hex_bolt_mm(root, Vector3(sx, 18.0, sz), 5.0, 5.0, Vector3.UP)
-	# 正面拨片开关底框、两侧防护护栏与机械拨柄
 	_box(root, Vector3(0.0, 40.0, 46.0), Vector3(156.0, 34.0, 10.0), _brass, 3.0)
 	_box(root, Vector3(0.0, 40.0, 49.0), Vector3(144.0, 26.0, 6.0), _ink, 2.0)
+	var switch_guard: Detail = Detail.new()
+	switch_guard.ring(Vector3(44, 40, 53), 14, 11, 4, _chrome)
+	switch_guard.finish(root, "SwitchSocket", true)
 	var toggle_pivot: Node3D = _pivot(root, "TogglePivot", Vector3(44.0, 40.0, 52.0))
 	toggle_pivot.rotation.z = -0.45
 	_disk(toggle_pivot, Vector3(0.0, 0.0, 2.0), 11.0, 7.0, _brass)
 	_part(toggle_pivot, Vector3(0.0, 12.0, 7.0), _geo.cylinder(4.2, 24.0), _chrome)
 	_part(toggle_pivot, Vector3(0.0, 24.0, 7.0), _geo.dome(6.8, 7.2, 16, 6), _gold)
-	for gx: float in [24.0, 64.0]:
-		_box(root, Vector3(gx, 40.0, 56.0), Vector3(4.5, 28.0, 14.0), _steel, 1.2)
-	_mark_fitted(root, Vector3(-24.0, 40.0, 53.5), "FAST", 16.0, 76.0, "ffe69c").name = "ModeTag"
+	if display:
+		_mark_fitted(root, Vector3(-24, 40, 53.5), "FAST", 16, 76, "ffe69c").name = "ModeTag"
 
 	# B) 多段铸造涡轮蜗壳主机（后段散热缸体 + 中段加强筋法兰 + 前段涡流进气喇叭口）
 	var cy: float = 158.0
 	_disk(root, Vector3(0.0, cy, -18.0), 86.0, 84.0, _gunmetal)
-	# 14 片放射状散热鳍片 + 内圈热红发光芯
+	# 8 片放射状散热鳍片 + 内圈热红发光芯
 	var fin_core: MeshInstance3D = _disk(root, Vector3(0.0, cy, -14.0), 88.5, 58.0, heat_glow)
 	fin_core.name = "HeatFinGlow"
-	for i: int in range(14):
-		var ang: float = TAU * float(i) / 14.0
+	for i: int in range(8):
+		var ang: float = TAU * float(i) / 8.0
 		var fin: Node3D = _pivot(root, "CoolingFin%d" % i, Vector3(0.0, cy, -14.0))
 		fin.rotation.z = ang
 		_box(fin, Vector3(0.0, 94.0, 0.0), Vector3(5.2, 22.0, 68.0), _steel, 1.2)
-	# 蜗壳外圈加强筋与螺栓法兰
-	for z_rib: float in [-42.0, -14.0, 14.0]:
-		_disk(root, Vector3(0.0, cy, z_rib), 96.0, 7.0, _dark_brass)
 	_disk(root, Vector3(0.0, cy, 34.0), 102.0, 22.0, _navy)
 	_disk(root, Vector3(0.0, cy, 46.0), 104.0, 10.0, _brass)
-	_flange_bolts(root, Vector3(0.0, cy, 52.5), 95.0, 10, 4.5)
-	# 蜗壳外缘偏心涡流蜗室（左上出风蜗耳）
-	_box(root, Vector3(-62.0, cy + 56.0, 20.0), Vector3(52.0, 44.0, 56.0), _gunmetal, 10.0)
-	_box(root, Vector3(-62.0, cy + 56.0, 46.0), Vector3(44.0, 36.0, 10.0), _brass, 4.0)
+	_flange_bolts(root, Vector3(0.0, cy, 52.5), 95.0, 4, 5.0)
 	# 进气深腔与黄铜内斜口
-	_disk(root, Vector3(0.0, cy, 54.0), 86.0, 16.0, _gold)
 	_disk(root, Vector3(0.0, cy, 62.0), 79.0, 12.0, _steel)
 	_disk(root, Vector3(0.0, cy, 66.0), 74.0, 8.0, _ink)
 
-	# C) 10 片倾角黄铜/紫铜涡轮叶轮 + 车削中心锥帽
+	var stator: Detail = Detail.new()
+	stator.ring(Vector3(0, cy, 60), 92, 80, 8, _ink)
+	stator.finish(root, "Stator", true)
+
+	# 六片宽叶片，单片浅色平衡标记用于辨认转向。
 	var rotor: Node3D = _pivot(root, "Impeller", Vector3(0.0, cy, 74.0))
-	var tip_paint: StandardMaterial3D = _lit("f4ac42", 0.48)
+	var vane: ArrayMesh = _beveled_extrude_mesh(PackedVector2Array([
+		Vector2(-4, -27), Vector2(5, -26), Vector2(11, -15), Vector2(14, -3),
+		Vector2(13, 9), Vector2(8, 25), Vector2(-4, 26), Vector2(-16, 24),
+		Vector2(-8, 11), Vector2(-3, -2), Vector2(-2, -15)]), 5.5, 1.1, [&"turbine_vane"])
 	var index_paint: StandardMaterial3D = _lit("fff1b0", 0.80)
-	for i: int in range(10):
+	for i: int in range(6):
 		var spoke: Node3D = _pivot(rotor, "Blade%d" % i, Vector3.ZERO)
-		spoke.rotation.z = TAU * float(i) / 10.0
-		var fin_b: MeshInstance3D = _box(spoke, Vector3(0.0, 44.0, 0.0), Vector3(22.0, 54.0, 5.5), _gold if i % 2 == 0 else _copper, 2.0)
-		fin_b.rotation.z = 0.34
-		fin_b.rotation.y = 0.40
-		# A single pale balance mark makes the direction legible through the grille.
-		_box(fin_b, Vector3(0, 20, 2.9), Vector3(19, 8, 1.2), index_paint if i == 0 else tip_paint, 0.5)
+		spoke.rotation.z = TAU * float(i) / 6.0
+		var fin_b: MeshInstance3D = _part(spoke, Vector3(0, 44, 1), vane, _brass)
+		fin_b.rotation.y = 0.30
+		fin_b.scale.x = 1.34
+		if i == 0:
+			_box(fin_b, Vector3(-2, 21, 2.9), Vector3(16, 5, 1.2), index_paint, 0.5)
 	var cone_prof: PackedVector2Array = PackedVector2Array([
 		Vector2(0.0, 0.0), Vector2(24.0, 0.0), Vector2(23.0, 6.0),
 		Vector2(17.0, 15.0), Vector2(9.0, 21.0), Vector2(0.0, 23.0)
@@ -3238,17 +3281,18 @@ func _build_slot_turbo_motor(root: Node3D) -> void:
 	cone.rotation.x = PI * 0.5
 	_disk(rotor, Vector3(0.0, 0.0, 21.0), 9.0, 5.0, _lit("ff6b26", 0.72))
 
-	# D) 前部多层精密金属保护网罩
-	for r_wire: float in [28.0, 50.0, 72.0]:
-		_wire_ring(root, Vector3(0.0, cy, 94.0), r_wire, 2.0, _chrome, 28)
-	for i: int in range(6):
+	# 单圈护网，支杆从中心保护圈延伸至外壳。
+	_wire_ring(root, Vector3(0, cy, 94), 25, 2.5, _steel, 28)
+	for i: int in range(3):
 		var strut: Node3D = _pivot(root, "GrilleStrut%d" % i, Vector3(0.0, cy, 92.0))
-		strut.rotation.z = TAU * float(i) / 6.0
+		strut.rotation.z = TAU * float(i) / 3.0
 		_box(strut, Vector3(0.0, 50.0, 0.0), Vector3(4.0, 52.0, 4.0), _steel, 1.0)
 		_box(strut, Vector3(0.0, 79.0, -14.0), Vector3(7.0, 7.0, 30.0), _brass, 1.5)
 
-	# E) 双弯金属排气管（配铜箍接头与尾端发光喷口）
+	# 机身右侧接入机柜，只在左侧露出排气管。
 	for side: int in [-1, 1]:
+		if not display and side > 0:
+			continue
 		var sf: float = float(side)
 		var pipe: PackedVector3Array = PackedVector3Array([
 			Vector3(sf * 76.0, 64.0, 30.0),
@@ -3259,11 +3303,9 @@ func _build_slot_turbo_motor(root: Node3D) -> void:
 			Vector3(sf * 86.0, 240.0, 34.0),
 		])
 		_part(root, Vector3.ZERO, _geo.tube(pipe, 8.5), _copper)
-		for y_c: float in [116.0, 160.0, 202.0]:
-			_part(root, Vector3(sf * 124.0, y_c, 20.0), _geo.cylinder(12.0, 11.0), _brass)
-			_part(root, Vector3(sf * 124.0, y_c, 20.0), _geo.cylinder(13.2, 4.0), _chrome)
+		_part(root, Vector3(sf * 124, 160, 20), _geo.cylinder(12, 12), _brass)
 		# 排气管顶部斜切热焰喷口
-		var tip_mat: StandardMaterial3D = exhaust_glow_l if side < 0 else exhaust_glow_r
+		var tip_mat: StandardMaterial3D = _lit("ff7a24", 0.22)
 		var tip_m: MeshInstance3D = _part(root, Vector3(sf * 84.0, 240.0, 34.0), _geo.cylinder(9.6, 12.0), tip_mat)
 		tip_m.rotation.z = sf * PI * 0.42
 		tip_m.name = "ExhaustTipL" if side < 0 else "ExhaustTipR"
@@ -3274,9 +3316,9 @@ func _build_slot_turbo_motor(root: Node3D) -> void:
 	_disk(gauge, Vector3(0.0, 0.0, -6.0), 34.0, 20.0, _brass)
 	_disk(gauge, Vector3(0.0, 0.0, 5.0), 31.0, 6.0, _gold)
 	_disk(gauge, Vector3(0.0, 0.0, 7.5), 27.5, 2.5, _ink)
-	for ti: int in range(9):
-		var a_tick: float = lerpf(2.15, -2.15, float(ti) / 8.0)
-		var is_red: bool = ti >= 6
+	for ti: int in range(5):
+		var a_tick: float = lerpf(2.15, -2.15, float(ti) / 4.0)
+		var is_red: bool = ti >= 3
 		var tick_mat: StandardMaterial3D = _lit("ff3850", 0.75) if is_red else _chrome
 		var tp: Vector3 = Vector3(sin(a_tick) * 21.0, cos(a_tick) * 21.0, 9.6)
 		var tk: MeshInstance3D = _box(gauge, tp, Vector3(2.4, 6.2, 1.2), tick_mat, 0.3)
@@ -3287,9 +3329,10 @@ func _build_slot_turbo_motor(root: Node3D) -> void:
 	_disk(needle, Vector3(0.0, 0.0, 1.0), 4.6, 2.4, _gold)
 	var g_dome: MeshInstance3D = _part(gauge, Vector3(0.0, 0.0, 8.5), _geo.dome(29.0, 9.0, 24, 6), glass_dome)
 	g_dome.rotation.x = PI * 0.5
+	return root
 
 
-## 2) 配重铅芯拉杆（精雕滚花黄铜配重鼓 + 端盖铆钉与刻度环 + 双节阶梯镀铬加强杆 + 红宝石/琥珀镶嵌拉丝金配重球头 + 3X WILD 浮雕铭牌）
+## 2) 配重铅芯拉杆，保留红宝石球头与单圈金腰线。
 func _build_slot_weighted_lever(root: Node3D) -> void:
 	var ruby_lit: StandardMaterial3D = _ruby_gem.duplicate() as StandardMaterial3D
 	ruby_lit.emission_enabled = true
@@ -3305,13 +3348,10 @@ func _build_slot_weighted_lever(root: Node3D) -> void:
 	_box(root, Vector3(50.0, 56.0, 4.0), Vector3(82.0, 62.0, 96.0), _navy, 7.0)
 	_box(root, Vector3(50.0, 56.0, 53.0), Vector3(76.0, 48.0, 7.0), _gold, 2.5)
 	_box(root, Vector3(50.0, 56.0, 56.0), Vector3(68.0, 40.0, 4.0), _ink, 1.5)
-	for rx: float in [20.0, 80.0]:
-		for ry: float in [40.0, 72.0]:
-			_part(root, Vector3(rx, ry, 58.2), _geo.dome(2.4, 1.6, 10, 3), _gold).rotation.x = PI * 0.5
 	_mark_fitted(root, Vector3(50.0, 62.0, 59.0), "3X", 24.0, 58.0, "ffe89c")
 	_mark_fitted(root, Vector3(50.0, 44.0, 59.0), "WILD", 13.0, 58.0, "ffbe42")
 
-	# B) 精雕滚花黄铜重型配重鼓（带 18 道滚花齿、刻度环、端盖 8 枚铆钉与阻尼底座护罩）
+	# B) 八齿黄铜配重鼓。
 	var drum_c: Vector3 = Vector3(-34.0, 66.0, 6.0)
 	_disk(root, drum_c + Vector3(0.0, 0.0, -14.0), 56.0, 86.0, _gunmetal)
 	var drum_rotor: Node3D = _pivot(root, "DrumRotor", drum_c + Vector3(0.0, 0.0, 36.0))
@@ -3319,28 +3359,31 @@ func _build_slot_weighted_lever(root: Node3D) -> void:
 	_disk(drum_rotor, Vector3(0.0, 0.0, 20.0), 47.0, 8.0, _gold)
 	_disk(drum_rotor, Vector3(0.0, 0.0, 25.0), 36.0, 6.0, _gunmetal)
 	_disk(drum_rotor, Vector3(0.0, 0.0, 29.0), 17.0, 7.0, _gold)
-	for i: int in range(18):
-		var ka: float = TAU * float(i) / 18.0
-		var knurl: MeshInstance3D = _box(drum_rotor, Vector3(cos(ka) * 52.5, sin(ka) * 52.5, 0.0), Vector3(4.2, 6.5, 32.0), _dark_brass, 0.8)
+	var drum_trim: Detail = Detail.new()
+	drum_trim.screw(Vector3(0, 0, 33), 10, Detail.bronze(), _ink)
+	drum_trim.finish(drum_rotor, "FlywheelHub", true)
+	for i: int in range(8):
+		var ka: float = TAU * float(i) / 8.0
+		var knurl: MeshInstance3D = _box(drum_rotor, Vector3(cos(ka) * 52.5, sin(ka) * 52.5, 0.0), Vector3(6.0, 9.0, 32.0), _dark_brass, 0.8)
 		knurl.rotation.z = ka
-	_flange_bolts(drum_rotor, Vector3(0.0, 0.0, 26.5), 41.0, 8, 3.8)
-	# 外圈 7 刻度指示弧
-	for ti: int in range(7):
-		var ta: float = lerpf(-0.95, 0.95, float(ti) / 6.0)
-		var tp: Vector3 = drum_c + Vector3(sin(ta) * 57.5, cos(ta) * 57.5, 38.0)
-		var tk: MeshInstance3D = _box(root, tp, Vector3(2.8, 7.0, 3.0), _gold, 0.5)
-		tk.rotation.z = -ta
+	_flange_bolts(drum_rotor, Vector3(0, 0, 26.5), 41, 4, 4)
 
-	# C) 双节阶梯镀铬加强连杆 + 阻尼套环 + 多面切割红宝石/琥珀镶嵌拉丝金重球头
+	# C) 双节阶梯镀铬加强连杆 + 阻尼套环 + 多面切割红宝石镶嵌拉丝金重球头
 	var arm: Node3D = _pivot(root, "WeightedArm", drum_c)
 	arm.rotation.z = -0.34
 	# 下段粗钢连杆 + 上段阶梯镀铬细杆
 	_part(arm, Vector3(0.0, 56.0, 0.0), _geo.cylinder(17.5, 108.0), _chrome)
 	_part(arm, Vector3(0.0, 128.0, 0.0), _geo.cylinder(13.0, 64.0), _chrome)
-	# 铅芯阻尼环叠层（黄铜 / 橡胶阻尼 / 镀铬阶梯套）
-	for j: int in range(6):
-		var ry: float = 64.0 + float(j) * 10.5
-		_part(arm, Vector3(0.0, ry, 0.0), _geo.cylinder(25.5 if j % 2 == 0 else 22.0, 7.5), _brass if j % 2 == 0 else _ink)
+	var grip: Detail = Detail.new()
+	var spring: PackedVector3Array = PackedVector3Array()
+	for j: int in range(49):
+		var theta: float = TAU * j / 16
+		spring.append(Vector3(23 * sin(theta), 51 + 0.75 * j, 23 * cos(theta)))
+	grip.wire(spring, 2.7, Detail.bronze())
+	grip.disc(Vector3(0, 110, 0), 21, 42, _finish("582626", 0.58, 0.06, &"slot_leather"), Basis.IDENTITY)
+	for y: float in [89.0, 130.0]:
+		grip.disc(Vector3(0, y, 0), 24, 6, _gold, Basis.IDENTITY)
+	grip.finish(arm, "SprungLeatherGrip", true)
 	_part(arm, Vector3(0.0, 44.0, 0.0), _geo.cylinder(22.0, 12.0), _gold)
 	_part(arm, Vector3(0.0, 134.0, 0.0), _geo.cylinder(20.0, 11.0), _gold)
 	# 球头车削底托杯
@@ -3349,20 +3392,15 @@ func _build_slot_weighted_lever(root: Node3D) -> void:
 		Vector2(36.0, 20.0), Vector2(41.0, 30.0), Vector2(36.0, 32.0), Vector2(0.0, 14.0)
 	])
 	_turn(arm, Vector3(0.0, 144.0, 0.0), cup_prof, _gold)
-	# 多面切割红宝石主球 + 顶部琥珀冠面 + 发光鎏金赤道环
+	# 多面切割红宝石主球 + 发光鎏金赤道环
 	var gem_prof: PackedVector2Array = PackedVector2Array([
 		Vector2(0.0, -34.0), Vector2(22.0, -29.0), Vector2(37.0, -14.0),
 		Vector2(41.0, 0.0), Vector2(36.0, 18.0), Vector2(21.0, 34.0), Vector2(0.0, 39.0)
 	])
 	var gem_mesh: ArrayMesh = _geo.lathe(gem_prof, 12)
 	_part(arm, Vector3(0.0, 182.0, 0.0), gem_mesh, ruby_lit).name = "GemKnob"
-	var crown_gem: MeshInstance3D = _part(arm, Vector3(0.0, 217.0, 0.0), _geo.dome(17.0, 7.5, 12, 4), _amber_gem)
-	crown_gem.name = "GemCrown"
 	var gold_ring: MeshInstance3D = _part(arm, Vector3(0.0, 182.0, 0.0), _geo.cylinder(42.8, 7.5), gold_ring_mat)
 	gold_ring.name = "GoldRing"
-	for gi: int in range(8):
-		var ga: float = TAU * float(gi) / 8.0
-		_part(arm, Vector3(cos(ga) * 42.5, 182.0, sin(ga) * 42.5), _geo.dome(3.4, 2.6, 10, 4), _gold)
 
 
 ## 3) 磁力滚轴刹车共用组件：锻钢 C 型支架 + 多层紫铜电磁线圈 + 青色导轨发光柱 + 精密齿状磁靴
@@ -3376,17 +3414,17 @@ func build_coil(root: Node3D, side_sign: int = 1) -> void:
 	_box(root, Vector3(0.0, 0.0, 8.0), Vector3(44.0, 224.0, 12.0), _navy, 4.0)
 	for sy: float in [-112.0, 112.0]:
 		_box(root, Vector3(0.0, sy, 14.0), Vector3(58.0, 28.0, 46.0), _brass, 4.0)
-		_hex_bolt_mm(root, Vector3(-16.0, sy, 38.0), 4.6, 5.0, Vector3.BACK)
-		_hex_bolt_mm(root, Vector3(16.0, sy, 38.0), 4.6, 5.0, Vector3.BACK)
-		# 黄铜接线柱与螺母
-		_part(root, Vector3(sf * 28.0, sy, 22.0), _geo.cylinder(6.5, 14.0), _gold).rotation.z = PI * 0.5
-
-	# 铁芯与 15 层紧密紫铜电磁绕组（含暗绝缘槽）
+	# 七圈粗铜线覆盖原有铁芯高度。
 	_part(root, Vector3(0.0, 0.0, 20.0), _geo.cylinder(17.0, 196.0), _steel)
-	for i: int in range(-7, 8):
-		var wy: float = float(i) * 11.2
-		_part(root, Vector3(0.0, wy, 20.0), _geo.cylinder(23.5, 8.4), _copper if i % 2 == 0 else _dark_brass)
-		_part(root, Vector3(0.0, wy + 5.6, 20.0), _geo.cylinder(21.2, 2.0), _ink)
+	var winding: Detail = Detail.new()
+	var turns: PackedVector3Array = PackedVector3Array()
+	for i: int in range(113):
+		var theta: float = TAU * i / 16
+		turns.append(Vector3(21 * sin(theta), -84 + 1.5 * i, 20 + 21 * cos(theta)))
+	winding.wire(turns, 7.0, _copper)
+	for s: int in [-1, 1]:
+		winding.disc(Vector3(0, s * 91, 20), 27, 7, _ceramic, Basis.IDENTITY)
+	winding.finish(root, "CopperWinding", true)
 
 	# 外侧青色磁通导光柱
 	var flux_rod: MeshInstance3D = _part(root, Vector3(sf * 24.0, 0.0, 34.0), _geo.cylinder(4.8, 184.0), flux_mat)
@@ -3396,26 +3434,32 @@ func build_coil(root: Node3D, side_sign: int = 1) -> void:
 	var jaw: Node3D = _pivot(root, "Caliper", Vector3(-sf * 6.0, 0.0, 44.0))
 	_box(jaw, Vector3(-sf * 16.0, 0.0, 0.0), Vector3(14.0, 152.0, 22.0), _steel, 3.0)
 	_box(jaw, Vector3(-sf * 24.0, 0.0, 5.0), Vector3(8.0, 136.0, 12.0), shoe_glow, 1.5).name = "ShoeGlow"
-	for ti: int in range(-2, 3):
-		var ty: float = float(ti) * 30.0
+	for ti: int in range(-1, 2):
+		var ty: float = float(ti) * 54.0
 		_box(jaw, Vector3(-sf * 20.0, ty, 2.0), Vector3(16.0, 14.0, 24.0), _chrome, 2.2)
-		_box(jaw, Vector3(-sf * 22.0, ty, 14.0), Vector3(12.0, 7.0, 2.0), shoe_glow, 0.8)
 	for sy: float in [-74.0, 74.0]:
 		_box(jaw, Vector3(0.0, sy, -4.0), Vector3(44.0, 16.0, 18.0), _steel, 3.0)
+		winding.disc(Vector3(0, sy, 6), 10, 4, _brass)
+		winding.disc(Vector3(sf * 22, sy, -4), 6, 30, _chrome, Detail.ACROSS)
+	winding.finish(jaw, "BrakePistons", true)
 
 
 ## 3b) 磁力刹车 Lv2 升级：黄铜高压电容罐 + 陶瓷绝缘子 + 弯曲紫铜高压导管 + 青色电弧放电针
 func build_capacitor(root: Node3D, side_sign: int = 1) -> void:
 	var sf: float = float(side_sign)
 	var arc_mat: StandardMaterial3D = _lit("54fbff", 1.35)
+	var banks: Detail = Detail.new()
 	# 双高压电容罐底座 + 主黄铜罐体 + 青色充能指示环
 	_box(root, Vector3(0.0, -34.0, 0.0), Vector3(58.0, 12.0, 44.0), _gunmetal, 3.0)
 	for cx: float in [-14.0, 14.0]:
 		_part(root, Vector3(cx, 0.0, 0.0), _geo.cylinder(13.5, 58.0), _brass)
-		_part(root, Vector3(cx, 0.0, 0.0), _geo.cylinder(14.4, 22.0), _lit("2ee3f5", 0.72)).name = "CapRing_%d" % (0 if cx < 0.0 else 1)
+		_part(root, Vector3(cx, 0.0, 0.0), _geo.cylinder(14.4, 12.0), _lit("2ee3f5", 0.35)).name = "CapRing_%d" % (0 if cx < 0.0 else 1)
 		_part(root, Vector3(cx, 31.0, 0.0), _geo.cylinder(10.5, 8.0), _ceramic)
 		_part(root, Vector3(cx, 38.0, 0.0), _geo.cylinder(7.0, 8.0), _ceramic)
 		_part(root, Vector3(cx, 44.0, 0.0), _geo.dome(5.2, 5.0, 12, 4), _gold)
+		for y: int in [-25, 25]:
+			banks.disc(Vector3(cx, y, 0), 14, 3, _steel, Basis.IDENTITY)
+	banks.finish(root, "InsulatorCollars", true)
 	# 弯曲紫铜高压导管下接线圈
 	var conduit: PackedVector3Array = PackedVector3Array([
 		Vector3(sf * 14.0, -24.0, 4.0),
@@ -3441,6 +3485,17 @@ func _build_slot_magnetic_brake(root: Node3D) -> void:
 	_disk(root, Vector3(0.0, 118.0, 19.0), 76.0, 8.0, _steel)
 	_wire_ring(root, Vector3(0.0, 118.0, 24.0), 66.0, 3.6, _gold, 32)
 	_disk(root, Vector3(0.0, 118.0, 25.0), 22.0, 8.0, _brass)
+	var rotor: Detail = Detail.new()
+	for i: int in range(16):
+		var rot: Basis = Basis(Vector3.BACK, TAU * i / 16)
+		rotor.block(rot.y * 45 + Vector3(0, 0, 24), Vector3(6, 24, 3), _gunmetal, 1, rot * Basis(Vector3.BACK, 0.38))
+		rotor.disc(rot.y * 60 + Vector3(0, 0, 24), 3, 3, _ink)
+		if i % 2 == 0:
+			rotor.disc(rot.y * 26 + Vector3(0, 0, 28), 3, 4, _gold)
+	rotor.ring(Vector3(0, 0, 25), 31, 21, 5, _navy)
+	rotor.screw(Vector3(0, 0, 30), 12, _chrome, _ink)
+	var spindle: Node3D = _pivot(root, "BrakeSpindle", Vector3(0, 118, 0))
+	rotor.finish(spindle, "BrakeCoolingSlots", true)
 	for side: int in [-1, 1]:
 		var coil: Node3D = _pivot(root, "Coil_%d" % side, Vector3(float(side) * 74.0, 118.0, 26.0))
 		coil.scale = Vector3.ONE * 0.68
@@ -3450,36 +3505,40 @@ func _build_slot_magnetic_brake(root: Node3D) -> void:
 		build_capacitor(cap, side)
 
 
-## 4) 热机频谱探测仪（复古示波终端机箱 + 散热格栅 + 内凹防眩玻璃屏 + 10 段独立 3D 霓虹频谱柱 + 防误触护框工业发光按键 + 旋钮）
-func _build_slot_heat_sensor(root: Node3D) -> void:
+## 4) 热机频谱探测仪。货架上的退火键由机台实装按键替代。
+func build_slot_heat_sensor(parent: Node3D, display: bool) -> Node3D:
+	var root: Node3D = _mount(parent, "SlotHeatSensor", 0.66 if display else 1.08)
 	var lens: StandardMaterial3D = _finish("78cfff", 0.06, 0.14)
 	lens.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	lens.albedo_color.a = 0.15
 	lens.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	var scan_mat: StandardMaterial3D = _lit("ff3b5c", 0.0)
 
-	# A) 复古倒角深蓝/枪灰金属外壳 + 顶部遮光檐 + 两侧百叶散热窗 + 四角螺钉
-	_box(root, Vector3(0.0, 9.0, 0.0), Vector3(264.0, 18.0, 128.0), _gunmetal, 4.0)
-	_box(root, Vector3(0.0, 19.0, 0.0), Vector3(256.0, 4.0, 120.0), _brass, 1.5)
+	if display:
+		_box(root, Vector3(0.0, 9.0, 0.0), Vector3(264.0, 18.0, 128.0), _gunmetal, 4.0)
+		_box(root, Vector3(0.0, 19.0, 0.0), Vector3(256.0, 4.0, 120.0), _brass, 1.5)
 	_box(root, Vector3(0.0, 126.0, -4.0), Vector3(252.0, 212.0, 104.0), _navy, 10.0)
 	_box(root, Vector3(0.0, 233.0, 12.0), Vector3(256.0, 14.0, 128.0), _gunmetal, 4.0)
-	_box(root, Vector3(0.0, 224.0, 72.0), Vector3(244.0, 5.0, 10.0), _brass, 1.5)
-	for side: int in [-1, 1]:
-		var sf: float = float(side)
-		_box(root, Vector3(sf * 120.0, 126.0, 48.0), Vector3(12.0, 198.0, 12.0), _brass, 2.5)
-		for ly: int in range(6):
-			_box(root, Vector3(sf * 127.0, 82.0 + float(ly) * 22.0, -4.0), Vector3(6.0, 8.0, 66.0), _ink, 1.0)
-		for sy: float in [34.0, 216.0]:
-			_hex_bolt_mm(root, Vector3(sf * 120.0, sy, 55.0), 4.6, 5.0, Vector3.BACK)
 
-	# B) 内凹防眩示波屏（黄铜外框 + 暗钢内框 + 刻度网格 + 10 根独立材质 3D 频谱柱 + 扫描线）
+	var meter: Detail = Detail.new()
+	var dial: Vector3 = Vector3(-61, 264, 80)
+	meter.disc(dial - Vector3(0, 0, 27), 34, 58, _navy)
+	meter.ring(dial, 35, 28, 12, Detail.bronze())
+	meter.disc(dial, 28, 7, _ceramic)
+	for i: int in range(7):
+		var tick: Basis = Basis(Vector3.BACK, 2.1 - i * 0.7)
+		meter.block(dial + tick.y * 23 + Vector3(0, 0, 4), Vector3(2.5, 8 if i % 2 == 0 else 5, 2), _ink if i < 5 else _ruby_gem, 0, tick)
+	meter.disc(dial + Vector3(0, 0, 10), 6, 6, _brass)
+	if display:
+		meter.block(Vector3(48, 246, 14), Vector3(100, 14, 62), _copper, 3)
+		for i: int in range(4):
+			meter.block(Vector3(12 + 24 * i, 260, 14), Vector3(10, 25, 58), _steel, 2)
+	meter.finish(root, "ProbeAndDial", true)
+	var pointer: Node3D = _pivot(root, "ThermalNeedle", dial + Vector3(0, 0, 7))
+	_box(pointer, Vector3.UP * 8, Vector3(3.6, 30, 2), _ruby_gem, 0.6)
+	# B) 显示区只保留黄铜边框、频谱和扫描线。
 	_box(root, Vector3(0.0, 158.0, 50.0), Vector3(216.0, 108.0, 14.0), _brass, 4.0)
 	_box(root, Vector3(0.0, 158.0, 56.0), Vector3(204.0, 96.0, 8.0), _ink, 2.0)
-	var grid_mat: StandardMaterial3D = _lit("1a5b6a", 0.28)
-	for gy: int in range(4):
-		_box(root, Vector3(0.0, 122.0 + float(gy) * 22.0, 60.2), Vector3(196.0, 1.4, 0.8), grid_mat, 0.2)
-	for gx: int in range(9):
-		_box(root, Vector3(-84.0 + float(gx) * 21.0, 158.0, 60.2), Vector3(1.2, 88.0, 0.8), grid_mat, 0.2)
 	# 10 根独立材质的 3D 频谱柱（可在运行时平滑从冷蓝->琥珀->热红渐变）
 	for i: int in range(10):
 		var bar_mat: StandardMaterial3D = _lit("38d9ff" if i < 4 else ("ffae38" if i < 7 else "ff3b5c"), 0.85)
@@ -3490,82 +3549,86 @@ func _build_slot_heat_sensor(root: Node3D) -> void:
 	scan_bar.name = "ScanLine"
 	_box(root, Vector3(0.0, 158.0, 68.0), Vector3(202.0, 94.0, 3.0), lens, 1.0)
 
-	# C) 下部防误触金属护框发光工业按键 + 左右双精密校准旋钮
-	for side: int in [-1, 1]:
-		var sf: float = float(side)
-		_disk(root, Vector3(sf * 102.0, 62.0, 54.0), 15.0, 16.0, _gunmetal)
-		_disk(root, Vector3(sf * 102.0, 62.0, 63.0), 11.5, 6.0, _brass)
-		_box(root, Vector3(sf * 102.0, 67.0, 67.0), Vector3(2.8, 9.0, 2.5), _chrome, 0.5)
-	# 按键防误触金属护框
+	if not display:
+		return root
+	# 货架展示按键。
 	_box(root, Vector3(0.0, 62.0, 53.0), Vector3(166.0, 52.0, 14.0), _gunmetal, 4.0)
-	for sx: float in [-81.0, 81.0]:
-		_box(root, Vector3(sx, 62.0, 61.0), Vector3(7.0, 52.0, 16.0), _brass, 1.8)
 	var btn_cap: MeshInstance3D = _box(root, Vector3(0.0, 62.0, 60.0), Vector3(150.0, 40.0, 10.0), _lit("b81e3e", 0.52), 4.0)
 	btn_cap.name = "AnnealCap"
 	_mark_fitted(root, Vector3(0.0, 62.0, 66.2), "ANNEAL $10", 20.0, 138.0, "fff2c4")
+	return root
 
 
-## 5) 幸运润滑油（黄铜框架透明视镜油壶 + 滚花注油盖与泄压帽 + 四柱护栏 + 上下铸铜法兰 + 琥珀金油液/浮标光环/气泡 + 弯曲铜输油管与螺母 + 旋转球阀）
-func _build_slot_lucky_oil(root: Node3D) -> void:
+## 5) 幸运润滑油。实装时让玻璃视窗完整露出油液和气泡。
+func build_slot_lucky_oil(parent: Node3D, display: bool) -> Node3D:
+	var root: Node3D = _mount(parent, "SlotLuckyOil", 0.64 if display else 1.06)
 	var glass: StandardMaterial3D = _finish("c8f0ff", 0.07, 0.14)
 	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	glass.albedo_color.a = 0.22
+	glass.albedo_color.a = 0.15
 	glass.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	var oil_mat: StandardMaterial3D = _lit("ff9f18", 0.58)
-	oil_mat.albedo_color = Color("e88a12")
-	oil_mat.roughness = 0.16
+	var oil_mat: StandardMaterial3D = _lit("ff6508", 0.20)
+	oil_mat.albedo_color = Color.WHITE
+	oil_mat.roughness = 0.23
+	var amber: GradientTexture2D = GradientTexture2D.new()
+	amber.width = 8
+	amber.height = 128
+	amber.fill_to = Vector2.DOWN
+	amber.gradient = Gradient.new()
+	amber.gradient.colors = PackedColorArray([Color("ffc543"), Color("b43705")])
+	oil_mat.albedo_texture = amber
 	var meniscus_mat: StandardMaterial3D = _lit("ffe074", 1.15)
 	var bubble_mat: StandardMaterial3D = _lit("fff1ad", 1.25)
 
-	# A) 重型基座 + 正面金属铭牌
-	_box(root, Vector3(0.0, 9.0, 0.0), Vector3(204.0, 18.0, 126.0), _brass, 4.0)
-	_box(root, Vector3(0.0, 46.0, 0.0), Vector3(192.0, 62.0, 102.0), _navy, 8.0)
-	_box(root, Vector3(0.0, 46.0, 52.0), Vector3(156.0, 38.0, 6.0), _brass, 2.5)
-	_box(root, Vector3(0.0, 46.0, 55.0), Vector3(146.0, 30.0, 3.0), _ink, 1.5)
-	_mark_fitted(root, Vector3(0.0, 46.0, 57.5), "OIL +3", 22.0, 128.0, "ffe8a3")
+	if display:
+		_box(root, Vector3(0.0, 9.0, 0.0), Vector3(204.0, 18.0, 126.0), _brass, 4.0)
+		_box(root, Vector3(0.0, 46.0, 0.0), Vector3(192.0, 62.0, 102.0), _navy, 8.0)
+		_box(root, Vector3(0.0, 46.0, 52.0), Vector3(156.0, 38.0, 6.0), _brass, 2.5)
+		_box(root, Vector3(0.0, 46.0, 55.0), Vector3(146.0, 30.0, 3.0), _ink, 1.5)
+		_mark_fitted(root, Vector3(0.0, 46.0, 57.5), "OIL +3", 22.0, 128.0, "ffe8a3")
+	else:
+		_box(root, Vector3(0, 50, 0), Vector3(178, 58, 98), _navy, 7)
 
 	# B) 透明视镜玻璃油壶（x = -22, y = 84..228, z = 24）
 	var ox: float = -22.0
 	var oz: float = 24.0
-	# 下/上铸铜法兰端盖 + 6 颗螺栓
+	# 下/上铸铜法兰端盖
 	_part(root, Vector3(ox, 86.0, oz), _geo.cylinder(56.0, 16.0), _brass)
-	_part(root, Vector3(ox, 95.0, oz), _geo.cylinder(51.0, 5.0), _gold)
 	_part(root, Vector3(ox, 224.0, oz), _geo.cylinder(56.0, 16.0), _brass)
-	_part(root, Vector3(ox, 215.0, oz), _geo.cylinder(51.0, 5.0), _gold)
-	# 四根黄铜垂直护栏立柱
-	for i: int in range(4):
-		var ra: float = PI * 0.25 + TAU * float(i) * 0.25
-		var rx: float = ox + cos(ra) * 51.0
-		var rz: float = oz + sin(ra) * 51.0
-		_part(root, Vector3(rx, 155.0, rz), _geo.cylinder(4.2, 134.0), _gold)
-		_hex_bolt_mm(root, Vector3(rx, 234.0, rz), 5.6, 5.0, Vector3.UP)
-	# 顶部滚花注油盖 + 泄压阀帽
+	# 护栏沿玻璃两侧布置，避免遮住正面。
+	for side: int in [-1, 1]:
+		_part(root, Vector3(ox + side * 51, 155, oz), _geo.cylinder(5, 134), _dark_brass)
 	var cap_prof: PackedVector2Array = PackedVector2Array([
 		Vector2(0.0, 0.0), Vector2(30.0, 0.0), Vector2(30.0, 12.0),
 		Vector2(24.0, 16.0), Vector2(22.0, 22.0), Vector2(14.0, 26.0),
 		Vector2(14.0, 36.0), Vector2(18.0, 39.0), Vector2(12.0, 44.0), Vector2(0.0, 45.0)
 	])
 	_turn(root, Vector3(ox, 232.0, oz), cap_prof, _gold)
-	for ki: int in range(12):
-		var ka: float = TAU * float(ki) / 12.0
-		_box(root, Vector3(ox + cos(ka) * 30.5, 238.0, oz + sin(ka) * 30.5), Vector3(3.2, 10.0, 3.2), _dark_brass, 0.5)
-
+	var pump: Node3D = _pivot(root, "Pump", Vector3(ox, 270, oz))
+	var hardware: Detail = Detail.new()
+	hardware.disc(Vector3.ZERO, 9, 30, _chrome, Basis.IDENTITY)
+	hardware.disc(Vector3.UP * 15, 24, 7, _dark_brass, Basis.IDENTITY)
+	hardware.block(Vector3.UP * 21, Vector3(54, 12, 26), _ruby_gem, 5)
+	hardware.finish(pump, "Plunger", true)
+	if display:
+		var gauge: Detail = Detail.new()
+		for i: int in range(5):
+			gauge.block(Vector3(ox + 24, 111 + 22 * i, oz + 43), Vector3(10, 3, 3), _ceramic)
+		gauge.finish(root, "OilSightGauge", true)
 	# 内部发光琥珀金油液 + 浮标液面光环 + 4 颗上升金气泡
 	var fluid: MeshInstance3D = _part(root, Vector3(ox, 146.0, oz), _geo.cylinder(43.5, 98.0), oil_mat)
 	fluid.name = "Fluid"
 	var meniscus: MeshInstance3D = _part(root, Vector3(ox, 195.0, oz), _geo.cylinder(44.2, 4.5), meniscus_mat)
 	meniscus.name = "Meniscus"
 	for bi: int in range(4):
-		var ba: float = float(bi) * 1.65 + 0.4
-		var bpos: Vector3 = Vector3(ox + cos(ba) * 22.0, 114.0 + float(bi) * 20.0, oz + sin(ba) * 22.0)
-		var bub: MeshInstance3D = _part(root, bpos, _geo.dome(4.4, 4.4, 12, 5), bubble_mat)
+		var ba: float = -0.60 + float(bi) * 0.35
+		var bpos: Vector3 = Vector3(ox + sin(ba) * 43.5, 114.0 + float(bi) * 20.0, oz + cos(ba) * 43.5)
+		var bub: MeshInstance3D = _part(root, bpos, _geo.dome(3.0, 3.0, 12, 5), bubble_mat)
+		bub.rotation.x = PI / 2
 		bub.name = "Bubble%d" % bi
-	# 外壁厚透明玻璃视镜与正面刻尺
+	# 外壁厚透明玻璃视镜
 	_part(root, Vector3(ox, 155.0, oz), _geo.cylinder(48.0, 124.0), glass)
-	for gi: int in range(6):
-		_box(root, Vector3(ox - 28.0, 106.0 + float(gi) * 18.5, oz + 48.0), Vector3(18.0 if gi % 2 == 0 else 11.0, 2.4, 2.5), _gold, 0.5)
 
-	# C) 弯曲黄铜输油管（带弯头六角螺母与流光环） + 实体旋转黄铜球阀扳手
+	# C) 弯曲黄铜输油管（带流光环） + 实体旋转黄铜球阀扳手
 	var pipe: PackedVector3Array = PackedVector3Array([
 		Vector3(ox + 20.0, 224.0, oz),
 		Vector3(ox + 20.0, 250.0, oz),
@@ -3575,7 +3638,7 @@ func _build_slot_lucky_oil(root: Node3D) -> void:
 		Vector3(44.0, 82.0, oz),
 	])
 	_part(root, Vector3.ZERO, _geo.tube(pipe, 7.2), _copper)
-	# 六角接头螺母 + 4 枚流光脉冲环
+	# 4 枚流光脉冲环
 	var pulse_pts: Array[Vector3] = [
 		Vector3(36.0, 250.0, oz),
 		Vector3(72.0, 212.0, oz),
@@ -3588,16 +3651,723 @@ func _build_slot_lucky_oil(root: Node3D) -> void:
 		if pi == 0:
 			collar.rotation.z = PI * 0.5
 		collar.name = "PipePulse%d" % pi
-	_hex_bolt_mm(root, Vector3(72.0, 232.0, oz), 12.5, 12.0, Vector3.UP)
-	_hex_bolt_mm(root, Vector3(72.0, 102.0, oz), 12.5, 12.0, Vector3.UP)
 
 	# 实体黄铜球阀与 T 型红色烤漆扳手
+	if not display:
+		_disk(root, Vector3(72, 158, oz + 14), 36, 9, _navy)
 	_disk(root, Vector3(72.0, 158.0, oz + 12.0), 22.0, 24.0, _brass)
 	_wire_ring(root, Vector3(72.0, 158.0, oz + 26.0), 24.0, 3.2, _gold, 24)
 	var valve: Node3D = _pivot(root, "Valve", Vector3(72.0, 158.0, oz + 30.0))
 	_disk(valve, Vector3.ZERO, 10.0, 12.0, _chrome)
 	_box(valve, Vector3(0.0, 0.0, 6.0), Vector3(58.0, 11.0, 10.0), _lit("d62442", 0.42), 3.0)
 	_box(valve, Vector3(24.0, 0.0, 6.0), Vector3(12.0, 14.0, 12.0), _gold, 2.5)
+	hardware.ring(Vector3.ZERO, 30, 25, 6, _ruby_gem)
+	for i: int in range(3):
+		var axis: Basis = Basis(Vector3.BACK, TAU * i / 3)
+		hardware.block(axis.y * 17, Vector3(5, 20, 5), Detail.bronze(), 1, axis)
+	hardware.screw(Vector3(0, 0, 12), 6, _chrome, _ink)
+	hardware.finish(valve, "ValveWheel", true)
+	return root
+
+#endregion
+
+
+#region 黑市 21 点
+# 除机柜侧装件外，实战挂点位于桌面零高，脚垫从 2 mm 厚的台呢上方开始。
+func _bj_mount(parent: Node3D, title: String, display: bool, level: int, ratio: float) -> Node3D:
+	var root: Node3D = _mount(parent, title, 1.0 if display else ratio)
+	root.set_meta("level", level)
+	if not display and not String(parent.name).begins_with("Mount_Cabinet"):
+		root.position.y = 0.002
+	return root
+
+
+func _bj_glow(parent: Node3D, title: String, pos: Vector3, size: Vector2, tint: Color, ring: bool) -> MeshInstance3D:
+	var glow: MeshInstance3D = _part(parent, pos, _geo.quad(size), _radial_glow_mat(tint, 0.35, ring))
+	glow.name = title
+	glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return glow
+
+
+func build_bj_uv_lamp(parent: Node3D, display: bool = true, level: int = 1) -> Node3D:
+	var root: Node3D = _bj_mount(parent, "BjUVLamp", display, level, Motion.BJ_LAMP_RATIO)
+	if not display:
+		root.position.y = 0.0
+	var lacquer: StandardMaterial3D = _finish("13111e", 0.21, 0.46)
+	var quartz: StandardMaterial3D = _lit("b86bff", 1.2)
+	var led: StandardMaterial3D = _lit("dfacff", 0.6)
+	var foot: Vector3 = Vector3(-60, 0, -12 if display else 10)
+	var pedestal: Node3D = _pivot(root, "Socket", foot)
+	if not display:
+		pedestal.scale = Vector3(0.50, 1.0, 0.50)
+	_turn(pedestal, Vector3.ZERO, PackedVector2Array([
+		Vector2(0, 0), Vector2(46, 0), Vector2(49, 3), Vector2(49, 9), Vector2(45, 13),
+		Vector2(29, 17), Vector2(19, 23), Vector2(0, 23)]), lacquer)
+	_band(pedestal, 6, 50, 3, _gold)
+	_band(pedestal, 14, 38, 2, _brass)
+	_part(root, foot + Vector3.UP * 30, _geo.cylinder(10, 24), _brass)
+	for y: int in [21, 28, 36, 42]:
+		_part(root, foot + Vector3.UP * y, _geo.cylinder(11.4, 3), _gold)
+
+	var head: Vector3 = Vector3(32, 170, 0) if display else Vector3(0, 170, 42)
+	var path: PackedVector3Array = PackedVector3Array()
+	for i: int in range(33):
+		path.append((foot + Vector3.UP * 42).bezier_interpolate(
+			foot + Vector3(-15, 215, 0), head + Vector3(0, 61, -12), head, i / 32.0))
+	_part(root, Vector3.ZERO, _geo.tube(path, 6.5), _brass)
+	for i: int in range(2, 32, 2):
+		var ferrule: MeshInstance3D = _part(root, path[i], _geo.cylinder(7.3, 2.6), _gold)
+		ferrule.quaternion = Quaternion(Vector3.UP, (path[i - 1] - path[i + 1]).normalized())
+
+	var shade: Node3D = _pivot(root, "Shade", head)
+	shade.rotation.x = -0.39
+	_turn(shade, Vector3.ZERO, PackedVector2Array([
+		Vector2(42, -36), Vector2(46, -36), Vector2(45, -31), Vector2(34, -12),
+		Vector2(26, -4), Vector2(15, 0), Vector2(0, 0), Vector2(0, -5), Vector2(23, -9),
+		Vector2(30, -15), Vector2(42, -36)]), lacquer)
+	_band(shade, -36, 47, 3, _gold)
+	_band(shade, -29, 44, 1.5, _brass)
+	_part(shade, Vector3.UP * 3, _geo.cylinder(12, 11), _gold)
+	_disk(shade, Vector3(0, -18, 37), 6.5, 5, _gold)
+	_disk(shade, Vector3(0, -18, 40), 4.4, 2, led)
+	for z: int in [-12, 12]:
+		_part(shade, Vector3(0, -37, z), _geo.cylinder(5, 62), quartz).rotation.z = PI / 2
+		for x: int in [-32, 32]:
+			_part(shade, Vector3(x, -35, z), _geo.cylinder(7, 7), _chrome).rotation.z = PI / 2
+
+	var cage: Detail = Detail.new()
+	for i: int in range(10):
+		var rot: Basis = Basis(Vector3.UP, (i + 0.5) * TAU / 10)
+		cage.wire(PackedVector3Array([rot * Vector3(0, -1, 14), rot * Vector3(0, -5, 26),
+			rot * Vector3(0, -12, 35), rot * Vector3(0, -30, 45)]), 1.1, Detail.bronze())
+	cage.ring(Vector3.UP * -43, 44, 41, 3, _gold, Basis.IDENTITY)
+	for x: int in [-24, 0, 24]:
+		var half: float = sqrt(42.0 * 42.0 - x * x)
+		cage.wire(PackedVector3Array([Vector3(x, -36, -half), Vector3(x, -45, -half),
+			Vector3(x, -47, 0), Vector3(x, -45, half), Vector3(x, -36, half)]), 1.2, _chrome)
+	cage.finish(shade, "QuartzGuard", true)
+	# 无灯光节点。单位截锥的下缘贴合光斑，上缘固定在灯管中心。
+	var beam_mat: StandardMaterial3D = _soft_beam_mat(Color("cc99ff"))
+	var gradient: GradientTexture2D = beam_mat.albedo_texture as GradientTexture2D
+	gradient.fill = GradientTexture2D.FILL_LINEAR
+	gradient.fill_from = Vector2.ZERO
+	gradient.fill_to = Vector2.DOWN
+	var beam: MeshInstance3D = _turn(root, Vector3.ZERO, PackedVector2Array([
+		Vector2(1, 0), Vector2(0.58, 1)]), beam_mat)
+	beam.name = "UvScanBeam"
+	beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var pool: MeshInstance3D = _bj_glow(root, "UvSpot", Vector3.ZERO, Vector2(96, 106), Color("bb76ff"), false)
+	pool.rotation.x = -PI / 2
+	root.set_meta("uv_scan_mat", beam_mat)
+	root.set_meta("quartz", quartz)
+	root.set_meta("indicator", led)
+	root.set_meta("source", shade.transform * Vector3(0, -37, 0))
+	_bind_motion(root, display)
+	return root
+
+
+func build_bj_card_counter(parent: Node3D, display: bool = true, level: int = 1) -> Node3D:
+	var cabinet: bool = not display and parent.name == &"Mount_CabinetCardCounter"
+	var tabletop: bool = not display and not cabinet
+	var root: Node3D = _bj_mount(parent, "BjCardCounter", display, level, 0.84 if cabinet else (0.54 if tabletop else 1.0))
+	var shell: StandardMaterial3D = _finish("295452", 0.30, 0.34, &"slot_powder")
+	var crt: StandardMaterial3D = _finish("041419", 0.44, 0.12)
+	var trim_brass: StandardMaterial3D = _finish("e2b254", 0.28, 0.72, &"slot_brass_fine")
+	trim_brass.emission_enabled = true
+	trim_brass.emission = Color("c99234")
+	trim_brass.emission_energy_multiplier = 0.12 if tabletop else 0.0
+	var body: Node3D
+	if tabletop:
+		# 桌沿一体化楔形精模：SurfaceTool 倒角楔形机身严格贴桌 (y >= 0)，前 36.7° 斜面与仪表面板严丝合缝共面。
+		root.position.y = 0.0
+		root.rotation.y = 0.26
+		# 底部重型黑胶防滑底座 + 黄铜围边
+		_box(root, Vector3(0, 3.5, 5), Vector3(222, 7, 134), _ink, 2.5)
+		_box(root, Vector3(0, 7.5, 5), Vector3(218, 3, 130), trim_brass, 1.0)
+		# 一体化倒角楔形机身（底面 y=8，前斜面由 (z=64,y=14) 精准延伸至 (z=-2.89,y=103.84)，斜角 -0.64 rad）
+		var wedge_profile: PackedVector2Array = PackedVector2Array([
+			Vector2(-58.0, 8.0),
+			Vector2(68.0, 8.0),
+			Vector2(64.0, 14.0),
+			Vector2(-2.89, 103.84),
+			Vector2(-54.0, 103.84),
+			Vector2(-58.0, 96.0),
+		])
+		_part(root, Vector3.ZERO, _geo.beveled_wedge_x(wedge_profile, 214.0, 5.0), shell)
+		# 两侧精致金属护颊与散热鳍片 + 顶部排气槽
+		for side: int in [-1, 1]:
+			var cheek_profile: PackedVector2Array = PackedVector2Array([
+				Vector2(-48.0, 20.0),
+				Vector2(44.0, 20.0),
+				Vector2(-6.0, 88.0),
+				Vector2(-48.0, 88.0),
+			])
+			_part(root, Vector3(side * 107.0, 0.0, 0.0), _geo.beveled_wedge_x(cheek_profile, 5.0, 1.5), _gunmetal)
+			for vi: int in range(5):
+				_box(root, Vector3(side * 109.5, 32.0 + vi * 10.5, -24.0 + vi * 1.5), Vector3(2.2, 4.0, 32.0), trim_brass, 0.6)
+		_counter_vents(root, 104, -28)
+		body = _pivot(root, "Scope", Vector3(0.0, 58.92, 30.55))
+		body.rotation.x = -0.64
+	else:
+		body = _pivot(root, "Scope", Vector3(32, 72, 238) if cabinet else Vector3(0, 68, -4))
+		if cabinet:
+			_box(body, Vector3(0, 0, -61), Vector3(118, 90, 25), _gunmetal, 5)
+		else:
+			for x: int in [-76, 76]:
+				_box(root, Vector3(x, 7, -6), Vector3(25, 14, 78), _ink, 4)
+		_box(body, Vector3.ZERO, Vector3(212, 116, 102), shell, 9)
+		_counter_vents(body, 58, -5)
+	var face_z: float = 2.5 if tabletop else 50.0
+	_box(body, Vector3(0, 0, face_z), Vector3(208, 112, 7), trim_brass, 3)
+	_box(body, Vector3(0, 0, face_z + 3.5), Vector3(200, 104, 5), _gunmetal, 2.5)
+	for x: int in [-93, 93]:
+		for y: int in [-45, 45]:
+			_hex_bolt_mm(body, Vector3(x, y, face_z + 6.8), 3.1, 2.8)
+	_box(body, Vector3(-22, 0, face_z + 6.8), Vector3(138, 90, 10), _steel, 4)
+	_box(body, Vector3(-22, 0, face_z + 11.2), Vector3(131, 83, 6), crt, 2.5)
+	var tc: Label3D = _mark_fitted(body, Vector3(-51, 25, face_z + 15.0), "TC +3", 18, 57, "69ffb5")
+	tc.name = "TrueCount"
+	var hi: Label3D = _mark_fitted(body, Vector3(9, 25, face_z + 15.0), "HI 42%", 16, 55, "fff1ba")
+	hi.name = "HighPercent"
+	var meter: Node3D = _pivot(body, "Meter", Vector3(-22, -17, face_z + 15.0))
+	var bars: Array[MeshInstance3D] = []
+	var signal_mat: StandardMaterial3D = _lit("50ffae", 0.92)
+	var dim: StandardMaterial3D = _lit("265052", 0.28)
+	for i: int in range(-6, 7):
+		var x: float = i * 9.0
+		_box(meter, Vector3(x, 11, 0), Vector3(6, 26, 1), dim, 0.4)
+		var bar: MeshInstance3D = _box(meter, Vector3(x, 0, 1), Vector3(6, 1, 1), signal_mat, 0.35)
+		bar.name = "Bar%d" % i
+		bars.append(bar)
+	for i: int in [-6, 0, 6]:
+		_mark_fitted(meter, Vector3(i * 8.7, -12, 1), "%+d" % i if i else "0", 10, 18, "c2e8dd")
+	for y: int in [-27, 6]:
+		var knob: Vector3 = Vector3(73, y, face_z + 7.2)
+		_disk(body, knob, 15, 5, trim_brass)
+		_disk(body, knob + Vector3.BACK * 5.5, 12, 9, _ink)
+		_disk(body, knob + Vector3.BACK * 10.8, 9, 3, _steel)
+		var pointer: Node3D = _pivot(body, "Needle%d" % y, knob + Vector3.BACK * 12.8)
+		_box(pointer, Vector3.UP * 4, Vector3(2, 8, 1.1), _ceramic, 0.3)
+		pointer.name = "CountPointer" if y == 6 else "HighPointer"
+		_disk(body, knob + Vector3.BACK * 13.6, 2.6, 1.2, trim_brass)
+	_counter_instruments(body, face_z, trim_brass)
+	_disk(body, Vector3(73, 34, face_z + 7.6), 9, 4.5, _gold)
+	_disk(body, Vector3(73, 34, face_z + 10.5), 6, 3, signal_mat)
+	root.set_meta("signal_mat", signal_mat)
+	root.set_meta("bars", bars)
+	set_bj_counter_readout(root, 3 if display else 0, 42 if display else 0)
+	_bind_motion(root, display)
+	return root
+
+
+func _counter_vents(parent: Node3D, height: float, z: float, ratio: float = 1.0) -> void:
+	var d: Detail = Detail.new()
+	d.block(Vector3(0, height, z), Vector3(153, 3, 34), _ink, 1)
+	d.rim(Vector3(0, height + 1.7, z), Vector2(159, 39), 3.5, 4, 6, Detail.bronze(), Detail.TOP)
+	for i: int in range(-6, 7):
+		d.block(Vector3(i * 11, height + 3, z), Vector3(6, 3, 33), _steel, 1, Basis(Vector3.BACK, 0.44))
+	for side: int in [-1, 1]:
+		d.screw(Vector3(side * 91, height, z), 5.5, Detail.bronze(), _ink, Detail.TOP)
+	var cover: MeshInstance3D = d.finish(parent, "LouveredCover", true)
+	cover.scale.x *= ratio
+
+
+func _counter_instruments(body: Node3D, z: float, brass: StandardMaterial3D) -> void:
+	var d: Detail = Detail.new()
+	d.rim(Vector3(-22, 0, z + 13), Vector2(142, 94), 5.6, 5, 9, Detail.bronze())
+	d.rim(Vector3(-22, 0, z + 15), Vector2(134, 86), 1.8, 2, 6, brass)
+	d.block(Vector3(-22, 11, z + 14.6), Vector3(119, 1, 0.6), _steel)
+	for j: int in range(-6, 7):
+		d.block(Vector3(-22 + j * 9, -21, z + 14.6), Vector3(1.6, 2.8, 0.6), brass)
+	for y: int in [-27, 6]:
+		var center: Vector3 = Vector3(73, y, z + 7.2)
+		d.ring(center + Vector3.BACK * 10, 12, 9, 3, Detail.bronze())
+		for j: int in range(16):
+			var rot: Basis = Basis(Vector3.BACK, TAU * j / 16)
+			d.block(center + rot.y * 11.9 + Vector3.BACK * 7, Vector3(1.6, 1.7, 8), brass, 0.35, rot)
+		for j: int in range(-5, 6):
+			var rot: Basis = Basis(Vector3.BACK, 0.36 * j)
+			d.block(center + rot.y * 17, Vector3(1.1, 4 if j % 5 == 0 else 2, 1.3), _ceramic, 0, rot)
+	d.ring(Vector3(73, 34, z + 10), 11, 7, 4, Detail.bronze())
+	for side: int in [-1, 1]:
+		for j: int in range(3):
+			d.block(Vector3(73 + side * 16, 37 - j * 3, z + 7), Vector3(8 - 2 * j, 1.3, 2), brass)
+	d.finish(body, "InstrumentTrim", true)
+	var glass: StandardMaterial3D = _finish("84dace", 0.15, 0.13)
+	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass.albedo_color.a = 0.09
+	_part(body, Vector3(-22, 0, z + 17.5), _geo.rounded_disc(Vector2(130, 82), 4), glass).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+## 仅接收显示值。电平条在 ±6 饱和，数字保留实际真数。
+static func set_bj_counter_readout(root: Node3D, true_count: int, high_percent: int) -> void:
+	var tc: Label3D = root.get_node(^"Scope/TrueCount") as Label3D
+	var hi: Label3D = root.get_node(^"Scope/HighPercent") as Label3D
+	_set_fitted_text(tc, "TC %+d" % true_count, 18, 57)
+	_set_fitted_text(hi, "HI %d%%" % clampi(high_percent, 0, 100), 16, 55)
+	tc.modulate = Color("55ffac") if true_count > 0 else (Color("ff485d") if true_count < 0 else Color("8aeaff"))
+	var lamp: StandardMaterial3D = root.get_meta("signal_mat") as StandardMaterial3D
+	lamp.albedo_color = tc.modulate
+	lamp.emission = tc.modulate
+	root.set_meta("true_count", clampi(true_count, -6, 6))
+	(root.get_node(^"Scope/CountPointer") as Node3D).rotation.z = -0.25 * clampi(true_count, -6, 6)
+	(root.get_node(^"Scope/HighPointer") as Node3D).rotation.z = 1.5 - 0.03 * clampi(high_percent, 0, 100)
+	Motion.update_bj_meter(root)
+
+
+func build_bj_sleeve_swap(parent: Node3D, display: bool = true, level: int = 1) -> Node3D:
+	if not display:
+		return _build_bj_sleeve_swap_covert(parent, level)
+	var root: Node3D = _bj_mount(parent, "BjSleeveSwap", true, level, 1.0)
+	var leather: StandardMaterial3D = _finish("271b29", 0.79, 0.04, &"slot_leather")
+	var lining: StandardMaterial3D = _finish("691e2c", 0.58, 0.1, &"slot_leather")
+	_box(root, Vector3(0, 6, 0), Vector3(162, 12, 90), _gunmetal, 5)
+	_box(root, Vector3(0, 12, 0), Vector3(154, 5, 82), _brass, 2)
+	_box(root, Vector3(0, 74, -6), Vector3(154, 125, 54), leather, 16)
+	for y: int in [35, 113]:
+		_box(root, Vector3(0, y, -6), Vector3(160, 23, 58), lining, 8)
+		for edge: int in [-1, 1]:
+			_box(root, Vector3(0, y + edge * 9, -6), Vector3(161, 2, 59), _dark_brass)
+	var slide: Node3D = _pivot(root, "Slide", Vector3(-20, 0, 27))
+	var ace: Node3D = _pivot(slide, "Ace", Vector3(0, 121, 0))
+	ace.rotation.z = -0.09
+	_box(ace, Vector3.ZERO, Vector3(74, 105, 3), _gold, 1.4)
+	_box(ace, Vector3(0, 0, 1.5), Vector3(69, 100, 1), _ink, 0.4)
+	_mark_fitted(ace, Vector3(-20, 30, 2.3), "A", 31, 24, "ffda83")
+	_mark_fitted(ace, Vector3(13, 26, 2.3), "♠", 40, 35, "ffcb54")
+	_box(ace, Vector3(0, 5, 2.3), Vector3(56, 1, 0.5), _gold, 0.2)
+	# 两根导杆穿过滑块，下方的螺旋弹簧随滑块行程拉伸。
+	var spring_path: PackedVector3Array = PackedVector3Array()
+	for i: int in range(97):
+		var angle: float = TAU * i / 12.0
+		spring_path.append(Vector3(cos(angle) * 5.3, i * 0.5, sin(angle) * 5.3))
+	var springs: Node3D = _pivot(root, "Springs", Vector3(-20, 30, 33))
+	for side: int in [-1, 1]:
+		var x: float = side * 45.0
+		_part(root, Vector3(x - 20, 82, 33), _geo.cylinder(3.6, 106), _chrome)
+		_part(springs, Vector3(x, 0, 0), _geo.tube(spring_path, 1.5), _gold)
+		for y: int in [25, 134]:
+			_box(root, Vector3(x - 20, y, 29), Vector3(15, 12, 25), _brass, 2)
+			_hex_bolt_mm(root, Vector3(x - 20, y, 42), 4, 3)
+		_box(slide, Vector3(x, 84, 6), Vector3(16, 13, 16), _gold, 2)
+	_box(slide, Vector3(0, 84, 9), Vector3(92, 11, 7), _brass, 2)
+	_box(slide, Vector3(0, 96, 9), Vector3(50, 29, 9), _gold, 4)
+	_box(slide, Vector3(0, 96, 14), Vector3(42, 23, 2), _ink)
+	_mark_fitted(slide, Vector3(0, 96, 15.5), "×3", 21, 36, "ffe599").name = "Charges"
+	var toggle: Node3D = _pivot(root, "Auto", Vector3(54, 78, 27))
+	_box(toggle, Vector3.ZERO, Vector3(36, 101, 15), _brass, 4)
+	_box(toggle, Vector3(0, 0, 8), Vector3(32, 97, 4), _ink)
+	_mark_fitted(toggle, Vector3(0, 37, 11), "AUTO", 11, 29, "ffebbd")
+	_mark_fitted(toggle, Vector3(0, 24, 11), "ON", 11, 27, "64ffac")
+	_mark_fitted(toggle, Vector3(0, -37, 11), "OFF", 11, 27, "ff6964")
+	_box(toggle, Vector3(0, 5, 11), Vector3(18, 21, 3), _lit("24ed89", 0.58))
+	_box(toggle, Vector3(0, -17, 11), Vector3(18, 21, 3), _lit("fa2539", 0.38))
+	_box(toggle, Vector3(0, 5, 16), Vector3(25, 10, 9), _chrome, 2).name = "Lever"
+	_box(root, Vector3(-20, 51, 27), Vector3(75, 45, 11), leather, 4)
+	_box(root, Vector3(-20, 72, 32), Vector3(74, 4, 3), _brass)
+	for y: int in [45, 52, 59]:
+		_box(root, Vector3(-20, y, 33), Vector3(56, 3, 3), _brass)
+	_sleeve_fittings(root, slide, toggle, true)
+	_feedback(root, "", Vector3(-20, 126, 47), true, {"ring_range": Vector2(0.5, 1.6)})
+	_bind_motion(root, true)
+	return root
+
+
+## 左下桌沿一体化精模版「袖口藏牌器」：
+## 完整保留双镀铬导杆、双金色螺旋弹簧、黑金 A♠、×N 铭牌与红绿背光 AUTO/ON/OFF 拨杆，
+## 全部稳稳架设在一体化胡桃木+黄铜斜角楔形台座之上（数学确保最底端零件高出桌面 25mm+，零穿模零埋桌）。
+func _build_bj_sleeve_swap_covert(parent: Node3D, level: int) -> Node3D:
+	var root: Node3D = _bj_mount(parent, "BjSleeveSwap", false, level, 0.54)
+	root.position.y = 0.0
+	root.rotation.y = 0.24
+	var walnut_box: StandardMaterial3D = _finish("653b27", 0.46, 0.06, &"walnut")
+	var dark_leather: StandardMaterial3D = _finish("2d1e30", 0.76, 0.05, &"slot_leather")
+	var lining: StandardMaterial3D = _finish("782334", 0.56, 0.10, &"slot_leather")
+	var trim_brass: StandardMaterial3D = _finish("e2b254", 0.28, 0.72, &"slot_brass_fine")
+	trim_brass.emission_enabled = true
+	trim_brass.emission = Color("c99234")
+	trim_brass.emission_energy_multiplier = 0.12
+
+	# 100% 水平贴地重型底座（y = 0..10 mm）
+	_box(root, Vector3(0, 4.0, 12.0), Vector3(186, 8, 134), _gunmetal, 3.0)
+	_box(root, Vector3(0, 9.0, 12.0), Vector3(180, 3, 128), trim_brass, 1.0)
+	for sx: int in [-82, 82]:
+		for sz: int in [-44, 68]:
+			_hex_bolt_mm(root, Vector3(sx, 11.2, sz), 3.4, 2.5)
+
+	# 一体化倒角胡桃木楔形斜座（前斜面由 (z=66,y=16) 延伸至 (z=-2.56,y=112.05)，斜角 -0.62 rad）
+	var base_wedge: PackedVector2Array = PackedVector2Array([
+		Vector2(-48.0, 10.0),
+		Vector2(72.0, 10.0),
+		Vector2(66.0, 16.0),
+		Vector2(-2.56, 112.05),
+		Vector2(-42.0, 112.05),
+		Vector2(-48.0, 102.0),
+	])
+	_part(root, Vector3.ZERO, _geo.beveled_wedge_x(base_wedge, 174.0, 5.0), walnut_box)
+	# 两侧酒红皮面嵌条 + 黄铜压线装饰，呼应原道具古典皮革质感
+	for side: int in [-1, 1]:
+		var trim_p: PackedVector2Array = PackedVector2Array([
+			Vector2(-38.0, 22.0),
+			Vector2(48.0, 22.0),
+			Vector2(-4.0, 96.0),
+			Vector2(-38.0, 96.0),
+		])
+		_part(root, Vector3(side * 87.5, 0.0, 0.0), _geo.beveled_wedge_x(trim_p, 4.5, 1.2), lining)
+
+	# 35.5° 斜面机械主甲板（pivot 精确位于前斜面中心 (0, 64.03, 31.72)，所有子件 y_local ∈ [-56,+56] 绝不穿底）
+	var lid: Detail = Detail.new()
+	lid.block(Vector3(0, 112, -22), Vector3(163, 3, 30), lining, 1)
+	lid.rim(Vector3(0, 114, -22), Vector2(164, 31), 3, 3, 6, Detail.bronze(), Detail.TOP)
+	for s: int in [-1, 1]:
+		lid.disc(Vector3(s * 56, 115, -35), 4, 32, trim_brass, Detail.ACROSS)
+		for x: int in [46, 66]:
+			lid.disc(Vector3(s * x, 115, -35), 4.5, 3, _ink, Detail.ACROSS)
+		for i: int in range(9):
+			lid.block(Vector3(s * (18 + i * 7), 114, -13), Vector3(4, 1, 1), trim_brass)
+		var side_face: Basis = Basis(Vector3.UP, s * PI * 0.5)
+		lid.screw(Vector3(s * 90, 37, 28), 5, trim_brass, _ink, side_face)
+		lid.screw(Vector3(s * 90, 78, -24), 5, trim_brass, _ink, side_face)
+		for i: int in range(3):
+			lid.block(Vector3(s * 90, 37 + 9 * i, -21), Vector3(2, 3, 26 - 4 * i), trim_brass, 0.8)
+	lid.block(Vector3(0, 114, -22), Vector3(16, 3, 16), trim_brass, 1, Basis(Vector3.UP, PI / 4))
+	lid.block(Vector3(0, 116, -22), Vector3(10, 2, 10), _ruby_gem, 1, Basis(Vector3.UP, PI / 4))
+	lid.finish(root, "HingedLeatherInset", true)
+	var cradle: Node3D = _pivot(root, "Cradle", Vector3(0.0, 64.03, 31.72))
+	cradle.rotation.x = -0.62
+	_box(cradle, Vector3(0, 0, 2.0), Vector3(168, 116, 6), trim_brass, 2.5)
+	_box(cradle, Vector3(0, 0, 5.2), Vector3(160, 108, 4), _gunmetal, 2.0)
+	_box(cradle, Vector3(-22, 0, 7.6), Vector3(102, 102, 3), dark_leather, 1.5)
+	for y_band: int in [-28, 28]:
+		_box(cradle, Vector3(-22, y_band, 8.8), Vector3(100, 14, 2), lining, 1.0)
+
+	# 可沿斜面导轨弹射的黑金 A♠ 卡牌 + 黄铜 ×N 计数牌（y_local 全部在安全区内）
+	var slide: Node3D = _pivot(cradle, "Slide", Vector3(-22, 0, 13))
+	var ace: Node3D = _pivot(slide, "Ace", Vector3(0, 18, 0))
+	ace.rotation.z = -0.05
+	_box(ace, Vector3.ZERO, Vector3(68, 78, 3.0), _gold, 1.4)
+	_box(ace, Vector3(0, 0, 1.5), Vector3(63, 73, 1.2), _ink, 0.4)
+	_mark_fitted(ace, Vector3(-16, 19, 2.4), "A", 28, 22, "ffe28f")
+	_mark_fitted(ace, Vector3(12, 14, 2.4), "♠", 38, 34, "ffd25e")
+	_box(ace, Vector3(0, -6, 2.4), Vector3(50, 1.4, 0.5), _gold, 0.2)
+
+	# 完整双镀铬导杆 + 双金色螺旋弹簧 + 上下黄铜固位块与六角螺栓
+	var spring_path: PackedVector3Array = PackedVector3Array()
+	for i: int in range(73):
+		var angle: float = TAU * i / 12.0
+		spring_path.append(Vector3(cos(angle) * 4.2, i * 0.48, sin(angle) * 4.2))
+	var springs: Node3D = _pivot(cradle, "Springs", Vector3(-22, -44, 18))
+	for side: int in [-1, 1]:
+		var x: float = side * 42.0
+		_part(cradle, Vector3(x - 22, 0, 18), _geo.cylinder(3.0, 96), _chrome)
+		_part(springs, Vector3(x, 0, 0), _geo.tube(spring_path, 1.35), _gold)
+		for y_blk: int in [-46, 46]:
+			_box(cradle, Vector3(x - 22, y_blk, 14), Vector3(14, 10, 18), trim_brass, 1.8)
+			_hex_bolt_mm(cradle, Vector3(x - 22, y_blk, 23.5), 3.4, 2.5)
+		_box(slide, Vector3(x, -12, 5), Vector3(14, 12, 14), _gold, 2.0)
+
+	# 滑块横梁 + 清晰醒目的 ×N 计数铭牌（居中不遮 A♠）
+	_box(slide, Vector3(0, -12, 6), Vector3(88, 10, 6), trim_brass, 1.8)
+	_box(slide, Vector3(0, -12, 10), Vector3(50, 26, 7), _gold, 3.0)
+	_box(slide, Vector3(0, -12, 14), Vector3(42, 20, 2), _ink)
+	_mark_fitted(slide, Vector3(0, -12, 15.6), "×3", 20, 36, "ffecaa").name = "Charges"
+
+	# 底部皮革护袋（严格位于 y_local = -37，绝不遮挡 ×N 铭牌）
+	_box(cradle, Vector3(-22, -37, 15), Vector3(72, 26, 8), dark_leather, 3.0)
+	_box(cradle, Vector3(-22, -24, 18), Vector3(72, 3.5, 3), trim_brass, 1.0)
+	for yb: int in [-32, -39, -45]:
+		_box(cradle, Vector3(-22, yb, 19.2), Vector3(52, 2.4, 2.2), trim_brass, 0.5)
+
+	# 右侧完整清晰的 AUTO / ON / OFF 拨杆开关（ON 绿灯、OFF 红灯与镀铬拨杆 100% 露出不穿模）
+	var toggle: Node3D = _pivot(cradle, "Auto", Vector3(53, 0, 12))
+	_box(toggle, Vector3.ZERO, Vector3(38, 102, 12), trim_brass, 3.5)
+	_box(toggle, Vector3(0, 0, 6.5), Vector3(33, 96, 3.5), _ink, 1.2)
+	_mark_fitted(toggle, Vector3(0, 38, 9.2), "AUTO", 11, 29, "fff0c7")
+	_mark_fitted(toggle, Vector3(0, 25, 9.2), "ON", 11, 26, "6dffb3")
+	_mark_fitted(toggle, Vector3(0, -38, 9.2), "OFF", 11, 26, "ff706b")
+	_box(toggle, Vector3(0, 6, 9.2), Vector3(19, 20, 3), _lit("26f28d", 0.78))
+	_box(toggle, Vector3(0, -16, 9.2), Vector3(19, 20, 3), _lit("fc2a40", 0.62))
+	_box(toggle, Vector3(0, 6, 14.5), Vector3(26, 10, 9), _chrome, 2.0).name = "Lever"
+
+	_sleeve_fittings(cradle, slide, toggle, false)
+	_feedback(root, "", Vector3(-16, 112, 32), false, {"ring_range": Vector2(0.45, 1.45)})
+	_bind_motion(root, false)
+	return root
+
+
+func _sleeve_fittings(frame: Node3D, slide: Node3D, toggle: Node3D, display: bool) -> void:
+	var d: Detail = Detail.new()
+	var cx: float = -20 if display else -22
+	var cy: float = 82 if display else 0
+	var z: float = 33 if display else 18
+	for side: int in [-1, 1]:
+		var x: float = side * (45 if display else 42)
+		var slide_y: float = 84 if display else -12
+		d.screw(Vector3(x, slide_y, 14 if display else 12), 4.5, _steel, _ink)
+		for end: int in [-1, 1]:
+			d.disc(Vector3(x, slide_y + end * 7, 6 if display else 5), 6, 3, _chrome, Basis.IDENTITY)
+	d.finish(slide, "SlideBearings", true)
+	for side: int in [-1, 1]:
+		for i: int in range(4):
+			d.block(Vector3(cx + side * 32, cy - 43 + i * 5, z + 1.7), Vector3(1.4, 3, 1.5), Detail.bronze())
+		d.block(Vector3(toggle.position.x + side * 12, toggle.position.y - 5, toggle.position.z + (11 if display else 9)),
+			Vector3(2.5, 46, 3), Detail.bronze(), 1)
+	d.finish(frame, "SwitchGuides", true)
+	for i: int in range(-3, 4):
+		d.block(Vector3(i * 3, 0, 4.6), Vector3(1.5, 7, 1), _gunmetal, 0.4)
+	d.finish(toggle.get_node(^"Lever") as Node3D, "LeverGrip", true)
+
+
+static func set_bj_sleeve_state(root: Node3D, auto_on: bool, charges: int) -> void:
+	var rig: Node3D = root.get_node_or_null(^"Cradle") as Node3D
+	if rig == null:
+		rig = root
+	var on_y: float = 6.0 if rig != root else 5.0
+	var off_y: float = -16.0 if rig != root else -17.0
+	(rig.get_node(^"Auto/Lever") as Node3D).position.y = on_y if auto_on else off_y
+	_set_fitted_text(rig.get_node(^"Slide/Charges") as Label3D, "×%d" % maxi(0, charges), 20 if rig != root else 21, 36)
+
+
+func build_bj_golden_chip(parent: Node3D, display: bool = true, level: int = 1) -> Node3D:
+	var root: Node3D = _bj_mount(parent, "BjGoldenChip", display, level, 0.58)
+	var velvet: StandardMaterial3D = _finish("0b3626", 0.97, 0.0, &"velvet_pad")
+	var gilt: StandardMaterial3D = _finish("ffca53", 0.24, 0.75, &"slot_brass_fine")
+	gilt.emission_enabled = true
+	gilt.emission = Color("ffab26")
+	var enamel: StandardMaterial3D = _finish("b60824", 0.22, 0.16)
+	_turn(root, Vector3.ZERO, PackedVector2Array([
+		Vector2(0, 0), Vector2(65, 0), Vector2(70, 4), Vector2(70, 9), Vector2(62, 14),
+		Vector2(42, 16), Vector2(32, 23), Vector2(0, 23)]), _brass)
+	_band(root, 8, 71, 3, _gold)
+	_part(root, Vector3.UP * 23, _geo.cylinder(36, 6), velvet)
+	_band(root, 20, 37, 3, _gold)
+	_bj_glow(root, "Halo", Vector3.UP * 14, Vector2(162, 162), Color("ffb120"), true).rotation.x = -PI / 2
+	var rest_y: float = 101.0 if display else 90.0
+	var coin: Node3D = _pivot(root, "Medallion", Vector3.UP * rest_y)
+	root.set_meta("medallion_rest_y", rest_y)
+	if not display:
+		# 桌面版稳稳落地，加装实体黄铜斜托架支撑圆牌，约 38° 自然迎镜
+		root.position.y = 0.0
+		root.rotation.y = -0.24
+		coin.rotation.x = -0.66
+		var easel: MeshInstance3D = _box(root, Vector3(0, 42, -16), Vector3(22, 46, 10), _brass, 2)
+		easel.rotation.x = -0.28
+		_box(root, Vector3(0, 29, 10), Vector3(44, 7, 14), _gold, 2)
+	_disk(coin, Vector3.ZERO, 76, 15, gilt)
+	_disk(coin, Vector3.ZERO, 76.4, 6, enamel)
+	var crown: ArrayMesh = _beveled_extrude_mesh(PackedVector2Array([
+		Vector2(-17, -9), Vector2(-23, 8), Vector2(-10, 1), Vector2(0, 14),
+		Vector2(10, 1), Vector2(23, 8), Vector2(17, -9)]), 3, 0.7, [&"bj_crown"])
+	var points: PackedVector2Array = PackedVector2Array()
+	for i: int in range(10):
+		points.append(Vector2.DOWN.rotated(TAU * i / 10.0) * (6.0 if i % 2 == 0 else 2.9))
+	var star: ArrayMesh = _beveled_extrude_mesh(points, 2.2, 0.4, [&"bj_star"])
+	var legend: TextMesh = TextMesh.new()
+	legend.font = _font
+	legend.text = "2:1"
+	legend.font_size = 64
+	legend.pixel_size = 0.59
+	legend.depth = 2.5
+	var mint: Detail = Detail.new()
+	for side: int in [-1, 1]:
+		var face: Node3D = _pivot(coin, "Face%d" % side, Vector3(0, 0, side * 7.5))
+		face.rotation.y = PI if side < 0 else 0.0
+		_disk(face, Vector3.ZERO, 71, 2, enamel)
+		_disk(face, Vector3.BACK, 57, 2, gilt)
+		_disk(face, Vector3.BACK * 2, 49, 2, enamel)
+		_wire_ring(face, Vector3.BACK * 3, 46, 1.3, gilt, 48)
+		_wire_ring(face, Vector3.BACK, 72, 1.8, _gold, 48)
+		for i: int in range(16):
+			var a: float = TAU * i / 16.0
+			var pos: Vector3 = Vector3(-sin(a), cos(a), 0) * 64
+			mint.block(face.transform * (pos + Vector3.BACK), Vector3(11, 14, 3), gilt, 1.3, face.basis * Basis(Vector3.BACK, a))
+		_part(face, Vector3(0, 23, 4), crown, gilt)
+		_box(face, Vector3(0, 11, 4), Vector3(34, 3, 2), _gold)
+		_part(face, Vector3(0, -8, 4), legend, gilt)
+		for i: int in [-1, 0, 1]:
+			_part(face, Vector3(i * 15, -34 + absi(i) * 3, 4), star, gilt)
+	for i: int in range(64):
+		var rot: Basis = Basis(Vector3.BACK, i * TAU / 64)
+		mint.block(rot.y * 76.4, Vector3(2.7, 1.9, 13), gilt, 0.5, rot)
+		for side: int in [-1, 1]:
+			mint.block(rot.y * 53 + Vector3.BACK * side * 9.6, Vector3(1.4, 4, 1.1), Detail.bronze(), 0, rot)
+	mint.finish(coin, "MintedReeding", true)
+	root.set_meta("gilt", gilt)
+	_feedback(root, "", Vector3(0, 105, 18), display, {"ring_range": Vector2(1.4, 1.8)})
+	_bind_motion(root, display)
+	return root
+
+
+## 两侧静态绕组共用一个表面，触发时仍由本机的 winding 材质驱动。
+func _wind_pair(parent: Node3D, turn: ArrayMesh, winding: StandardMaterial3D, dual: bool,
+		spacing: float, start: float, pitch: float) -> void:
+	var key: Array = [&"wire_pair", turn, dual, spacing, start, pitch]
+	if not _u_mesh_cache.has(key):
+		var tool: SurfaceTool = SurfaceTool.new()
+		tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for side: int in [-1, 1]:
+			for i: int in range(10):
+				var y: float = start + i * pitch
+				if dual:
+					y += -1.0 if i < 5 else 1.0
+				tool.append_from(turn, 0, Transform3D(Basis.IDENTITY, Vector3(side * spacing, y, 0)))
+		_u_mesh_cache[key] = tool.commit()
+	_part(parent, Vector3.ZERO, _u_mesh_cache[key] as Mesh, winding).name = "Windings"
+
+
+func _coil_terminals(frame: Node3D, tabletop: bool, dual: bool, field: StandardMaterial3D) -> void:
+	var d: Detail = Detail.new()
+	var radius: float = 106 if tabletop else 52
+	var top: float = 108 if tabletop else 152
+	var bottom: float = 24 if tabletop else 69
+	var depth: float = 22 if tabletop else 26
+	for side: int in [-1, 1]:
+		var x: float = side * radius
+		var edge: float = x + side * 17
+		var cap: Vector3 = Vector3(x, top + (12 if tabletop else 11), 0)
+		d.rim(cap, Vector2(34, 37), 4, 7, 7, Detail.bronze(), Detail.TOP)
+		for offset: int in [-5, 5]:
+			d.block(cap + Vector3(0, 3.6, offset), Vector3(26, 2, 2), _gunmetal, 0.6)
+		d.ring(Vector3(x, top, depth - 1), 8, 5, 4, Detail.bronze())
+		d.wire(PackedVector3Array([Vector3(edge, top, depth - 7), Vector3(edge + side * 7, top - 3, depth + 3),
+			Vector3(edge + side * 12, top - 17, depth + 6), Vector3(edge + side * 13, bottom + 24, depth + 5),
+			Vector3(edge + side * 10, bottom + 9, depth + 4), Vector3(edge, bottom, depth - 5)]), 2.5, _gunmetal)
+		for y: float in [top - 10, bottom + 10]:
+			d.disc(Vector3(edge + side * 6, y, depth), 5, 9, _gold if dual else _copper, Basis.IDENTITY)
+		if dual:
+			d.block(Vector3(edge + side * 12, (top + bottom) / 2, depth + 5), Vector3(8, 23, 9), _steel, 2)
+			d.block(Vector3(edge + side * 12, (top + bottom) / 2, depth + 10), Vector3(5, 15, 2), field, 0.8)
+		if not tabletop:
+			d.screw(Vector3(x, 56, 20), 6, _gold, _ink)
+	d.finish(frame, "CoilTerminals", true)
+
+
+func build_bj_magnetic_shoe(parent: Node3D, display: bool = true, level: int = 1) -> Node3D:
+	var dual: bool = level >= 2
+	var cabinet: bool = not display and parent.name == &"Mount_CabinetMagneticCoil"
+	if not display and not cabinet:
+		return _build_bj_magnetic_shoe_side_saddle(parent, level)
+	var root: Node3D = _bj_mount(parent, "BjMagneticShoeLv2" if dual else "BjMagneticShoeLv1",
+		display, level, 0.86 if cabinet else 1.0)
+	if cabinet:
+		root.position = Vector3(0, -0.078, 0.036)
+	var field: StandardMaterial3D = _lit("96edff" if dual else "22cee6", 0.8)
+	var winding: StandardMaterial3D = _finish("ffc646" if dual else "ed7438", 0.25, 0.71, &"brushed")
+	winding.emission_enabled = true
+	winding.emission = Color("ffba37" if dual else "ff6929")
+	if cabinet:
+		_box(root, Vector3(0, 32, -24), Vector3(105, 42, 12), _gunmetal, 4)
+	else:
+		_box(root, Vector3(0, 6, 0), Vector3(166, 12, 92), _gunmetal, 4)
+		_box(root, Vector3(0, 13, 0), Vector3(150, 4, 82), _gold if dual else _copper)
+		_box(root, Vector3(0, 19, 0), Vector3(98, 12, 48), _ink, 2)
+	_part(root, Vector3(0, 15, 0), _horseshoe_u_mesh(36, 68, 60, 38), _gunmetal)
+	_box(root, Vector3(0, 34, 19), Vector3(55, 19, 5), _gold if dual else _copper, 2)
+	_box(root, Vector3(0, 34, 22), Vector3(50, 15, 2), _ink)
+	_mark_fitted(root, Vector3(0, 34, 23.5), "MAG  II" if dual else "MAG  I", 11, 45, "ffecb2")
+	_wind_pair(root, _coil_turn_mesh(39, 46, 6, 2.4), winding, dual, 52, 87, 5.35)
+	for side: int in [-1, 1]:
+		var x: float = side * 52.0
+		for y: int in [81, 142]:
+			_box(root, Vector3(x, y, 0), Vector3(47, 6, 53), _brass, 2)
+		if dual:
+			_box(root, Vector3(x, 111, 0), Vector3(46, 2.4, 54), field)
+		_box(root, Vector3(x, 152, 0), Vector3(44, 16, 44), _steel, 3)
+		_box(root, Vector3(x, 157, 0), Vector3(31, 12, 35), _ink, 2)
+		_box(root, Vector3(x, 163, 0), Vector3(24, 6, 28), field if side < 0 else _lit("ffaf41", 0.9), 2)
+		var jaw: Node3D = _pivot(root, "Jaw%d" % side, Vector3(x, 151, 0))
+		_box(jaw, Vector3(-side * 18, 0, 0), Vector3(40, 9, 29), _brass, 2)
+		_box(jaw, Vector3(-side * 34, 0, 0), Vector3(10, 24, 35), _gold if dual else _chrome, 2)
+		_box(jaw, Vector3(-side * 40, 0, 0), Vector3(3, 19, 28), field)
+		_hex_bolt_mm(root, Vector3(x, 152, 23), 6, 4)
+	_bj_glow(root, "Flux", Vector3(0, 104, 29), Vector2(114, 114), field.emission, true)
+	if dual:
+		var arc: PackedVector3Array = PackedVector3Array()
+		for i: int in range(65):
+			var a: float = TAU * i / 64.0
+			var r: float = 36.0 + 2.6 * sin(19.0 * a) + 1.4 * sin(27.0 * a)
+			arc.append(Vector3(cos(a), sin(a), 0) * r)
+		_part(root, Vector3(0, 104, 30), _geo.tube(arc, 1.0), field).name = "Arc"
+	root.set_meta("field", field)
+	root.set_meta("winding", winding)
+	_coil_terminals(root, false, dual, field)
+	_feedback(root, "", Vector3(0, 150, 32), display, {"ring_range": Vector2(0.28, 1.08)})
+	_bind_motion(root, display)
+	return root
+
+
+## 左桌「外跨式敞顶龙门磁检门」：
+## 左右双铜线圈立柱严格落在发牌靴出牌舌板外侧（±53 mm > 舌板 ±35 mm，与靴体零穿模），
+## 顶部完全敞开绝不遮挡后方红牌背，双磁极夹爪隔空对峙形成青色电弧，发牌时卡牌正好从电弧下方滑出。
+func _build_bj_magnetic_shoe_side_saddle(parent: Node3D, level: int) -> Node3D:
+	var dual: bool = level >= 2
+	var root: Node3D = _bj_mount(parent, "BjMagneticShoeLv2" if dual else "BjMagneticShoeLv1",
+		false, level, 0.50)
+	root.position = Vector3.ZERO
+	var field: StandardMaterial3D = _lit("8ef0ff" if dual else "22cee6", 1.05)
+	var winding: StandardMaterial3D = _finish("ffc646" if dual else "e2753b", 0.24, 0.74, &"brushed")
+	winding.emission_enabled = true
+	winding.emission = Color("ffba37" if dual else "ff6929")
+	var metal_accent: StandardMaterial3D = _gold if dual else _copper
+
+	var rig: Node3D = _pivot(root, "SideRig", Vector3.ZERO)
+	# 前置低矮黄铜连接横梁（位于 z = +34 mm 即靴坐标 z = +0.135 m，严格在出牌舌板 0.125 m 前方 10 mm，零穿模！）
+	_box(rig, Vector3(0, 4.5, 34.0), Vector3(246, 9, 14), _gunmetal, 2.5)
+	_box(rig, Vector3(0, 9.5, 34.0), Vector3(238, 3, 10), metal_accent, 1.0)
+	# 前坡清晰可读的 MAG I / MAG II 黄铜铭牌（仰角 42° 迎向玩家镜头）
+	var plaque: Node3D = _pivot(rig, "Plaque", Vector3(0, 12.5, 42.0))
+	plaque.rotation.x = -0.74
+	_box(plaque, Vector3.ZERO, Vector3(68, 20, 5), metal_accent, 2.0)
+	_box(plaque, Vector3(0, 0, 2.8), Vector3(61, 15, 2), _ink)
+	_mark_fitted(plaque, Vector3(0, 0, 4.2), "MAG II" if dual else "MAG I", 12, 52, "ffefc2")
+
+	# 对称双侧落地线圈立柱（中心 x = ±106 mm -> 世界 ±53 mm，内缘 ±39.5 mm 严控在出牌舌板 ±35 mm 之外！）
+	var tower_x: float = 106.0
+	root.set_meta("jaw_rest_x", tower_x)
+	root.set_meta("jaw_travel", 14.0)
+	_wind_pair(rig, _coil_turn_mesh(34, 38, 5, 2.2), winding, dual, tower_x, 36, 5.6)
+	for side: int in [-1, 1]:
+		var cx: float = side * tower_x
+		# 落地重型基座 + 前连接臂（严丝合缝贴合桌面 y = 0）
+		_box(rig, Vector3(cx, 7.0, 6.0), Vector3(52, 14, 64), _gunmetal, 3.5)
+		_box(rig, Vector3(cx, 15.5, 4.0), Vector3(46, 4, 54), metal_accent, 1.5)
+		_box(rig, Vector3(cx, 22.0, 0.0), Vector3(36, 12, 40), _ink, 2.0)
+		# 立柱主铜线圈绕组（10 圈精雕绕线 + Lv2 青色发光隔环）
+		for by: int in [30, 96]:
+			_box(rig, Vector3(cx, by, 0.0), Vector3(42, 6, 46), _brass, 2.0)
+		if dual:
+			_box(rig, Vector3(cx, 62.5, 0.0), Vector3(42, 2.6, 47), field)
+		# 顶部精密磁极头 + 发光青/琥珀灯帽 + 六角螺栓
+		_box(rig, Vector3(cx, 108.0, 0.0), Vector3(40, 16, 40), _steel, 3.0)
+		_box(rig, Vector3(cx, 114.0, 0.0), Vector3(28, 10, 30), _ink, 2.0)
+		_box(rig, Vector3(cx, 120.5, 0.0), Vector3(22, 6, 24), field if side < 0 else _lit("ffaf41", 0.95), 2.0)
+		_hex_bolt_mm(rig, Vector3(cx, 108.0, 21.0), 4.8, 3.0)
+
+		# 敞顶对峙磁极夹爪（内端止于 ±68 mm = ±34 mm 世界，留出中央通透窗口绝不挡牌背）
+		var jaw: Node3D = _pivot(rig, "Jaw%d" % side, Vector3(cx, 106.0, 0.0))
+		_box(jaw, Vector3(-side * 16.0, 0.0, 0.0), Vector3(32, 9, 24), _brass, 2.0)
+		_box(jaw, Vector3(-side * 33.0, 0.0, 0.0), Vector3(9, 22, 28), _gold if dual else _chrome, 2.0)
+		_box(jaw, Vector3(-side * 38.0, 0.0, 0.0), Vector3(3.5, 17, 22), field)
+
+	# 跨越双磁极夹爪之间的通透青色能量场与 Lv2 横向脉冲电弧（卡牌出牌正好穿过其下方）
+	_bj_glow(rig, "Flux", Vector3(0, 106.0, 0.0), Vector2(118, 46), field.emission, true)
+	if dual:
+		var arc: PackedVector3Array = PackedVector3Array()
+		for i: int in range(33):
+			var t: float = float(i) / 32.0
+			var x_pos: float = lerpf(-64.0, 64.0, t)
+			var env: float = sin(PI * t)
+			var y_jit: float = (5.5 * sin(t * TAU * 3.5) + 2.5 * cos(t * TAU * 7.0)) * env
+			var z_jit: float = (4.5 * cos(t * TAU * 2.5)) * env
+			arc.append(Vector3(x_pos, y_jit, z_jit))
+		_part(rig, Vector3(0, 106.0, 0.0), _geo.tube(arc, 1.45), field).name = "Arc"
+
+	root.set_meta("field", field)
+	root.set_meta("winding", winding)
+	_coil_terminals(rig, true, dual, field)
+	_feedback(root, "", Vector3(0, 118, 12), false, {"ring_range": Vector2(0.32, 1.05)})
+	_bind_motion(root, false)
+	return root
 
 #endregion
 
@@ -3608,7 +4378,7 @@ func _build_slot_lucky_oil(root: Node3D) -> void:
 func _bind_motion(root: Node3D, display: bool) -> void:
 	root.set_meta("shelf", display)
 	var transient: Array[Node3D] = []
-	for node_name: String in ["Feedback", "TicketStrip", "Scraps", "RejectedChip", "FieldPulse", "ScanEdge", "UvScanBeam"]:
+	for node_name: String in ["Feedback", "TicketStrip", "Scraps", "RejectedChip", "FieldPulse", "ScanEdge", "UvScanBeam", "UvSpot"]:
 		var part: Node3D = root.find_child(node_name, true, false) as Node3D
 		if part != null:
 			transient.append(part)

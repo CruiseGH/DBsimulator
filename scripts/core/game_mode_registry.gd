@@ -100,16 +100,16 @@ static func _ensure_initialized() -> void:
 		GameModeConfig.new(
 			MODE_TABLE_GAME,
 			"黑市筹码桌",
-			"$25 起步",
+			"$25 / $50 / $100",
 			600,
-			Color("2bffa8"),
-			Color("ffd54f"),
-			"",
-			"",
+			Color("10d879"),
+			Color("f2c96b"),
+			"res://scenes/blackjack_machine.tscn",
+			"res://scripts/modules/blackjack_table_module.gd",
 			PayoutVoucher.VISUAL_CASINO_CHIP,
 			"license_table_game",
-			"高额地下赌桌执照：引入赌场筹码派奖体系与黑市高风险倍投桌游模块。",
-			false
+			"高额地下黑市 21 点赌桌：真实 6 副 312 张有限牌靴、软 17 停牌、分牌加倍与高额筹码派奖，搭配 5 款专属老千改装件。",
+			true
 		),
 	]
 	for cfg: GameModeConfig in defaults:

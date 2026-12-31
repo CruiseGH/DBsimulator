@@ -1,5 +1,7 @@
 extends Node3D
 
+const Detail = preload("res://scripts/scene/machined_detail.gd")
+
 const Geometry = preload("res://scripts/scene/procedural_mesh_helper.gd")
 const Surfaces = preload("res://scripts/scene/procedural_textures.gd")
 const KarrotsPrint = preload("res://scripts/ticket/karrots_print.gd")
@@ -88,6 +90,15 @@ var _cap_hover_glow: Dictionary = {}
 var _cap_glow_tweens: Dictionary = {}
 var _cap_push_tweens: Dictionary = {}
 var _sample_holders: Array[Node3D] = []
+var _drives: Array[Node3D] = []
+var _idlers: Array[Node3D] = []
+var _followers: Array[Node3D] = []
+var _intake_roller: Node3D
+var _intake_time: float = 0.0
+var _delivery_roller: Node3D
+var _flap: Node3D
+var _feed_time: float = 0.0
+var _feed_lane: int = 0
 var _reload_cover: Node3D
 var _reload_caption: Label3D
 var _scan_motion: Tween
@@ -171,6 +182,7 @@ func _ready() -> void:
 	_build_chute()
 	_build_lucky_magnet_mount()
 	_batch_static_parts(self)
+	_build_delivery_drive()
 	# Dynamic sparks must remain individual meshes after static batching.
 	_build_magnet_waves()
 	_select(DEFAULT_SELECTED_COLUMN)
@@ -286,8 +298,6 @@ func _build_cabinet() -> void:
 	_box(self, Vector3(0, 0.148, 0.012), Vector3(1.348, 0.014, 0.036), _steel, 0.004)
 	for mullion_x: float in [-0.2135, 0.2135]:
 		_box(self, Vector3(mullion_x, 1.235, 0.032), Vector3(0.014, 0.814, 0.038), _chrome, 0.003)
-		for sy: float in [0.865, 1.235, 1.605]:
-			_screw_cross(self, Vector3(mullion_x, sy, 0.052), 0.0042)
 	for side_trim: int in [-1, 1]:
 		_box(self, Vector3(side_trim * 0.648, 0.902, 0.018), Vector3(0.012, 1.494, 0.044), _chrome, 0.003)
 
@@ -300,8 +310,8 @@ func _build_cabinet() -> void:
 		if side < 0:
 			_box(self, rail + Vector3.BACK * 0.037, Vector3(0.036, 1.39, 0.014), _ink)
 			_box(self, rail + Vector3.BACK * 0.046, Vector3(0.016, 1.375, 0.013), _material(tint, 1.5))
-			_halo(rail + Vector3.BACK * 0.055, Vector2(0.135, 2.0), tint)
-			for y: float in [0.2, 0.98, 1.618]:
+			_halo(rail + Vector3.BACK * 0.055, Vector2(0.11, 2.0), tint)
+			for y: float in [0.2, 1.618]:
 				var pin: Vector3 = Vector3(rail.x, y, 0.056)
 				_box(self, pin, Vector3(0.065, 0.042, 0.024), _steel, 0.005)
 				_box(self, pin + Vector3(0, 0, 0.011), Vector3(0.056, 0.006, 0.004), _chrome, 0.001)
@@ -312,10 +322,10 @@ func _build_cabinet() -> void:
 			var lower_center: Vector3 = Vector3(rail.x, 0.455, 0.0)
 			_box(self, upper_center + Vector3.BACK * 0.037, Vector3(0.036, 0.64, 0.014), _ink)
 			_box(self, upper_center + Vector3.BACK * 0.046, Vector3(0.016, 0.625, 0.013), _material(tint, 1.5))
-			_halo(upper_center + Vector3.BACK * 0.055, Vector2(0.135, 0.88), tint)
+			_halo(upper_center + Vector3.BACK * 0.055, Vector2(0.11, 0.88), tint)
 			_box(self, lower_center + Vector3.BACK * 0.037, Vector3(0.036, 0.50, 0.014), _ink)
 			_box(self, lower_center + Vector3.BACK * 0.046, Vector3(0.016, 0.485, 0.013), _material(tint, 1.5))
-			_halo(lower_center + Vector3.BACK * 0.055, Vector2(0.135, 0.72), tint)
+			_halo(lower_center + Vector3.BACK * 0.055, Vector2(0.11, 0.72), tint)
 			for y: float in [0.2, 1.618]:
 				var pin: Vector3 = Vector3(rail.x, y, 0.056)
 				_box(self, pin, Vector3(0.065, 0.042, 0.024), _steel, 0.005)
@@ -446,7 +456,8 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 	var mag_cap: int = KARROTS_MAGAZINE_SIZE if theme.total_tickets > 350 else theme.total_tickets
 	_mag_capacities.append(mag_cap)
 	_box_numbers.append(1)
-	_build_column_magazine(column, index, theme)
+	_build_column_magazine(column, theme)
+	_build_feed_train(column, holder, holder_w * 1000.0, index, theme.primary_color)
 
 	# 价格与余票信息条：凹嵌深色玻璃窗 + 金属细边 + 左价右余清晰分区
 	_box(column, Vector3(0, 0.976, 0.065), Vector3(0.368, 0.050, 0.005), _ink, 0.002)
@@ -474,24 +485,26 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 	_box(scanner_root, Vector3(0, 0, 0.008), Vector3(0.330, 0.033, 0.003), _ink, 0.001)
 	for side: int in [-1, 1]:
 		_box(scanner_root, Vector3(side * 0.178, -0.003, 0), Vector3(0.016, 0.049, 0.027), _chrome, 0.003)
-		_box(scanner_root, Vector3(side * 0.149, -0.023, -0.007), Vector3(0.071, 0.008, 0.012), _steel, 0.002)
-		_screw_cross(scanner_root, Vector3(side * 0.178, 0, 0.014), 0.004)
 	var led_mat: StandardMaterial3D = _material(MINT, 1.45)
 	_rod(scanner_root, Vector3(-0.146, 0, 0.009), Vector3(-0.146, 0, 0.012), 0.009, _gold)
 	_mesh(scanner_root, Vector3(-0.146, 0, 0.012), _geo.dome(0.006, 0.005), led_mat).rotation.x = PI * 0.5
-	var scan_lbl: Label3D = _label(scanner_root, Vector3(-0.016, 0, 0.011), "", 0.025, MINT)
+	var scan_lbl: Label3D = _label(scanner_root, Vector3(-0.008, 0, 0.011), "", 0.026, MINT)
 	scan_lbl.outline_size = 6
 	scan_lbl.outline_modulate = Color("#061014")
-	# 右侧 5 根迷你 3D 实时频谱柱（不与读数文字重叠）
+	# 右侧三根短柱提示扫描状态。
 	var mini_bars: Array = []
-	for bi: int in range(5):
+	for bi: int in range(3):
 		var bmat: StandardMaterial3D = _material(MINT, 1.25)
-		var bar: MeshInstance3D = _box(scanner_root, Vector3(0.114 + float(bi) * 0.010, -0.008, 0.011), Vector3(0.006, 0.016, 0.002), bmat, 0.0)
+		var bar: MeshInstance3D = _box(scanner_root, Vector3(0.123 + float(bi) * 0.013, -0.008, 0.011), Vector3(0.008, 0.016, 0.002), bmat, 0.0)
 		bar.name = "MiniSpec%d" % bi
 		mini_bars.append(bar)
 	# 可往复巡航的激光读头 + 下垂半透明青绿激光扫描幕（仅扫过下方票仓玻璃，不遮文字）
 	var read_head: MeshInstance3D = _box(scanner_root, Vector3(-SCANNER_TRAVEL, -0.015, 0.014), Vector3(0.042, 0.003, 0.003), led_mat, 0)
 	read_head.name = "ReadHead"
+	var optics: Detail = Detail.new()
+	for side: int in [-1, 1]:
+		optics.disc(Vector3(side * 22, -1, 3), 3, 2, led_mat)
+	optics.finish(read_head, "LensCarriage")
 	var curtain_grad: Gradient = Gradient.new()
 	curtain_grad.colors = PackedColorArray([Color(1, 1, 1, 0.9), Color(1, 1, 1, 0.42), Color(1, 1, 1, 0)])
 	curtain_grad.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
@@ -523,7 +536,7 @@ func _build_column(index: int, theme: TicketThemeData) -> void:
 	_refresh_scanner_display(index)
 
 
-func _build_column_magazine(column: Node3D, index: int, theme: TicketThemeData) -> void:
+func _build_column_magazine(column: Node3D, theme: TicketThemeData) -> void:
 	var is_slim: bool = _is_slim_theme(theme.theme_id)
 	var stack_w: float = 0.132 if is_slim else 0.160
 	var rail_x: float = 0.092 if is_slim else 0.106
@@ -535,29 +548,15 @@ func _build_column_magazine(column: Node3D, index: int, theme: TicketThemeData) 
 	_box(column, Vector3(0, 1.142, 0.056), Vector3(back_w, 0.252, 0.012), _ink, 0.002)
 	for side: int in [-1, 1]:
 		_box(column, Vector3(side * rail_x, 1.142, 0.068), Vector3(0.044, 0.254, 0.018), _rail, 0.004)
-		# 外缘镀铬压条与内槽纹理
+		# 外缘镀铬压条
 		_box(column, Vector3(side * (rail_x + 0.018), 1.142, 0.075), Vector3(0.007, 0.252, 0.008), _chrome, 0.002)
-		_box(column, Vector3(side * (rail_x + 0.004), 1.142, 0.0775), Vector3(0.003, 0.236, 0.002), _ink, 0.0)
 		var rim_tint: Color = theme.primary_color.lightened(0.22)
 		_box(column, Vector3(side * rim_x, 1.142, 0.073), Vector3(0.004, 0.244, 0.006), _material(rim_tint, 0.45), 0.0)
-		# 亚克力视窗上下金属压条卡扣与微螺丝（严格位于票叠外侧 z >= 0.078，零穿模）
-		for cy: float in [1.044, 1.240]:
-			_box(column, Vector3(side * (rim_x + 0.010), cy, 0.079), Vector3(0.022, 0.015, 0.006), _chrome, 0.002)
-			_screw_cross(column, Vector3(side * (rim_x + 0.015), cy, 0.0825), 0.0035)
 	# 票仓顶部与底部金属压框
 	_box(column, Vector3(0, 1.266, 0.076), Vector3(back_w + 0.006, 0.010, 0.012), _steel, 0.002)
 	_box(column, Vector3(0, 1.018, 0.071), Vector3(back_w + 0.006, 0.016, 0.020), _steel, 0.003)
 	_box(column, Vector3(0, 1.026, 0.079), Vector3(glass_w + 0.008, 0.003, 0.005), _chrome, 0.001)
 
-	# 底部微型金属编号铭牌（CHUTE 01 / 02 / 03）
-	# 背面贴合玻璃下压条前沿 z = 0.0815，底边高于价格条上沿 10.5 mm。
-	var badge_pos: Vector3 = Vector3(0, 1.026, 0.083)
-	_box(column, badge_pos, Vector3(0.130, 0.026, 0.003), _gold, 0.001)
-	_box(column, badge_pos + Vector3(0, 0, 0.002), Vector3(0.122, 0.022, 0.001), _ink, 0.0)
-	_label(column, badge_pos + Vector3(0, 0, 0.0035), "CHUTE 0%d" % (index + 1), 0.019, Color("ffe8a6"))
-	for rx: float in [-0.056, 0.056]:
-		var riv: MeshInstance3D = _mesh(column, badge_pos + Vector3(rx, 0, 0.0025), _geo.dome(0.0024, 0.0018, 8, 3), _chrome)
-		riv.rotation.x = PI * 0.5
 
 	# 堆叠彩票本体（锚定底部，随出票收缩高度且纸层纹理由上至下平滑位移）
 	var stack_mat: StandardMaterial3D = _make_stack_edge_material(theme)
@@ -594,6 +593,99 @@ func _build_column_magazine(column: Node3D, index: int, theme: TicketThemeData) 
 	glass_pane.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
+func _feed_wheel(column: Node3D, y: float, driven: bool) -> Node3D:
+	var d: Detail = Detail.new()
+	var metal: Material = Detail.bronze() if driven else _rail
+	d.ring(Vector3.ZERO, 21.6, 16, 6, metal)
+	for i: int in range(10):
+		var axis: Basis = Basis(Vector3.BACK, TAU * i / 10.0)
+		d.block(axis.y * 23, Vector3(6.2, 4.8, 5), metal, 0.6, axis)
+		if i % 2 == 0:
+			d.block(axis.y * 11, Vector3(3, 12, 4), metal, 0, axis)
+	d.disc(Vector3.ZERO, 7, 8, Detail.bronze())
+	var wheel: Node3D = d.finish(column, "Pinion" if driven else "Idler")
+	wheel.position = Vector3(0.161, y, 0.074)
+	wheel.rotation.z = 0.0 if driven else PI / 10.0
+	return wheel
+
+
+func _build_feed_train(column: Node3D, holder: Node3D, width: float, index: int, tint: Color) -> void:
+	var d: Detail = Detail.new()
+	var bronze: Material = Detail.bronze()
+	var enamel: Material = _material(tint.darkened(0.79), 0.06)
+	# 海报托架随扫描仪让位，扇形嵌条留在固定背板上。
+	d.rim(Vector3(0, -179, 73), Vector2(width + 9, 366), 5, 6, 9, _gold)
+	d.finish(holder, "PosterMount")
+	d.rim(Vector3(0, 1235, 63), Vector2(396, 791), 5, 7, 17, bronze)
+	for s: int in [-1, 1]:
+		var x: float = s * 161.0
+		var span: float = 183.0 - width * 0.5
+		var cx: float = s * (189.0 - span * 0.5)
+		d.block(Vector3(cx, 1455, 65), Vector3(span - 4, 318, 4), enamel, 2)
+		for f: int in [-1, 1]:
+			var dx: float = span * f * 0.30
+			d.wire(PackedVector3Array([Vector3(cx + dx, 1607 - absf(dx), 68),
+					Vector3(cx + dx * 0.24, 1455, 68), Vector3(cx + dx, 1303 + absf(dx), 68)]), 2.6, bronze)
+		var diamond: Basis = Basis(Vector3.BACK, PI * 0.25)
+		var half: float = minf(span * 0.42, 30)
+		d.block(Vector3(cx, 1455, 70), Vector3(half, half, 6), _gold, 2, diamond)
+		d.block(Vector3(cx, 1455, 74), Vector3(half * 0.74, half * 0.74, 4), _ink, 1, diamond)
+		d.disc(Vector3(cx, 1455, 76), half * 0.17, 3, _gold)
+		d.block(Vector3(x, 1141, 65), Vector3(61, 246, 6), _well_mat, 3)
+	# 左侧标尺与滑块，右侧传动齿轮窗口。
+	d.disc(Vector3(-154, 1138, 76), 5, 218, _chrome, Basis.IDENTITY)
+	for j: int in range(11):
+		d.block(Vector3(-176, 1030 + j * 21.6, 77), Vector3(9 if j % 5 else 18, 2, 3), bronze)
+	d.rim(Vector3(161, 1141, 72), Vector2(56, 113), 2, 6, 20, _rail)
+	d.finish(column, "MagazineEscutcheon")
+	_drives.append(_feed_wheel(column, 1.118, true))
+	_idlers.append(_feed_wheel(column, 1.164, false))
+	var half_stock: float = 66 if _is_slim_theme(_themes[index].theme_id) else 80
+	d.block(Vector3(0, 10, 12), Vector3(half_stock * 2, 7, 9), bronze, 2)
+	d.block(Vector3(-77, 6, 24), Vector3(155, 6, 5), _gold, 2)
+	d.block(Vector3(-154, 5, 19), Vector3(22, 16, 13), bronze, 3)
+	d.block(Vector3(-160, 5, 26), Vector3(33, 4, 3), _amber_led, 1)
+	# 压板沿独立滑轨复位，换盒时不随票叠滑过上方海报。
+	var follower: Node3D = d.finish(column, "Follower")
+	follower.position.z = 0.062
+	_followers.append(follower)
+
+
+func _build_delivery_drive() -> void:
+	var d: Detail = Detail.new()
+	var bronze: Material = Detail.bronze()
+	d.drum(1080, 13, 9, _rubber_mat, _rail)
+	_delivery_roller = d.finish(self, "DeliveryDrum")
+	_delivery_roller.position = Vector3(0, 0.376, 0.074)
+	_flap.position.z = 0.089
+	d.drum(310, 6, 5, _rubber_mat, _chrome)
+	_intake_roller = d.finish(_high_bill_fx_rig, "ValidatorRoller")
+	_intake_roller.position = Vector3(0.404, 0.653, 0.076)
+	for s: int in [-1, 1]:
+		d.ring(Vector3(404 + s * 164, 653, 78), 9, 5, 7, _gold)
+	d.finish(_high_bill_fx_rig, "FeedBushings")
+	d.block(Vector3(0, 232, 368), Vector3(1110, 40, 9), _ink, 4)
+	d.rim(Vector3(0, 232, 373), Vector2(1110, 40), 4, 5, 10, bronze)
+	for s: int in [-1, 1]:
+		for y: int in [260, 1580]:
+			d.block(Vector3(s * 685, y, 58), Vector3(65, 32, 16), bronze, 4)
+			d.screw(Vector3(s * 685, y, 68), 7, _chrome, _ink)
+		for j: int in range(3):
+			d.block(Vector3(404 + s * 201, 598 + j * 16, 74), Vector3(13, 4, 7), _rail, 1)
+		d.ring(Vector3(s * 560, 376, 76), 19, 11, 9, bronze)
+		d.screw(Vector3(s * 560, 376, 82), 10, _chrome, _ink)
+	d.ring(Vector3(0, 232, 376), 22, 14, 8, _gold)
+	d.block(Vector3(0, 232, 377), Vector3(12, 12, 6), _active, 2, Basis(Vector3.BACK, PI / 4))
+	for s: int in [-1, 1]:
+		d.block(Vector3(s * 581, 301, 182), Vector3(24, 5, 313), _ink, 2)
+		for z: int in [84, 318]:
+			d.block(Vector3(s * 581, 295, z), Vector3(43, 22, 20), bronze, 4)
+		for j: int in range(2):
+			var rx: float = s * (285 + 158 * j)
+			d.block(Vector3(rx, 214.5, 187), Vector3(19, 1, 270), _steel, 0.4)
+	d.finish(self, "CoinDoorAndReturn")
+
+
 func _build_controls() -> void:
 	# 左侧购票控制区：金属外框 + 顶部凹嵌状态玻璃条 + 高质感街机发光按键
 	_box(self, Vector3(-0.25, 0.625, 0.018), Vector3(0.794, 0.368, 0.066), _steel, 0.018)
@@ -605,9 +697,6 @@ func _build_controls() -> void:
 	_box(self, Vector3(-0.27, 0.756, 0.063), Vector3(0.004, 0.040, 0.004), _chrome, 0.0)
 	var info_glass: MeshInstance3D = _mesh(self, Vector3(-0.25, 0.755, 0.066), _geo.quad(Vector2(0.718, 0.052)), _pouch_glass)
 	info_glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	for sx: float in [-0.628, 0.128]:
-		for sy: float in [0.464, 0.786]:
-			_screw_cross(self, Vector3(sx, sy, 0.057), 0.0048)
 
 	_button(self, "BuyOne", Vector2(-0.541, 0.625), Vector2(0.108, 0.132), "BUY\n×1", 0.036, _buy_batch.bind(1), false, 0.056)
 	_button(self, "BuyFive", Vector2(-0.401, 0.625), Vector2(0.108, 0.132), "BUY\n×5", 0.036, _buy_batch.bind(5), false, 0.056)
@@ -620,16 +709,14 @@ func _build_controls() -> void:
 	_reload_cover.name = "ReloadBlankingPlate"
 	add_child(_reload_cover)
 	_box(_reload_cover, Vector3(-0.25, 0.492, 0.057), Vector3(0.720, 0.056, 0.008), _steel, 0.004)
-	for sx: float in [-0.593, 0.093]:
-		_screw_cross(_reload_cover, Vector3(sx, 0.492, 0.061), 0.004)
 	_force_reload_root = Node3D.new()
 	_force_reload_root.name = "ForceReloadControl"
 	_force_reload_root.visible = false
 	add_child(_force_reload_root)
 	for sx: float in [-0.520, 0.020]:
 		_box(_force_reload_root, Vector3(sx, 0.492, 0.057), Vector3(0.150, 0.054, 0.008), _steel, 0.004)
-		for i: int in range(-3, 4):
-			_box(_force_reload_root, Vector3(sx + i * 0.016, 0.492, 0.061), Vector3(0.006, 0.027, 0.002), _ink, 0.001).rotation.z = -0.28
+		for i: int in range(-1, 2):
+			_box(_force_reload_root, Vector3(sx + i * 0.031, 0.492, 0.061), Vector3(0.006, 0.027, 0.002), _ink, 0.001).rotation.z = -0.28
 	_button(
 		_force_reload_root,
 		"ForceReload",
@@ -644,9 +731,6 @@ func _build_controls() -> void:
 
 	# 右侧纸币校验器面板（MEI / ICT 商业样式：磨砂工程塑料进钞导槽 + 防钓鱼挡舌 + 发光导引箭头 + 面额铭条 + 状态 LED）
 	_box(self, Vector3(0.404, 0.625, 0.019), Vector3(0.478, 0.364, 0.078), _steel, 0.018)
-	for sx: float in [0.184, 0.624]:
-		for sy: float in [0.462, 0.788]:
-			_screw_cross(self, Vector3(sx, sy, 0.059), 0.0048)
 
 	# 顶部信用额七段数码管视窗（精简高度以拉开下方进钞区呼吸感，加镀铬细框与透明亚克力护窗）
 	_box(self, Vector3(0.404, 0.756, 0.059), Vector3(0.436, 0.080, 0.014), _chrome, 0.004)
@@ -819,9 +903,8 @@ func _build_chute() -> void:
 	_box(chute, Vector3(0, 0.2135, 0.034), Vector3(1.118, 0.003, 0.006), _chrome, 0.0)
 	_box(chute, Vector3(0, 0.2135, 0.340), Vector3(1.118, 0.003, 0.006), _chrome, 0.0)
 
-	# 内壁竖向导流肋条（后壁 8 道等距分布，步距 0.140，让左右下导光箭精准居中落入肋间空档零穿模）
-	for i: int in range(8):
-		var rx: float = lerpf(-0.49, 0.49, float(i) / 7.0)
+	# 两对后壁导轨避开两侧取票箭头。
+	for rx: float in [-0.50, -0.32, 0.32, 0.50]:
 		_box(chute, Vector3(rx, 0.304, 0.056), Vector3(0.011, 0.162, 0.008), _steel, 0.002)
 	var chute_chev_soft: StandardMaterial3D = _material(Color("e8b95a"), 0.56)
 	chute_chev_soft.roughness = 0.22
@@ -830,11 +913,6 @@ func _build_chute() -> void:
 		# 侧壁顶部金属防刮包边与前端护角
 		_box(chute, Vector3(side * 0.580, 0.296, 0.180), Vector3(0.040, 0.010, 0.354), _chrome, 0.003)
 		_box(chute, Vector3(side * 0.582, 0.258, 0.354), Vector3(0.044, 0.028, 0.036), _chrome, 0.005)
-		_screw_cross(chute, Vector3(side * 0.582, 0.258, 0.373), 0.0045)
-		# 内侧导流护肋
-		for rib_i: int in range(3):
-			var rz: float = 0.10 + rib_i * 0.085
-			_box(chute, Vector3(side * 0.558, 0.244, rz), Vector3(0.008, 0.058, 0.016), _chrome, 0.002)
 		# 左右嵌入式单件无缝双层下导光箭（严格居中于 x = ±0.420 肋间槽位，上淡下亮）
 		var bay_x: float = side * 0.420
 		_mesh(chute, Vector3(bay_x, 0.298, 0.0585),
@@ -853,6 +931,7 @@ func _build_chute() -> void:
 		_box(chute, Vector3(side * 0.555, 0.402, 0.062), Vector3(0.024, 0.020, 0.020), _steel, 0.003)
 	var flap_pivot: Node3D = Node3D.new()
 	flap_pivot.name = "AntiTheftFlap"
+	_flap = flap_pivot
 	flap_pivot.position = Vector3(0, 0.402, 0.064)
 	flap_pivot.rotation.x = -0.22
 	chute.add_child(flap_pivot)
@@ -901,11 +980,6 @@ func _build_lucky_magnet_mount() -> void:
 	# 上下 L 型角铁抱箍耳片 + 黄铜加强筋 + 紧固六角螺栓
 	for sy: float in [-1.0, 1.0]:
 		_box(retrofit, Vector3(0.022, sy * 0.048, 0.0), Vector3(0.036, 0.010, 0.048), _steel, 0.002)
-		_box(retrofit, Vector3(0.018, sy * 0.039, 0.021), Vector3(0.024, 0.014, 0.005), _gold, 0.001)
-		_box(retrofit, Vector3(0.018, sy * 0.039, -0.021), Vector3(0.024, 0.014, 0.005), _gold, 0.001)
-		for sz: float in [-0.017, 0.017]:
-			var bolt: MeshInstance3D = _mesh(retrofit, Vector3(0.011, sy * 0.054, sz), _geo.hex_prism(0.0042, 0.006), _chrome)
-			bolt.rotation.z = PI * 0.5
 		_mesh(retrofit, Vector3(0.028, sy * 0.056, 0.0), _geo.hex_prism(0.0045, 0.008), _gold)
 
 	# 2) 下方黑市供电接线盒 + 铜接线柱 + 短段编织电源线接入机台侧缝
@@ -913,7 +987,6 @@ func _build_lucky_magnet_mount() -> void:
 	jbox.position = Vector3(0.008, -0.072, -0.004)
 	retrofit.add_child(jbox)
 	_box(jbox, Vector3.ZERO, Vector3(0.022, 0.026, 0.034), _polymer, 0.003)
-	_box(jbox, Vector3(0.010, 0.0, 0.0), Vector3(0.004, 0.020, 0.026), _gold, 0.001)
 	for sz: float in [-0.007, 0.007]:
 		var term: MeshInstance3D = _mesh(jbox, Vector3(0.014, 0.003, sz), _geo.cylinder(0.0032, 0.007), _gold)
 		term.rotation.z = PI * 0.5
@@ -1097,6 +1170,14 @@ func _button(parent: Node3D, id: String, center: Vector2, size: Vector2, caption
 	var cap_mesh: ArrayMesh = _geo.arcade_button_cap(size, cap_depth, r_cap, front_bevel, dome_height, 6, 4)
 	var cap: MeshInstance3D = _mesh(parent, Vector3(center.x, center.y, rest_z), cap_mesh, mat)
 	cap.name = id + "Cap"
+	if is_batch_key or is_hero:
+		var trim: Detail = Detail.new()
+		trim.rim(Vector3(0, 0, cap_depth * 500 + 0.1), size * 1000 - Vector2.ONE * 8,
+				2.1, 2.4, r_cap * 1000 - 3, Detail.bronze())
+		for end: int in [-1, 1]:
+			trim.block(Vector3(0, end * (size.y * 500 - 10), cap_depth * 500 + 1.5),
+					Vector3(46 if is_hero else 24, 2, 2), _gold, 0.5)
+		trim.finish(cap, "KeycapPinstripe")
 	_cap_rest_z[cap] = rest_z
 	_cap_press_z[cap] = press_z
 	_cap_base_glow[cap] = base_glow
@@ -1698,6 +1779,8 @@ func _sync_machine_upgrades() -> void:
 	var has_high_bill: bool = GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE)
 	_set_button_group_enabled(_bill_buttons_default, not has_high_bill)
 	_set_button_group_enabled(_bill_buttons_upgraded, has_high_bill)
+	_intake_roller.visible = has_high_bill
+	(_high_bill_fx_rig.get_node(^"FeedBushings") as Node3D).visible = has_high_bill
 	if _high_bill_fx_rig != null:
 		var uv_bar: Node3D = _high_bill_fx_rig.get_node_or_null("HighBillUvBar") as Node3D
 		if uv_bar != null:
@@ -1824,6 +1907,9 @@ func _play_reload_animation(index: int, skippable: bool = false) -> void:
 	_stack_tweens[index] = tw
 	tw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
 	tw.tween_property(stack_mesh, "position:y", rest_center_y, RELOAD_SLIDE_TIME)
+	tw.parallel().tween_property(_followers[index], "position:y", CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H, RELOAD_SLIDE_TIME).set_ease(Tween.EASE_OUT)
+	tw.parallel().tween_property(_drives[index], "rotation:z", -PI, RELOAD_SLIDE_TIME).as_relative()
+	tw.parallel().tween_property(_idlers[index], "rotation:z", PI, RELOAD_SLIDE_TIME).as_relative()
 	tw.parallel().tween_property(cap, "position:y", CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H, RELOAD_SLIDE_TIME)
 	tw.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tw.tween_property(stack_mesh, "position:y", rest_center_y + 0.008, 0.055)
@@ -1841,6 +1927,7 @@ func _play_reload_animation(index: int, skippable: bool = false) -> void:
 		await tw.finished
 
 	_stack_ratios[index] = 1.0
+	_followers[index].position.y = CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H
 	_show_stock(index, _mag_capacities[index])
 	_status.text = "已装填第 %d 盒" % _box_numbers[index]
 	EventBus.toast_requested.emit("%s 已自动装填第 %d 盒" % [_themes[index].display_name, _box_numbers[index]], "normal")
@@ -1849,6 +1936,7 @@ func _play_reload_animation(index: int, skippable: bool = false) -> void:
 func _apply_stack_ratio(index: int, ratio: float) -> void:
 	var clamped: float = clampf(ratio, 0.0, 1.0)
 	_stack_ratios[index] = clamped
+	_followers[index].position.y = CHUTE_STACK_BOTTOM_Y + CHUTE_STACK_MAX_H * clamped
 	var stack_mesh: MeshInstance3D = _stack_meshes[index]
 	var cap: Node3D = _stack_caps[index]
 	var visible_stack: bool = clamped > 0.002
@@ -1934,6 +2022,17 @@ func _process(delta: float) -> void:
 		return
 	_fx_time += delta
 	var t: float = _fx_time
+	if _intake_time > 0.0:
+		var intake_step: float = minf(delta, _intake_time)
+		_intake_time -= intake_step
+		_intake_roller.rotation.x -= intake_step * 26.0
+	if _feed_time > 0.0:
+		var step: float = minf(delta, _feed_time)
+		_feed_time -= step
+		_drives[_feed_lane].rotation.z -= step * 8.0
+		_idlers[_feed_lane].rotation.z += step * 8.0
+		_delivery_roller.rotation.x += step * 16.0
+		_flap.rotation.x = -0.22 - 0.65 * sin(PI * _feed_time / 0.24)
 
 	if GameState.has_upgrade(Catalog.ID_HIGH_BILL_MODULE):
 		_high_bill_bonus_fx_time = maxf(0, _high_bill_bonus_fx_time - delta)
@@ -2041,6 +2140,7 @@ func _insert(amount: int) -> void:
 		return
 	_clear_feeding_bill()
 	var slot_world: Vector3 = to_global(NOTE_SLOT + Vector3(0.0, 0.0, 0.004))
+	_intake_time = 0.39
 	var inward_world: Vector3 = (-global_transform.basis.z).normalized()
 	var clip_offset: float = inward_world.dot(slot_world)
 	for bmat: ShaderMaterial in [_bill_paper_mat, _bill_ink_mat]:
@@ -2065,6 +2165,9 @@ func _insert(amount: int) -> void:
 
 
 func _on_game_reset() -> void:
+	_feed_time = 0.0
+	_flap.rotation.x = -0.22
+	_intake_time = 0.0
 	_reset_readers()
 	_leave(_hovered)
 	_leave_chute()
@@ -2381,6 +2484,8 @@ func _show_draw(index: int, compared: bool) -> void:
 
 
 func _eject(index: int, count: int, col_index: int, visual_remaining: int, compared: bool = false) -> void:
+	_feed_lane = col_index
+	_feed_time = 0.24
 	_show_draw(col_index, compared)
 	_status.text = "出票 %d/%d" % [index + 1, count]
 	_show_stock(col_index, visual_remaining)

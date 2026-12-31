@@ -31,6 +31,22 @@ var _glow_ring_mat: StandardMaterial3D
 var _inner_disc_mat: StandardMaterial3D
 var _halo_mat: StandardMaterial3D
 var _coin_mat: StandardMaterial3D
+var _theme_mats: Dictionary = {}
+var _body_mesh: MeshInstance3D
+var _rim_mesh: MeshInstance3D
+var _inner_accent_mesh: MeshInstance3D
+var _inner_disc_mesh: MeshInstance3D
+var _coin_relief_mat: StandardMaterial3D
+
+# 碗内 6 枚立体金币的自然散落与局部微微叠压位姿（网格以中心为原点，均稳落于 y=0.0105 绒布底垫上方且 r<=0.048）
+const COIN_LAYOUT: Array[Dictionary] = [
+	{"pos": Vector3(-0.029, 0.0121, -0.020), "rot": Vector3(0.0, 0.42, 0.0)},
+	{"pos": Vector3(0.027, 0.0121, 0.022), "rot": Vector3(0.0, 1.85, 0.0)},
+	{"pos": Vector3(-0.014, 0.0138, -0.008), "rot": Vector3(0.10, 2.75, -0.11)},
+	{"pos": Vector3(0.031, 0.0121, -0.024), "rot": Vector3(0.0, 4.10, 0.0)},
+	{"pos": Vector3(-0.026, 0.0121, 0.029), "rot": Vector3(0.0, 5.20, 0.0)},
+	{"pos": Vector3(0.012, 0.0139, 0.013), "rot": Vector3(-0.10, 0.95, 0.10)},
+]
 
 var _font: SystemFont
 
@@ -70,6 +86,7 @@ func _ready() -> void:
 	_init_resources()
 	_build_bowl_visuals()
 	_build_click_area()
+	_apply_license_theme(GameState.active_game_mode)
 	_apply_upgrade_level(GameState.get_upgrade_level(Catalog.ID_PITY_BOWL_UPGRADE))
 
 	EventBus.trash_count_changed.connect(_on_trash_count_changed)
@@ -114,12 +131,12 @@ func _update_glow(ready: bool) -> void:
 	var progress: float = clampf(float(_trash_count) / float(maxi(1, tickets_per_rebate)), 0.0, 1.0)
 
 	if _upgrade_level >= 1 and _upgrade_brass_mat != null:
-		var base_u: float = 0.24 if _upgrade_level == 1 else 0.48
-		_upgrade_brass_mat.emission_energy_multiplier = base_u + progress * 0.65 + (wave * 0.85 if ready else wave * 0.22) + hover_boost * 0.5 + _flash_boost
+		var base_u: float = 0.12 if _upgrade_level == 1 else 0.18
+		_upgrade_brass_mat.emission_energy_multiplier = base_u + progress * 0.38 + (wave * 0.85 if ready else wave * 0.08) + hover_boost * 0.5 + _flash_boost
 	if _upgrade_level >= 2 and _crown_glow != null:
-		_crown_glow.emission_energy_multiplier = 0.65 + progress * 0.75 + wave * (1.25 if ready else 0.55) + hover_boost + _flash_boost
+		_crown_glow.emission_energy_multiplier = 0.40 + progress * 0.55 + wave * (1.25 if ready else 0.16) + hover_boost + _flash_boost
 	if _bowl_coin_mat != null:
-		_bowl_coin_mat.emission_energy_multiplier = (0.18 + progress * 0.65 + (wave * 0.85 if ready else 0.12) + (0.28 if _upgrade_level >= 2 else 0.0)) + _flash_boost * 0.85
+		_bowl_coin_mat.emission_energy_multiplier = (0.04 + progress * 0.10 + (wave * 0.16 if ready else 0.02) + (0.05 if _upgrade_level >= 2 else 0.0)) + _flash_boost * 0.40
 
 	if ready:
 		var pulse_color: Color = COLOR_READY_GOLD.lerp(COLOR_READY_EMERALD, wave)
@@ -127,7 +144,7 @@ func _update_glow(ready: bool) -> void:
 		_glow_ring_mat.emission = pulse_color
 		_glow_ring_mat.emission_energy_multiplier = 1.65 + wave * 1.15 + hover_boost + _flash_boost
 		_inner_disc_mat.emission = pulse_color
-		_inner_disc_mat.emission_energy_multiplier = 0.42 + wave * 0.36 + hover_boost * 0.25 + _flash_boost * 0.35
+		_inner_disc_mat.emission_energy_multiplier = 0.18 + wave * 0.22 + hover_boost * 0.14 + _flash_boost * 0.25
 		if _ready_halo != null:
 			_ready_halo.visible = true
 			var halo_scale: float = 1.00 + wave * 0.22 + (0.10 if _hovered else 0.0)
@@ -141,7 +158,7 @@ func _update_glow(ready: bool) -> void:
 		_glow_ring_mat.emission = ring_color
 		_glow_ring_mat.emission_energy_multiplier = (0.24 + progress * 0.68) + hover_boost + _flash_boost
 		_inner_disc_mat.emission = ring_color
-		_inner_disc_mat.emission_energy_multiplier = (0.05 + progress * 0.20) + hover_boost * 0.18 + _flash_boost * 0.25
+		_inner_disc_mat.emission_energy_multiplier = (0.01 + progress * 0.06) + hover_boost * 0.08 + _flash_boost * 0.18
 		if _ready_halo != null:
 			_ready_halo.visible = _flash_boost > 0.05
 		if _status_label != null:
@@ -166,9 +183,16 @@ func try_claim_rebate() -> int:
 	var current_trash: int = GameState.trash_count
 
 	var is_slot_mode: bool = GameState.active_game_mode == GameModeRegistry.MODE_SLOT_MACHINE
+	var is_table_game: bool = GameState.active_game_mode == GameModeRegistry.MODE_TABLE_GAME
+	var is_points_mode: bool = is_slot_mode or is_table_game
 	if current_trash < threshold:
 		EventBus.sfx_requested.emit("button_click", 0.90)
-		if is_slot_mode:
+		if is_table_game:
+			EventBus.toast_requested.emit(
+				"保底积分不足 %d 点（当前 %d/%d；$25=+4/$50=+8/$100=+15），攒满可换 $%d" % [threshold, current_trash, threshold, per_batch_cash],
+				"normal"
+			)
+		elif is_slot_mode:
 			EventBus.toast_requested.emit(
 				"保底积分不足 %d 点（当前 %d/%d；$5=+1/$10=+2/$25=+4），攒满可换 $%d" % [threshold, current_trash, threshold, per_batch_cash],
 				"normal"
@@ -209,7 +233,7 @@ func try_claim_rebate() -> int:
 	EventBus.sfx_requested.emit("cash_register", randf_range(0.98, 1.04))
 	EventBus.toast_requested.emit(
 		"保底回收成功！消耗 %d 点换得 +$%d" % [actual_consumed, payout]
-		if is_slot_mode
+		if is_points_mode
 		else "废票回收成功！消耗 %d 张换得 +$%d" % [actual_consumed, payout],
 		"win"
 	)
@@ -245,7 +269,8 @@ func _on_upgrade_state_changed(item_id: String, value: int) -> void:
 	_refresh_visuals()
 
 
-func _on_game_mode_changed(_mode_id: String) -> void:
+func _on_game_mode_changed(mode_id: String) -> void:
+	_apply_license_theme(mode_id)
 	_stop_claim()
 
 
@@ -264,6 +289,7 @@ func _apply_upgrade_level(level: int) -> void:
 
 
 func _on_game_reset() -> void:
+	_apply_license_theme(GameState.active_game_mode)
 	_apply_upgrade_level(0)
 	_trash_count = GameState.trash_count
 	_at_table = GameState.current_station == "table"
@@ -287,6 +313,8 @@ func _refresh_visuals() -> void:
 	# 将桌面提示移到碗沿上方，避开满额时的发光区域。
 	_status_label.offset.y = 0.105 / _status_label.pixel_size if _at_table else 0.0
 	var is_slot_mode: bool = GameState.active_game_mode == GameModeRegistry.MODE_SLOT_MACHINE
+	var is_table_game: bool = GameState.active_game_mode == GameModeRegistry.MODE_TABLE_GAME
+	var is_points_mode: bool = is_slot_mode or is_table_game
 	if ready:
 		var batches: int = _trash_count / threshold
 		var consume_count: int = batches * threshold
@@ -298,21 +326,23 @@ func _refresh_visuals() -> void:
 		else:
 			_status_label.text = (
 				"点击换 $%d\n(%d点)" % [payout, consume_count]
-				if is_slot_mode
+				if is_points_mode
 				else "点击换 $%d\n(%d张)" % [payout, consume_count]
 			)
 		_status_label.modulate = Color.WHITE if _hovered else COLOR_LABEL_READY
 		_status_label.outline_modulate = Color("#071a10")
 	elif _trash_count > 0:
-		_status_label.text = "%s %d/%d" % ["保底积分" if is_slot_mode else "废票", _trash_count, threshold]
-		if is_slot_mode and _at_table:
+		_status_label.text = "%s %d/%d" % ["保底积分" if is_points_mode else "废票", _trash_count, threshold]
+		if is_table_game and _at_table:
+			_status_label.text += "\n$25=4  $50=8  $100=15"
+		elif is_slot_mode and _at_table:
 			_status_label.text += "\n$5=1  $10=2  $25=4"
 		_status_label.modulate = Color.WHITE if _hovered else COLOR_LABEL_PROGRESS
 		_status_label.outline_modulate = Color("#160e05")
 		_status_label.position = LABEL_BASE_POS
 	else:
-		_status_label.text = "%s 0/%d" % ["保底积分" if is_slot_mode else "回收碗", threshold]
-		if is_slot_mode and _at_table:
+		_status_label.text = "%s 0/%d" % ["保底积分" if is_points_mode else "回收碗", threshold]
+		if is_points_mode and _at_table:
 			_status_label.text += "\n未中奖时累积积分"
 		_status_label.modulate = COLOR_LABEL_PROGRESS if _hovered else COLOR_LABEL_IDLE
 		_status_label.outline_modulate = Color("#120c06")
@@ -333,7 +363,7 @@ func _refresh_visuals() -> void:
 		_glow_ring_mat.emission = COLOR_READY_EMERALD
 		_glow_ring_mat.emission_energy_multiplier = 1.65 + hover_boost + _flash_boost
 		_inner_disc_mat.emission = COLOR_READY_EMERALD
-		_inner_disc_mat.emission_energy_multiplier = 0.42 + hover_boost * 0.25 + _flash_boost * 0.35
+		_inner_disc_mat.emission_energy_multiplier = 0.18 + hover_boost * 0.14 + _flash_boost * 0.25
 		if _ready_halo != null:
 			_ready_halo.visible = true
 	else:
@@ -342,7 +372,7 @@ func _refresh_visuals() -> void:
 		_glow_ring_mat.emission = ring_color
 		_glow_ring_mat.emission_energy_multiplier = (0.24 + progress * 0.52) + hover_boost + _flash_boost
 		_inner_disc_mat.emission = ring_color
-		_inner_disc_mat.emission_energy_multiplier = (0.05 + progress * 0.14) + hover_boost * 0.18 + _flash_boost * 0.25
+		_inner_disc_mat.emission_energy_multiplier = (0.01 + progress * 0.05) + hover_boost * 0.08 + _flash_boost * 0.18
 		if _ready_halo != null:
 			_ready_halo.visible = false
 
@@ -354,69 +384,87 @@ func _build_bowl_visuals() -> void:
 
 	var geo: Geometry = Geometry.new()
 
-	# 主体钢碗（保留原桌侧小碟几何轮廓，最左侧位于 x = 0.546，不遮挡绿绒桌垫）。
-	var body_mesh: MeshInstance3D = MeshInstance3D.new()
-	body_mesh.name = "SteelBody"
-	body_mesh.mesh = geo.lathe(PackedVector2Array([
+	# 主体碗身（多阶精致车削轮廓：底足圈 + 柔弧外壁 + 阶梯肩沿 + 深凹内弧壁；随 3 张执照桌切换材质）。
+	_body_mesh = MeshInstance3D.new()
+	_body_mesh.name = "SteelBody"
+	_body_mesh.mesh = geo.lathe(PackedVector2Array([
 		Vector2(0.0, 0.0),
-		Vector2(0.067, 0.0),
-		Vector2(0.078, 0.004),
-		Vector2(0.093, 0.022),
-		Vector2(0.095, 0.028),
-		Vector2(0.090, 0.030),
-		Vector2(0.084, 0.025),
-		Vector2(0.070, 0.009),
-		Vector2(0.0, 0.009),
-	]), 48)
-	body_mesh.material_override = _steel_mat
-	_visual_root.add_child(body_mesh)
+		Vector2(0.062, 0.0),
+		Vector2(0.065, 0.0018),
+		Vector2(0.071, 0.0022),
+		Vector2(0.081, 0.0075),
+		Vector2(0.090, 0.0175),
+		Vector2(0.0945, 0.0255),
+		Vector2(0.091, 0.0295),
+		Vector2(0.085, 0.0265),
+		Vector2(0.079, 0.0195),
+		Vector2(0.0725, 0.0130),
+		Vector2(0.066, 0.0096),
+		Vector2(0.0, 0.0092),
+	]), 64)
+	_body_mesh.material_override = _steel_mat
+	_visual_root.add_child(_body_mesh)
 
-	# 精致黄铜包边外沿。
-	var rim_mesh: MeshInstance3D = MeshInstance3D.new()
-	rim_mesh.name = "BrassRim"
-	rim_mesh.mesh = geo.lathe(PackedVector2Array([
-		Vector2(0.094, 0.023),
-		Vector2(0.097, 0.026),
-		Vector2(0.096, 0.031),
-		Vector2(0.092, 0.033),
-		Vector2(0.087, 0.031),
-		Vector2(0.085, 0.025),
-	]), 48)
-	rim_mesh.material_override = _brass_mat
-	_visual_root.add_child(rim_mesh)
+	# 双层阶梯金属滚边外沿（捕捉两道细腻环状高光；随 3 张执照桌切换古铜 / 拉丝香槟金 / 拉丝鎏金）。
+	_rim_mesh = MeshInstance3D.new()
+	_rim_mesh.name = "BrassRim"
+	_rim_mesh.mesh = geo.lathe(PackedVector2Array([
+		Vector2(0.0935, 0.0225),
+		Vector2(0.0968, 0.0250),
+		Vector2(0.0968, 0.0285),
+		Vector2(0.0948, 0.0315),
+		Vector2(0.0915, 0.0332),
+		Vector2(0.0888, 0.0328),
+		Vector2(0.0875, 0.0308),
+		Vector2(0.0855, 0.0292),
+		Vector2(0.0846, 0.0255),
+	]), 64)
+	_rim_mesh.material_override = _brass_mat
+	_visual_root.add_child(_rim_mesh)
+
+	# 碗底丝绒边沿内嵌细金属压圈（勾勒深凹绒底边界，彻底打破空碗单调感）。
+	_inner_accent_mesh = MeshInstance3D.new()
+	_inner_accent_mesh.name = "InnerVelvetTrim"
+	_inner_accent_mesh.mesh = geo.lathe(PackedVector2Array([
+		Vector2(0.0618, 0.0098),
+		Vector2(0.0626, 0.0114),
+		Vector2(0.0650, 0.0116),
+		Vector2(0.0662, 0.0102),
+		Vector2(0.0618, 0.0098),
+	]), 64)
+	_inner_accent_mesh.material_override = _brass_mat
+	_visual_root.add_child(_inner_accent_mesh)
 
 	var props: Props = Props.new()
+	props.build_bowl_chasing(_visual_root, false)
 	_upgrade_ring_lv1 = props.build_rim(_visual_root, _upgrade_brass_mat)
 	_crown_glow = _upgrade_brass_mat.duplicate() as StandardMaterial3D
-	_crown_glow.albedo_color = COLOR_READY_GOLD
+	_crown_glow.albedo_color = COLOR_READY_EMERALD
+	_crown_glow.emission = COLOR_READY_EMERALD
 	_upgrade_ring_lv2 = props.build_crown(_visual_root, _crown_glow)
 
 	# 碗口内侧发光状态指示环（未满暗金微光，满批脉冲金绿光晕）。
 	var ring_mesh: MeshInstance3D = MeshInstance3D.new()
 	ring_mesh.name = "GlowIndicatorRing"
 	ring_mesh.mesh = geo.lathe(PackedVector2Array([
-		Vector2(0.078, 0.022),
-		Vector2(0.085, 0.0255),
-		Vector2(0.0855, 0.0285),
-		Vector2(0.081, 0.0292),
-		Vector2(0.0772, 0.0252),
-		Vector2(0.078, 0.022),
-	]), 48)
+		Vector2(0.0785, 0.0222),
+		Vector2(0.0845, 0.0256),
+		Vector2(0.0850, 0.0282),
+		Vector2(0.0812, 0.0288),
+		Vector2(0.0778, 0.0250),
+		Vector2(0.0785, 0.0222),
+	]), 64)
 	ring_mesh.material_override = _glow_ring_mat
 	_visual_root.add_child(ring_mesh)
 
-	# 碗底微光衬盘，呼应碗口指示环的能量充能感。
-	var inner_disc: MeshInstance3D = MeshInstance3D.new()
-	inner_disc.name = "InnerGlowDisc"
-	var disc_cyl: CylinderMesh = CylinderMesh.new()
-	disc_cyl.top_radius = 0.062
-	disc_cyl.bottom_radius = 0.062
-	disc_cyl.height = 0.0014
-	disc_cyl.radial_segments = 36
-	inner_disc.mesh = disc_cyl
-	inner_disc.material_override = _inner_disc_mat
-	inner_disc.position = Vector3(0.0, 0.0098, 0.0)
-	_visual_root.add_child(inner_disc)
+	# 碗底带径向凹陷阴影（AO）的哑光丝绒圆盘（使用 rounded_disc 保证居中 [0,1] UV，消除平涂纯色圆片感）。
+	_inner_disc_mesh = MeshInstance3D.new()
+	_inner_disc_mesh.name = "InnerGlowDisc"
+	_inner_disc_mesh.mesh = geo.rounded_disc(Vector2.ONE * 0.125, 0.0625, 24)
+	_inner_disc_mesh.rotation.x = -PI * 0.5
+	_inner_disc_mesh.material_override = _inner_disc_mat
+	_inner_disc_mesh.position = Vector3(0.0, 0.01045, 0.0)
+	_visual_root.add_child(_inner_disc_mesh)
 
 	# 兼容渲染器无全屏辉光时，用水平柔和加色渐变光晕凸显满批可兑换状态。
 	_ready_halo = MeshInstance3D.new()
@@ -430,23 +478,43 @@ func _build_bowl_visuals() -> void:
 	_ready_halo.visible = false
 	_visual_root.add_child(_ready_halo)
 
-	# 碗内随废票累计与升级逐级点亮的 6 枚鎏金硬币堆
+	# 碗内随废票/积分累计逐枚自然散落与微微叠压的 6 枚立体倒角压纹金币（质心 y=0 对称车削 + 双面星芒压纹）
 	_bowl_coin_mat = _coin_mat.duplicate() as StandardMaterial3D
-	var inner_coin_mesh: CylinderMesh = CylinderMesh.new()
-	inner_coin_mesh.top_radius = 0.0115
-	inner_coin_mesh.bottom_radius = 0.0115
-	inner_coin_mesh.height = 0.0028
-	inner_coin_mesh.radial_segments = 18
+	var inner_coin_mesh: Mesh = geo.lathe(PackedVector2Array([
+		Vector2(0.0, -0.0012),
+		Vector2(0.0098, -0.0012),
+		Vector2(0.0102, -0.00155),
+		Vector2(0.0112, -0.00155),
+		Vector2(0.0118, -0.00105),
+		Vector2(0.0118, 0.00105),
+		Vector2(0.0112, 0.00155),
+		Vector2(0.0102, 0.00155),
+		Vector2(0.0098, 0.0012),
+		Vector2(0.0, 0.0012),
+	]), 32)
+	var coin_face_mesh: Mesh = geo.rounded_disc(Vector2.ONE * 0.0204, 0.0102, 16)
 	_bowl_coins.clear()
-	for ci: int in range(6):
+	for ci: int in range(COIN_LAYOUT.size()):
 		var cmi: MeshInstance3D = MeshInstance3D.new()
 		cmi.name = "BowlCoin_%d" % ci
 		cmi.mesh = inner_coin_mesh
 		cmi.material_override = _bowl_coin_mat
-		var a: float = TAU * ci / 6.0
-		var cpos: Vector3 = Vector3(0.035 * cos(a), 0.0119, 0.035 * sin(a))
+		for face_side: int in [-1, 1]:
+			var face: MeshInstance3D = MeshInstance3D.new()
+			face.name = "TopRelief" if face_side > 0 else "BottomRelief"
+			face.mesh = coin_face_mesh
+			face.rotation.x = -face_side * PI * 0.5
+			face.position.y = face_side * 0.00128
+			face.material_override = _coin_relief_mat
+			face.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			cmi.add_child(face)
+		var spec: Dictionary = COIN_LAYOUT[ci]
+		var cpos: Vector3 = spec["pos"] as Vector3
+		var crot: Vector3 = spec["rot"] as Vector3
 		cmi.position = cpos
+		cmi.rotation = crot
 		cmi.set_meta("rest_pos", cpos)
+		cmi.set_meta("rest_rot", crot)
 		cmi.visible = false
 		_visual_root.add_child(cmi)
 		_bowl_coins.append(cmi)
@@ -603,9 +671,11 @@ func _sample_claim(p: float) -> void:
 	for i: int in range(_bowl_coins.size()):
 		var coin: MeshInstance3D = _bowl_coins[i]
 		var u: float = clampf((p - 0.37 - 0.03 * i) / 0.45, 0, 1)
+		var base_pos: Vector3 = coin.get_meta("rest_pos") as Vector3
+		var base_rot: Vector3 = coin.get_meta("rest_rot", Vector3.ZERO) as Vector3
 		coin.visible = true
-		coin.position.y = 0.0119 + (0.072 + 0.009 * (i % 3)) * 4 * u * (1 - u)
-		coin.rotation.x = TAU * smoothstep(0.11, 0.89, u)
+		coin.position.y = base_pos.y + (0.072 + 0.009 * (i % 3)) * 4 * u * (1 - u)
+		coin.rotation = Vector3(base_rot.x + TAU * smoothstep(0.11, 0.89, u), base_rot.y, base_rot.z)
 
 
 func _stop_claim() -> void:
@@ -624,7 +694,7 @@ func _stop_claim() -> void:
 	Props.swirl(_claim_rig, 0, false)
 	for coin: MeshInstance3D in _bowl_coins:
 		coin.position = coin.get_meta("rest_pos") as Vector3
-		coin.rotation = Vector3.ZERO
+		coin.rotation = coin.get_meta("rest_rot", Vector3.ZERO) as Vector3
 	_refresh_visuals()
 	_update_glow(is_ready_to_claim())
 
@@ -638,20 +708,83 @@ func _init_resources() -> void:
 	_font.font_weight = 800
 	_font.generate_mipmaps = true
 
-	if _steel_mat == null or _brass_mat == null:
-		var surfaces: Surfaces = Surfaces.new()
-		if _steel_mat == null:
-			_steel_mat = StandardMaterial3D.new()
-			_steel_mat.albedo_color = Color("454760")
-			_steel_mat.roughness = 0.36
-			_steel_mat.metallic = 0.45
-			surfaces.apply(_steel_mat, &"brushed", 0.13)
-		if _brass_mat == null:
-			_brass_mat = StandardMaterial3D.new()
-			_brass_mat.albedo_color = Color("d89950")
-			_brass_mat.roughness = 0.38
-			_brass_mat.metallic = 0.48
-			surfaces.apply(_brass_mat, &"brushed", 0.10)
+	var surfaces: Surfaces = Surfaces.new()
+	if _steel_mat == null:
+		_steel_mat = StandardMaterial3D.new()
+		_steel_mat.albedo_color = Color("454760")
+		_steel_mat.roughness = 0.36
+		_steel_mat.metallic = 0.45
+		surfaces.apply(_steel_mat, &"brushed", 0.13)
+	if _brass_mat == null:
+		_brass_mat = StandardMaterial3D.new()
+		_brass_mat.albedo_color = Color("d89950")
+		_brass_mat.roughness = 0.38
+		_brass_mat.metallic = 0.48
+		surfaces.apply(_brass_mat, &"brushed", 0.10)
+
+	# 3 张执照桌递进材质体系（彻底消除旧版蓝钢内壁车削纹理拉伸）：
+	# ① 撕撕乐 = 胡桃木碗身 + 做旧古铜边 + 深青绒底
+	# ② 老虎机 = 温润大理石釉壁 + 拉丝香槟金边 + 暗酒红绒底
+	# ③ 黑市21点 = 黑曜石高光烤漆 + 拉丝鎏金边 + 深翡翠绒底
+	var pt_body: StandardMaterial3D = StandardMaterial3D.new()
+	pt_body.albedo_color = Color("#633925")
+	pt_body.roughness = 0.44
+	pt_body.metallic = 0.04
+	pt_body.metallic_specular = 0.32
+	surfaces.apply(pt_body, &"walnut", 0.12)
+	pt_body.uv1_scale = Vector3(2.0, 1.0, 1.0)
+	var pt_rim: StandardMaterial3D = StandardMaterial3D.new()
+	pt_rim.albedo_color = Color("#b88246")
+	pt_rim.roughness = 0.36
+	pt_rim.metallic = 0.70
+	surfaces.apply(pt_rim, &"slot_brass_fine", 0.07)
+
+	var slot_body: StandardMaterial3D = StandardMaterial3D.new()
+	slot_body.albedo_color = Color("#e6dad0")
+	slot_body.roughness = 0.24
+	slot_body.metallic = 0.04
+	slot_body.clearcoat_enabled = true
+	slot_body.clearcoat = 0.42
+	slot_body.clearcoat_roughness = 0.18
+	surfaces.apply(slot_body, &"marble_glaze", 0.08)
+	slot_body.uv1_scale = Vector3(2.0, 1.0, 1.0)
+	var slot_rim: StandardMaterial3D = StandardMaterial3D.new()
+	slot_rim.albedo_color = Color("#e6ca8a")
+	slot_rim.roughness = 0.26
+	slot_rim.metallic = 0.80
+	surfaces.apply(slot_rim, &"slot_brass_fine", 0.06)
+
+	var bj_body: StandardMaterial3D = StandardMaterial3D.new()
+	bj_body.albedo_color = Color("#111319")
+	bj_body.roughness = 0.14
+	bj_body.metallic = 0.18
+	bj_body.metallic_specular = 0.65
+	bj_body.clearcoat_enabled = true
+	bj_body.clearcoat = 0.78
+	bj_body.clearcoat_roughness = 0.08
+	var bj_rim: StandardMaterial3D = StandardMaterial3D.new()
+	bj_rim.albedo_color = Color("#e5ba54")
+	bj_rim.roughness = 0.25
+	bj_rim.metallic = 0.84
+	surfaces.apply(bj_rim, &"slot_brass_fine", 0.06)
+
+	_theme_mats = {
+		GameModeRegistry.MODE_PULL_TAB: {
+			"body": pt_body,
+			"rim": pt_rim,
+			"velvet": Color("#154454"),
+		},
+		GameModeRegistry.MODE_SLOT_MACHINE: {
+			"body": slot_body,
+			"rim": slot_rim,
+			"velvet": Color("#561425"),
+		},
+		GameModeRegistry.MODE_TABLE_GAME: {
+			"body": bj_body,
+			"rim": bj_rim,
+			"velvet": Color("#0e432e"),
+		},
+	}
 
 	_glow_ring_mat = StandardMaterial3D.new()
 	_glow_ring_mat.albedo_color = COLOR_DIM_GOLD
@@ -662,12 +795,14 @@ func _init_resources() -> void:
 	_glow_ring_mat.emission_energy_multiplier = 0.24
 
 	_inner_disc_mat = StandardMaterial3D.new()
-	_inner_disc_mat.albedo_color = Color("#1c202c")
-	_inner_disc_mat.roughness = 0.45
-	_inner_disc_mat.metallic = 0.32
+	_inner_disc_mat.albedo_color = Color("#154454")
+	_inner_disc_mat.roughness = 0.96
+	_inner_disc_mat.metallic = 0.0
+	_inner_disc_mat.metallic_specular = 0.08
+	surfaces.apply(_inner_disc_mat, &"velvet_pad", 0.26)
 	_inner_disc_mat.emission_enabled = true
 	_inner_disc_mat.emission = COLOR_DIM_GOLD
-	_inner_disc_mat.emission_energy_multiplier = 0.05
+	_inner_disc_mat.emission_energy_multiplier = 0.01
 
 	var gradient: Gradient = Gradient.new()
 	gradient.colors = PackedColorArray([Color(COLOR_READY_EMERALD, 0.48), Color(COLOR_READY_GOLD, 0.16), Color(COLOR_READY_GOLD, 0.0)])
@@ -685,12 +820,22 @@ func _init_resources() -> void:
 	_halo_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 	_coin_mat = StandardMaterial3D.new()
-	_coin_mat.albedo_color = Color("#ffd54f")
-	_coin_mat.metallic = 0.82
+	_coin_mat.albedo_color = Color("#efc44c")
+	_coin_mat.metallic = 0.88
 	_coin_mat.roughness = 0.22
+	surfaces.apply(_coin_mat, &"slot_brass_fine", 0.09)
 	_coin_mat.emission_enabled = true
-	_coin_mat.emission = Color("#ffcf40")
-	_coin_mat.emission_energy_multiplier = 0.45
+	_coin_mat.emission = Color("#f5bf38")
+	_coin_mat.emission_energy_multiplier = 0.14
+
+	_coin_relief_mat = StandardMaterial3D.new()
+	_coin_relief_mat.albedo_color = Color("#f5cc58")
+	_coin_relief_mat.metallic = 0.90
+	_coin_relief_mat.roughness = 0.26
+	surfaces.apply(_coin_relief_mat, &"coin_relief", 0.55)
+	_coin_relief_mat.emission_enabled = true
+	_coin_relief_mat.emission = Color("#f5bf38")
+	_coin_relief_mat.emission_energy_multiplier = 0.10
 
 	_upgrade_brass_mat = StandardMaterial3D.new()
 	_upgrade_brass_mat.albedo_color = Color("#ffca58")
@@ -699,6 +844,22 @@ func _init_resources() -> void:
 	_upgrade_brass_mat.emission_enabled = true
 	_upgrade_brass_mat.emission = Color("#ffbe3b")
 	_upgrade_brass_mat.emission_energy_multiplier = 0.0
+
+
+func _apply_license_theme(mode_id: String) -> void:
+	if _theme_mats.is_empty():
+		return
+	var spec: Dictionary = _theme_mats.get(mode_id, _theme_mats.get(GameModeRegistry.MODE_PULL_TAB, {})) as Dictionary
+	if spec.is_empty():
+		return
+	if _body_mesh != null:
+		_body_mesh.material_override = spec["body"] as StandardMaterial3D
+	if _rim_mesh != null:
+		_rim_mesh.material_override = spec["rim"] as StandardMaterial3D
+	if _inner_accent_mesh != null:
+		_inner_accent_mesh.material_override = spec["rim"] as StandardMaterial3D
+	if _inner_disc_mat != null:
+		_inner_disc_mat.albedo_color = spec["velvet"] as Color
 
 
 func _add_camera_trauma(amount: float) -> void:
